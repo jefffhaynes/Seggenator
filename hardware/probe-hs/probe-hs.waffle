@@ -68,4 +68,6 @@
 {"kind":"library","id":"gen-res-0402-65428923","order":"zzzy","path":"libraries/Resistor, 0402.wlib"}
 {"kind":"library","id":"gen-tp-pad-d1-0-70d4e010","order":"zzzzw","path":"libraries/Test point, Pad D1.0.wlib"}
 {"kind":"rule","id":"polygonConnect-1","order":"zzzzzz","value":{"id":"polygonConnect-1","airGap":254000,"angle":270000000000,"comment":"","conductorWidth":254000,"enabled":true,"entries":4,"kinds":{},"minEntries":2,"name":"MCU exposed pad direct","powerWidth":500000,"priority":1,"scope":{"languageVersion":1,"source":"object where component.designator = \"U3\""},"style":"direct","tempRise":"10","type":"polygonConnect"}}
+{"kind":"library","id":"starter-led-0805","order":"zzzzz","path":"libraries/LED 0805.wlib"}
+{"kind":"library","id":"starter-q-pnp","order":"zzzzy","path":"libraries/PNP transistor, SOT-23.wlib"}
 {"kind":"rule","id":"width-1","order":"zzzzzy","value":{"id":"width-1","comment":"","enabled":true,"max":null,"min":{"$number":"0.2"},"name":"Power width","neckLength":{"$number":"1.5"},"preferred":{"$number":"0.4"},"priority":1,"scope":{"languageVersion":1,"source":"object in class \"Power\""},"type":"width"}}

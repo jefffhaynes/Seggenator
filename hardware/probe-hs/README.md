@@ -3,7 +3,8 @@
 The next tier up from [probe-lite](../probe-lite/): a two-layer, 64 × 38 mm board aimed at what SEGGER's J-Link
 BASE and PLUS do. It has 480 Mbit/s USB, SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying),
 SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.28 at 1,000 boards and $4.05 for
-one. Every fitted part is on the top side, so JLCPCB can assemble it in one pass.
+one. Every fitted part is on the top side, so JLCPCB can assemble it in one pass. Four M2 holes inside the
+outline hold it in a 3D-printed case, and a green LED shows when target power is on.
 
 The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.6 or later.
 
@@ -11,9 +12,10 @@ The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.
 
 ![The routed board, rendered by Waffle: top copper red, bottom copper blue, the GND pours shaded](docs/board.png)
 
-**Status: schematic done, board routed.** The schematic passes Waffle's ERC, and the routed board passes Waffle's
-board check against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). No fab files have been made
-yet, no board has been ordered and no firmware exists.
+**Status: designed, quoted, not ordered.** The schematic passes Waffle's ERC, and the routed board passes Waffle's
+board check against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). Waffle's JLCPCB job makes the
+gerbers, drill, BOM and placement files, and JLCPCB quoted $51.69 for five assembled boards (see
+[Ordering](#ordering)). No board has been ordered and no firmware exists.
 
 ## The target: J-Link BASE and PLUS
 
@@ -40,15 +42,15 @@ models.
 | | |
 |---|---|
 | MCU | WCH CH32V305GBU6: 144 MHz RISC-V, 128 KB flash, 32 KB RAM, USB 2.0 high-speed controller and PHY, QFN-28 4 × 4 mm |
-| Clock | 12 MHz crystal (YXC X322512MSB4SI, a JLCPCB basic part) with 22 pF load capacitors |
+| Clock | 12 MHz crystal (YXC X322512MSB4SI, a JLCPCB basic part) with 33 pF load capacitors |
 | Target I/O | six Nexperia 74LVC1T45GW single-bit translators, 1.2 to 5.5 V: SWCLK/TCK, SWDIO/TMS, TDI (and VCOM TX), TDO/SWO, VCOM RX, nTRST |
 | Target connectors | Arm's 10-pin Cortex Debug (1.27 mm keyed box header, SMD) and J-Link's 20-pin (2.54 mm keyed box header, through-hole), both fitted |
-| Target power | 3.3 V out on VTREF through two back-to-back P-FETs with a soft start |
+| Target power | 3.3 V out on VTREF through two back-to-back P-FETs with a soft start, an interlock that turns it off if VTREF is driven above about 3.6 V, and a green LED (see [Target power](#target-power)) |
 | Target reset | open-drain pull-down (2N7002) |
-| Sensing | VTREF and nRESET halved into ADC pins |
+| Sensing | VTREF and nRESET halved into ADC pins (nRESET through 1 MΩ + 1 MΩ with a 10 nF filter) |
 | USB | USB-C receptacle (USB 2.0 pins), 5.1 kΩ Rd on each CC, USBLC6-2SC6 ESD array on D+, D- and VBUS |
 | Supply | AMS1117-3.3, 1 A, SOT-223 |
-| Other | BOOT button (read by firmware), a red LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND) |
+| Other | BOOT button (read by firmware), a red status LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND), four M2 mounting holes |
 
 The 10-pin header follows Arm's Cortex Debug pinout: 1 VTREF, 2 SWDIO/TMS, 3 GND, 4 SWCLK/TCK, 5 GND, 6 SWO/TDO,
 7 key, 8 TDI, 9 GND (GNDDetect), 10 nRESET. The 20-pin header follows J-Link's: 1 VTref, 3 nTRST, 5 TDI, 7 TMS,
@@ -69,8 +71,9 @@ larger packages. The CH32V307 adds Ethernet and costs more. The CH32V317, with a
 JLCPCB basic part, so it adds no loading fee. The MCU makes its 144 MHz system clock as 12 MHz × 12, and its
 USB PHY PLL takes a 3, 4, 5 or 8 MHz reference from the crystal through a / 1 to / 8 divider (WCH's
 `ch32v30x_rcc.h`: `RCC_USBPLL_Div1` to `Div8` and `RCC_USBHSPLLCKREFCLK_3M`/`4M`/`5M`/`8M`), so 12 MHz / 3 = 4 MHz.
-The crystal is specified for 20 pF; the 22 pF basic capacitors give about 15 pF with stray capacitance, which
-pulls it high, typically by well under 100 ppm, inside high-speed USB's ±500 ppm.
+The crystal is specified for 20 pF of load: the two 33 pF basic capacitors in series give 16.5 pF, and the
+board's stray capacitance (a few pF) makes up the rest. The first version had 22 pF, which would have pulled
+it high by a few tens of ppm; either is well inside high-speed USB's ±500 ppm.
 
 **The translators.** As on probe-lite: the 74LVC1T45 runs 1.2 to 5.5 V on both sides and turns both ports off
 when either supply is at 0 V. A fifth one brings VCOM RX in from the target, and a sixth drives nTRST (pin 3 of
@@ -92,6 +95,42 @@ tab.
 **ESD.** The USBLC6-2SC6 is made for high-speed USB lines; a probe gets plugged and unplugged far more often
 than most boards.
 
+## Target power
+
+Q1 and Q2 (AO3401A P-FETs, sources joined, so neither body diode can feed through) switch the 3.3 V rail onto
+VTREF. Q3 (2N7002), driven by TPWR_EN, pulls their gates down through R20 (10 kΩ); R19 and C19 between gate and
+source give the soft start, and R21 (100 kΩ) holds TPWR_EN low while the MCU is in reset.
+
+- **Interlock.** Q5 (SS8550, PNP) has its emitter on VTREF and its base held at about 3.0 V by R29 (100 kΩ to
+  3.3 V) and R30 (1 MΩ to GND). If the target side drives VTREF above about 3.6 V while target power is on, for
+  example a target running from its own 5 V, Q5 turns on and pulls the FETs' gates up to VTREF, so both turn off
+  whatever TPWR_EN says and the target can't push current back into the probe's 3.3 V rail.
+- **No current limit.** The FETs pass whatever the target draws, up to what the AMS1117 and the USB port give. A
+  short on VTREF pulls the 3.3 V rail down, the MCU browns out and resets, and R21 then turns target power off.
+  Smaller overloads aren't caught in hardware. Firmware can see them roughly, to about ±10 mA, as the drop across
+  the two FETs: VTREF read on its sense pin against the 3.3 V rail.
+- **The green LED.** D2 (KT-0805G, LCSC C2297) and R31 (1 kΩ) hang off TPWR_EN, so the LED lights whenever
+  firmware turns target power on, at about 0.5 to 1 mA. It shows the request, not the output: if the interlock
+  has turned the FETs off, the LED stays lit until firmware drops TPWR_EN. Firmware should drop TPWR_EN whenever
+  VTREF reads above 3.5 V with power on. If the LED is too dim behind a case, R31 can be 470 Ω (C25117, already on
+  the BOM as R4) for about twice the current.
+- **The nRESET sense divider** is 1 MΩ + 1 MΩ (R25, R26), so it loads a target's reset pull-up by under 2 µA,
+  with C23 (10 nF) across the lower leg as a filter (about 5 ms).
+- **Raspberry Pi's 3-pin port** on the [target adapter](../target-adapter/) has no VTREF pin. Switching target
+  power on gives the translators' target side 3.3 V, the Pi's debug level, so it needs no extra hardware.
+
+## Mounting holes and the case
+
+Four 2.2 mm non-plated holes for M2 screws sit inside the 64 × 38 mm outline. In Waffle's frame (origin at the
+board's top-left corner, X right, Y down, mm) they are at (2.5, 11.25), (45.75, 7.75), (50.25, 26.5) and
+(3, 35). Each has a 5 mm keep-out circle with no copper on either side, wide enough for an M2 pan or socket head
+(3.8 mm) and a standoff. A 5 mm M2 washer fits under three of them; the one at (50.25, 26.5), between the 10-pin
+header and the target power parts, has no room for one.
+
+For the case: the 20-pin box header is 9 mm tall, the 10-pin header 4.9 mm and the USB-C 3.3 mm; every other
+part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the red status LED D1 at (29.3, 7.0)
+and the green target-power LED D2 at (29.3, 35.0). The BOOT button, SW1, is at (23, 31).
+
 ## Cost
 
 Parts at JLCPCB's prices on 19 December 2026 (LCSC part pages):
@@ -103,7 +142,9 @@ Parts at JLCPCB's prices on 19 December 2026 (LCSC part pages):
 | 100 | $2.77 |
 | 1,000 | $2.28 |
 
-Before the board itself, assembly, and attrition. The MCU is 43% of it. 69 parts are fitted, of 23 part types;
+Before the board itself, assembly, and attrition. The MCU is 43% of it. These figures predate the target-power
+interlock, the reset filter and the green LED, which are all basic parts and add a few cents. 75 parts are fitted
+(74 by JLCPCB and the 20-pin header by hand), of 27 part types;
 six types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
 array, the translators, the USB-C receptacle and the two box headers. The rest are basic parts. The 20-pin
 header is through-hole, so it adds JLCPCB's through-hole assembly step (or one hand-soldered part). Every fitted part
@@ -167,7 +208,7 @@ The MCU's pins (QFN-28, from WCH's CH32V303/305/307/317 datasheet, V3.9):
 | 10 | PA7 | SWDIO_MOSI | SPI1 MOSI: drives SWDIO through 470 Ω; JTAG TMS as GPIO |
 | 11 | PB10 | TGT_OE | high: the probe drives SWCLK and TDI |
 | 12 | PB11 | DIO_DIR | high: the probe drives SWDIO |
-| 13 | PB12 | TPWR_EN | high: 3.3 V out to the target |
+| 13 | PB12 | TPWR_EN | high: 3.3 V out to the target, and the green LED on |
 | 14 | PB13 | TCK_SPI2 | SPI2 SCK: JTAG clock, onto SWCLK_A through 220 Ω |
 | 15 | PB14 | TDO_A | SPI2 MISO: JTAG TDO |
 | 16 | PB15 | TDI_A | SPI2 MOSI: JTAG TDI |
@@ -188,12 +229,17 @@ target side only listens, target power is off, and reset is released. Rules for 
    for JTAG, PC10 for VCOM). Keep the unused one an input. The 220 Ω resistors limit a mistake to 15 mA.
 2. **While TGT_OE is low, PA5, PB13, PB15, PC10 and PD2 are inputs**, as on probe-lite: set the idle levels with the
    internal pulls, raise TGT_OE, then make the active pins outputs.
-3. **Check VTREF before powering the target.** Turn TPWR_EN on only when VTREF reads near 0 V.
+3. **Check VTREF before powering the target.** Turn TPWR_EN on only when VTREF reads near 0 V (see rule 6).
 4. **SWD** runs on SPI1 with DIO_DIR switching direction at the turnaround bits. **JTAG** runs on SPI2 (TCK, TDI,
    TDO) with TMS from PA7 as a GPIO and DIO_DIR high; TMS only changes at the ends of a scan.
-5. **Bootloader.** This package has no BOOT0 pin (the datasheet notes that BOOT0 is tied low inside), so the ROM
-   bootloader can't be started from a pin. Program the first firmware through the test pads with a WCH-LinkE,
-   and put a small USB bootloader of our own at the start of flash, entered by holding BOOT at plug-in.
+5. **Bootloader and updates, with no button.** This package has no BOOT0 pin (the datasheet notes that BOOT0 is
+   tied low inside), so the ROM bootloader can't be started from a pin. The plan: the first firmware goes on
+   through the test pads with a WCH-LinkE, once, and includes a small protected USB bootloader of our own at the
+   start of flash. From then on the host tool updates the probe over USB: it sends a "reboot to update" command,
+   the firmware leaves a flag in RAM and resets, and the bootloader sees the flag and stays in update mode.
+   Holding BOOT while plugging in is only for recovery, if the main firmware is broken.
+6. **Target power.** Read VTREF before turning TPWR_EN on, and drop TPWR_EN if VTREF goes above 3.5 V (the
+   interlock has already cut the power, but the green LED follows TPWR_EN).
 
 ### VCOM
 
@@ -206,7 +252,7 @@ pin: there, firmware can receive on the SWO line instead (USART1 on PA8), when S
 | File | What it holds |
 |---|---|
 | `probe-hs.waffle` | the project manifest: open this in Waffle |
-| `Schematic.wsch` | one A3 sheet, in blocks: USB-C, ESD and 3.3 V; MCU and crystal; translators; target power; reset and sensing; connectors |
+| `Schematic.wsch` | one A3 sheet, in blocks: USB-C, ESD and 3.3 V; MCU and crystal; translators; target power; reset and sensing; connectors. Parts inside a block are joined by wires; net labels only carry nets between blocks, and every net has a name |
 | `Board layout.wpcb` | the board: outline, JLCPCB 2-layer rules and stack-up, every footprint placed and routed, GND poured on both sides |
 | `libraries/` | the project library: a symbol and footprint for each part, with manufacturer, part number and LCSC number |
 | `docs/` | the two renders above |
@@ -235,7 +281,9 @@ ordered nTRST, VCOM RX, TDI, TDO, SWDIO, SWCLK from the top so their lines from 
 header is right of them, turned so its signal row faces the translators, with the target power and reset FETs
 below it, and the 20-pin box header runs along the right edge. The BOOT button is near the bottom edge under the
 MCU; the 3.3 V and GND test pads are at the top edge by the LDO, and the SWDIO, SWCLK and NRST pads beside the
-MCU.
+MCU. The red status LED is at the top edge and the green target-power LED straight below it at the bottom edge,
+so one style of light pipe serves both; the mounting holes are in the gaps the parts leave (see
+[Mounting holes and the case](#mounting-holes-and-the-case)).
 
 **Routing.** Done in Waffle with its autorouter and by hand, in this order. The USB pair went first, at 0.25 mm
 with a 0.15 mm gap as a differential pair: about 15 mm from the USB-C through the ESD array to the MCU, with the
@@ -245,45 +293,65 @@ and the power nets (VBUS, +3V3, TPWR_S, VTREF) at 0.4 mm, necking to 0.2 mm at s
 GND pour on both sides and five thermal vias in the MCU's exposed pad. A few lines were drawn by hand where the
 router boxed itself in: the MCU's 3.3 V pins to their capacitors, VTREF_SENSE, BOOT (out between pins 4 and 6
 and down through two vias to the button) and nTRST, which the router first sent 70 mm round the regulator and
-now drops through a via beside the MCU to run 25 mm on the bottom. The router also put 24 vias inside SMD pads;
-19 were moved just outside, and the 5 left are listed under Checks. The board has 132 vias (0.6 mm, 0.3 mm
-drill) and 371 tracks.
+now drops through a via beside the MCU to run 25 mm on the bottom. The router also put vias inside SMD pads;
+every one was moved just outside, so the only vias left in pads are the five thermal vias in the MCU's exposed
+pad. The board has 130 vias (0.6 mm, 0.3 mm drill) and 404 tracks.
 
 ## Checks
 
-From Waffle 0.8.6:
+From Waffle 0.8.6, on the board as it is now (holes and green LED included):
 
-- **ERC:** passes, 0 errors and 2 warnings: NRST and TPWR_G have no driving source. NRST has the MCU's internal
-  pull-up and a capacitor; TPWR_G is driven by resistors and a FET's drain, which Waffle doesn't count as
-  drivers.
-- **Library check** (every part): 0 errors, 0 warnings.
-- **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors, and every
-  connection routed. The warnings:
-  - 74 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
-  - 42 places where silkscreen is clipped at a via or pad (the fab trims it; nothing is lost but a few
-    millimetres of outline).
-  - 34 places where tracks meet at 45°, mostly where a pad's stub joins a longer run.
-  - 9 starved thermals: GND pads that reach the pour through 1 of their 4 spokes (C12, C15, C17, C18 and C22 pin
-    2, U2 and U7 pin 2, and J1's A1 and A12). Each is also joined to GND by a track or a via. The pour's rule
-    asks for 1 spoke, not 2, so these are warnings rather than errors.
-  - 6 solder mask webs under 0.1 mm: four vias next to pads (C5, R6, U6 and TP2) and two vias side by side at
-    the top of U5. The fab opens the mask across the gap; the copper clearances are met.
-  - 4 pin-to-pad warnings (USB-C, button, SOT-223 tab, crystal case pads): Waffle's cross check doesn't read a
-    footprint's pin map. I checked the board's pad nets: VBUS on A4 and A9, D+ on A6 and B6, D- on A7 and B7;
-    the button's BOOT on pads 1 and 2 and GND on 3 and 4; the LDO's tab on +3V3; the crystal's pads 2 and 4 on
-    GND.
-  - The two ERC warnings above.
-  - Hints: 10 vias in SMD pads (the 5 thermal vias in the MCU pad, which are meant to be there, and 5 the router
-    left in U6 pin 1, U2 pins 2 and 5, J1 A9 and R25 pin 1, which had no room to move out); the USB pair runs
-    11.8 mm uncoupled of the 12 mm the rule allows (the USB-C's crossover and the ESD array's pin spacing split
-    it) with 1 mm of length mismatch; two crosstalk hints (VCOM_RX_A beside VCOM_TX for 8 mm, TGT_SWCLK beside
-    TGT_SWDIO for 15 mm); C1 is 12 mm from the ESD array's VBUS pin; and the USB-C shield slots have a 0.2 mm
-    ring (HRO's pads), just over JLCPCB's 0.18 mm minimum.
+- **ERC:** passes, 0 errors and 3 warnings: NRST, TPWR_G and TPWR_ILK have no driving source. NRST has the MCU's
+  internal pull-up and a capacitor; TPWR_G and TPWR_ILK are driven by resistors and transistors, which Waffle
+  doesn't count as drivers.
+- **Schematic layout:** the render was checked for text overlapping text or wires (0 found), and Waffle's
+  netlist matches the board net for net (its board update finds nothing to change).
+- **DRC:** 0 violations of the 17 JLCPCB 2-layer rules, every connection routed.
+- **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The
+  warnings:
+  - 78 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
+  - 41 places where silkscreen touches a via's or pad's mask opening (the fab trims it).
+  - 119 corners under 90°: 49 "acid trap" notes where a track meets another at 45°, and 70 joins at 45°, mostly
+    where a pad's stub meets a longer run or the pour. JLCPCB's etching handles 45°.
+  - 15 solder mask webs under 0.1 mm, where a via sits next to a pad (C4, C5, C6, C11, R6, R25, R28, R30, TP2,
+    U6, U8, U9) or two vias sit side by side. The fab opens the mask across the gap; the copper clearances are
+    met.
+  - 9 starved thermals: GND pads that reach the pour through 1 of their 4 spokes (C12, C15, C17, C18, C22, R26,
+    U2 and U7 pin 2, and J1's A1). Each is also joined to GND by a track or a via.
+  - 4 annular rings at JLCPCB's 0.2 mm minimum: the USB-C's shield slots (HRO's pads).
+  - The 5 thermal vias in the MCU's exposed pad, which are meant to be there (unfilled; JLCPCB can plug them).
+  - Hints: the USB pair runs 11.8 mm uncoupled of the 12 mm the rule allows (the USB-C's crossover and the ESD
+    array's pin spacing split it) with 1 mm of length mismatch; two crosstalk hints (VCOM_RX_A beside VCOM_TX for
+    8.5 mm, TGT_SWCLK beside TGT_SWDIO for 15 mm); C1 is 12 mm from the ESD array's VBUS pin; 7 narrow necks in
+    the top GND pour; and 23 places where a signal crosses a gap in the pour or changes layer without a GND via
+    nearby.
+- **Judged and left:** C6, the 100 nF on the MCU's I/O supply (pin 6), is 4.7 mm from the pin; there is no free
+  spot closer on the top side. The test pad TP3 (NRST) has courtyard overlaps with C4, C8 and R25 of up to 1 mm;
+  their copper is clear, and a probe tip still lands on the pad. Moving TP3 to the bottom side would clear them
+  in a later revision. The other courtyard overlaps are 0.05 to 0.7 mm between neighbouring passives.
+
+## Ordering
+
+Waffle's output folder, `probe-hs-outputs/`, isn't in git. In Waffle, run the **JLCPCB order** output job
+(revision A); it writes the gerber and drill zip, the BOM, the placement file and order notes. Two changes to
+the BOM and placement file before uploading them to JLCPCB:
+
+- Write the designator ranges out in full (`C8-C22` as `C8,C9,…,C22`): JLCPCB's BOM check reads `C8-C22` as one
+  designator and reports that it doesn't exist.
+- Leave out the 20-pin header J3 (soldered by hand; it is through-hole) and the five test pads TP1 to TP5 (bare
+  pads with no part). That leaves 74 parts of 26 types.
+
+The quote on 19 December 2026, for five boards (2 layers, 1.6 mm, lead-free HASL, Economic assembly on the top
+side, J3 left off), was $51.69 before shipping: board $3.20, setup $8.24, stencil $1.55, parts $19.90, five
+extended-part loading fees $15.45, assembly $1.99, placement check $0.45, nitrogen reflow $0.91. UPS shipping was
+$26.19. That quote was made before the mounting holes and the green LED; the LED and its resistor are basic parts,
+so they add no loading fee and a few cents of parts. Economic assembly is only offered once the finish isn't OSP
+(the default).
 
 ## Next steps
 
-- JLCPCB's gerbers, drill, BOM and placement files from Waffle, checked in a gerber viewer before ordering.
-- The 5 vias still in pads: ask JLCPCB for plugged (epoxy-filled) vias, or move them by hand in Waffle.
+- Check the gerbers in a viewer, and both LEDs' polarity in JLCPCB's placement preview, before ordering.
+- Order, build, and write the firmware (see [Firmware notes](#firmware-notes)).
 
 ## Known limits
 
@@ -293,7 +361,13 @@ From Waffle 0.8.6:
 - Download speed and the SWD clock ceiling depend on firmware that doesn't exist yet.
 - No ROM bootloader by pin (see Firmware notes, rule 5).
 - VCOM RX is only on the 20-pin header (and the adapter's STDC14); on the 10-pin header it has to share the SWO pin.
-- Target power is 3.3 V only, about 300 mA, with no current limit beyond the USB port's.
+- Target power is 3.3 V only, about 300 mA, with no current limit beyond the regulator's and the USB port's
+  (see [Target power](#target-power)).
+- The green LED shows that firmware asked for target power, not that the target has it.
+- Left for a later revision: a current limit on target power (a resettable fuse would cost 0.1 to 0.3 V), 5 V on
+  pin 19 of the 20-pin through a load switch, a TVS array on the target lines, RTCK, and real current sensing.
+  Current sensing was left out because every MCU pin is in use and it needs a shunt, an amplifier and an
+  extended-part fee, about $0.40 a board plus about $3 an order.
 
 ## License
 
