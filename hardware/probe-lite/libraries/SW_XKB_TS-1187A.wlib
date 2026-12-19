@@ -1,0 +1,13 @@
+{"kind":"library","formatVersion":"2.0","id":"01a28c7a-3627-7794-a8df-be9b92b5934e","name":"SW_XKB_TS-1187A","requires":[]}
+{"kind":"pad","id":"01a28c7a-3628-7338-b085-3a7067b379a3","order":"C","value":{"angle":0,"drill":0,"h":750000,"number":"1","shape":"rect","w":1000000,"x":-3000000,"y":-1875000}}
+{"kind":"pad","id":"01a28c7a-3628-7338-b085-3a7067b379a4","order":"O","value":{"angle":0,"drill":0,"h":750000,"number":"2","shape":"rect","w":1000000,"x":3000000,"y":-1875000}}
+{"kind":"pad","id":"01a28c7a-3628-7338-b085-3a7067b379a5","order":"a","value":{"angle":0,"drill":0,"h":750000,"number":"3","shape":"rect","w":1000000,"x":-3000000,"y":1875000}}
+{"kind":"pad","id":"01a28c7a-3628-7338-b085-3a7067b379a6","order":"m","value":{"angle":0,"drill":0,"h":750000,"number":"4","shape":"rect","w":1000000,"x":3000000,"y":1875000}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379a7","order":"7","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 15","points":[[-3750000,-2800000],[3750000,-2800000],[3750000,2800000],[-3750000,2800000]],"style":"courtyard","width":50000}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379a8","order":"E","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 13","points":[[-2550000,-2550000],[2550000,-2550000],[2550000,2550000],[-2550000,2550000]],"style":"assembly","width":100000}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379a9","order":"L","side":"footprint","value":{"kind":"text","align":"center","layer":"Mechanical 13","size":600000,"text":".Designator","x":0,"y":0}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379aa","order":"S","side":"footprint","value":{"kind":"path","points":[[-2650000,-1200000],[-2650000,1200000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379ab","order":"Z","side":"footprint","value":{"kind":"path","points":[[2650000,-1200000],[2650000,1200000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379ac","order":"g","side":"footprint","value":{"kind":"path","points":[[-2000000,-2650000],[2000000,-2650000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28c7a-3628-7338-b085-3a7067b379ad","order":"n","side":"footprint","value":{"kind":"path","points":[[-2000000,2650000],[2000000,2650000]],"style":"silk","width":150000}}
+{"kind":"librarySettings","id":"01a28c7a-3628-7338-b085-3a7067b379ae","value":{"category":"Footprints","footprint":{"height":1500000,"name":"SW_XKB_TS-1187A","pads":[],"pinMap":{"1":["1","2"],"2":["3","4"]},"shapes":[]},"prefix":"SW","state":"draft","value":""}}

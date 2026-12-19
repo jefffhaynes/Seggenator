@@ -1,0 +1,3 @@
+# Waffle output and open-file locks
+probe-lite-outputs/
+*.waffle-lock
