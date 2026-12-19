@@ -1,0 +1,3225 @@
+{
+ "gen-cap-0603-11537b57": {
+  "name": "Capacitor, 0603",
+  "fp": "CAPC1608X55N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.825,
+    "y": 0,
+    "w": 0.8,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": 0.825,
+    "y": 0,
+    "w": 0.8,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.5,
+   -0.75,
+   1.5,
+   0.75
+  ],
+  "height": 0.55,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.85,
+      -0.475
+     ],
+     [
+      0.85,
+      -0.475
+     ],
+     [
+      0.85,
+      0.475
+     ],
+     [
+      -0.85,
+      0.475
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.135,
+      -0.5025
+     ],
+     [
+      0.135,
+      -0.5025
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.135,
+      0.5025
+     ],
+     [
+      -0.135,
+      0.5025
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   }
+  ],
+  "pin_names": {
+   "1": "1",
+   "2": "2"
+  },
+  "pinMap": null
+ },
+ "gen-cap-0805-8368dd1f": {
+  "name": "Capacitor, 0805",
+  "fp": "CAPC2012X70N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.9125,
+    "y": 0,
+    "w": 1.025,
+    "h": 1.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": 0.9125,
+    "y": 0,
+    "w": 1.025,
+    "h": 1.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.7,
+   -0.95,
+   1.7,
+   0.95
+  ],
+  "height": 0.7,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -1.075,
+      -0.7
+     ],
+     [
+      1.075,
+      -0.7
+     ],
+     [
+      1.075,
+      0.7
+     ],
+     [
+      -1.075,
+      0.7
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.11,
+      -0.715
+     ],
+     [
+      0.11,
+      -0.715
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.11,
+      0.715
+     ],
+     [
+      -0.11,
+      0.715
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   }
+  ],
+  "pin_names": {
+   "1": "1",
+   "2": "2"
+  },
+  "pinMap": null
+ },
+ "gen-cap-0402-688d649e": {
+  "name": "Capacitor, 0402",
+  "fp": "CAPC1005X35N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.5125,
+    "y": 0,
+    "w": 0.525,
+    "h": 0.65,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": 0.5125,
+    "y": 0,
+    "w": 0.525,
+    "h": 0.65,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -0.95,
+   -0.5,
+   0.95,
+   0.5
+  ],
+  "height": 0.35,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.55,
+      -0.3
+     ],
+     [
+      0.55,
+      -0.3
+     ],
+     [
+      0.55,
+      0.3
+     ],
+     [
+      -0.55,
+      0.3
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   }
+  ],
+  "pin_names": {
+   "1": "1",
+   "2": "2"
+  },
+  "pinMap": null
+ },
+ "gen-led-0603-1a081b88": {
+  "name": "LED, 0603",
+  "fp": "LEDC1608X55N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.825,
+    "y": 0,
+    "w": 0.8,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": 0.825,
+    "y": 0,
+    "w": 0.8,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.5,
+   -0.75,
+   1.5,
+   0.75
+  ],
+  "height": 0.55,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.85,
+      -0.475
+     ],
+     [
+      0.85,
+      -0.475
+     ],
+     [
+      0.85,
+      0.475
+     ],
+     [
+      -0.85,
+      0.475
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.135,
+      -0.5025
+     ],
+     [
+      0.135,
+      -0.5025
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.135,
+      0.5025
+     ],
+     [
+      -0.135,
+      0.5025
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -1.575,
+    "y": 0
+   },
+   {
+    "kind": "path",
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.48,
+      -0.4125
+     ],
+     [
+      -0.48,
+      0.4125
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   }
+  ],
+  "pin_names": {
+   "2": "A",
+   "1": "K"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-ed82-70a0-84d5-b7b880ac7328": {
+  "name": "USB-C receptacle (USB 2.0)",
+  "fp": "USB-C_HRO_TYPE-C-31-M-12",
+  "pads": [
+   {
+    "number": "A1",
+    "x": -3.25,
+    "y": -4.045,
+    "w": 0.6,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A4",
+    "x": -2.45,
+    "y": -4.045,
+    "w": 0.6,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A5",
+    "x": -1.25,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A6",
+    "x": -0.25,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A7",
+    "x": 0.25,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A8",
+    "x": 1.25,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A9",
+    "x": 2.45,
+    "y": -4.045,
+    "w": 0.6,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "A12",
+    "x": 3.25,
+    "y": -4.045,
+    "w": 0.6,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "B5",
+    "x": 1.75,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "B6",
+    "x": 0.75,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "B7",
+    "x": -0.75,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "B8",
+    "x": -1.75,
+    "y": -4.045,
+    "w": 0.3,
+    "h": 1.45,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "",
+    "x": -2.89,
+    "y": -2.6,
+    "w": 0.65,
+    "h": 0.65,
+    "drill": 0.65,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "",
+    "x": 2.89,
+    "y": -2.6,
+    "w": 0.65,
+    "h": 0.65,
+    "drill": 0.65,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "S1",
+    "x": -4.32,
+    "y": -3.13,
+    "w": 1,
+    "h": 2.1,
+    "drill": 0.6,
+    "angle": 0,
+    "shape": "oval"
+   },
+   {
+    "number": "S2",
+    "x": 4.32,
+    "y": -3.13,
+    "w": 1,
+    "h": 2.1,
+    "drill": 0.6,
+    "angle": 0,
+    "shape": "oval"
+   },
+   {
+    "number": "S3",
+    "x": -4.32,
+    "y": 1.05,
+    "w": 1,
+    "h": 1.6,
+    "drill": 0.6,
+    "angle": 0,
+    "shape": "oval"
+   },
+   {
+    "number": "S4",
+    "x": 4.32,
+    "y": 1.05,
+    "w": 1,
+    "h": 1.6,
+    "drill": 0.6,
+    "angle": 0,
+    "shape": "oval"
+   }
+  ],
+  "courtyard": null,
+  "height": 3.26,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -4.47,
+      -3.65
+     ],
+     [
+      4.47,
+      -3.65
+     ],
+     [
+      4.47,
+      3.65
+     ],
+     [
+      -4.47,
+      3.65
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -4.7,
+      2.1
+     ],
+     [
+      -4.7,
+      3.9
+     ],
+     [
+      4.7,
+      3.9
+     ],
+     [
+      4.7,
+      2.1
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -4.7,
+      -1.9
+     ],
+     [
+      -4.7,
+      -0.1
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      4.7,
+      -1.9
+     ],
+     [
+      4.7,
+      -0.1
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   }
+  ],
+  "pin_names": {
+   "VBUS": "VBUS",
+   "CC1": "CC1",
+   "CC2": "CC2",
+   "D+": "D+",
+   "D-": "D-",
+   "SBU1": "SBU1",
+   "SBU2": "SBU2",
+   "SHIELD": "SHIELD",
+   "GND": "GND"
+  },
+  "pinMap": {
+   "CC1": [
+    "A5"
+   ],
+   "CC2": [
+    "B5"
+   ],
+   "D+": [
+    "A6",
+    "B6"
+   ],
+   "D-": [
+    "A7",
+    "B7"
+   ],
+   "GND": [
+    "A1",
+    "A12"
+   ],
+   "SBU1": [
+    "A8"
+   ],
+   "SBU2": [
+    "B8"
+   ],
+   "SHIELD": [
+    "S1",
+    "S2",
+    "S3",
+    "S4"
+   ],
+   "VBUS": [
+    "A4",
+    "A9"
+   ]
+  }
+ },
+ "01a28ca1-ef18-714b-823c-9f952f4d214b": {
+  "name": "Cortex Debug 2x5 1.27",
+  "fp": "IDC-Header_2x05_P1.27mm_SMD",
+  "pads": [
+   {
+    "number": "1",
+    "x": -2,
+    "y": -2.54,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "2",
+    "x": 2,
+    "y": -2.54,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": -2,
+    "y": -1.27,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "4",
+    "x": 2,
+    "y": -1.27,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "5",
+    "x": -2,
+    "y": 0,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "6",
+    "x": 2,
+    "y": 0,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "7",
+    "x": -2,
+    "y": 1.27,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "8",
+    "x": 2,
+    "y": 1.27,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "9",
+    "x": -2,
+    "y": 2.54,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "10",
+    "x": 2,
+    "y": 2.54,
+    "w": 2.5,
+    "h": 0.74,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": null,
+  "height": 4.9,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -2.9,
+      -6.325
+     ],
+     [
+      2.9,
+      -6.325
+     ],
+     [
+      2.9,
+      6.325
+     ],
+     [
+      -2.9,
+      6.325
+     ],
+     [
+      -2.9,
+      1.225
+     ],
+     [
+      -2.4,
+      1.225
+     ],
+     [
+      -2.4,
+      -1.225
+     ],
+     [
+      -2.9,
+      -1.225
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2.95,
+      -3.21
+     ],
+     [
+      -2.95,
+      -6.375
+     ],
+     [
+      2.95,
+      -6.375
+     ],
+     [
+      2.95,
+      -3.21
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2.95,
+      3.21
+     ],
+     [
+      -2.95,
+      6.375
+     ],
+     [
+      2.95,
+      6.375
+     ],
+     [
+      2.95,
+      3.21
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.15,
+    "style": "silk",
+    "x": -3.75,
+    "y": -5.925
+   }
+  ],
+  "pin_names": {
+   "1": "VTref",
+   "3": "GND",
+   "5": "GND",
+   "7": "KEY",
+   "9": "GNDDetect",
+   "2": "SWDIO/TMS",
+   "4": "SWCLK/TCK",
+   "6": "SWO/TDO",
+   "8": "TDI",
+   "10": "nRESET"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-f036-7e64-b5dd-9e8b8ec2d3e7": {
+  "name": "ARM JTAG 20-pin 2.54",
+  "fp": "IDC-Header_2x10_P2.54mm_Vertical",
+  "pads": [
+   {
+    "number": "1",
+    "x": -1.27,
+    "y": -11.43,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "2",
+    "x": 1.27,
+    "y": -11.43,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "3",
+    "x": -1.27,
+    "y": -8.89,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "4",
+    "x": 1.27,
+    "y": -8.89,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "5",
+    "x": -1.27,
+    "y": -6.35,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "6",
+    "x": 1.27,
+    "y": -6.35,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "7",
+    "x": -1.27,
+    "y": -3.81,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "8",
+    "x": 1.27,
+    "y": -3.81,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "9",
+    "x": -1.27,
+    "y": -1.27,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "10",
+    "x": 1.27,
+    "y": -1.27,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "11",
+    "x": -1.27,
+    "y": 1.27,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "12",
+    "x": 1.27,
+    "y": 1.27,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "13",
+    "x": -1.27,
+    "y": 3.81,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "14",
+    "x": 1.27,
+    "y": 3.81,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "15",
+    "x": -1.27,
+    "y": 6.35,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "16",
+    "x": 1.27,
+    "y": 6.35,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "17",
+    "x": -1.27,
+    "y": 8.89,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "18",
+    "x": 1.27,
+    "y": 8.89,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "19",
+    "x": -1.27,
+    "y": 11.43,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   },
+   {
+    "number": "20",
+    "x": 1.27,
+    "y": 11.43,
+    "w": 1.7,
+    "h": 1.7,
+    "drill": 1,
+    "angle": 0,
+    "shape": "round"
+   }
+  ],
+  "courtyard": null,
+  "height": 9,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -4.45,
+      -16.54
+     ],
+     [
+      4.45,
+      -16.54
+     ],
+     [
+      4.45,
+      16.54
+     ],
+     [
+      -4.45,
+      16.54
+     ],
+     [
+      -4.45,
+      2.05
+     ],
+     [
+      -3.15,
+      2.05
+     ],
+     [
+      -3.15,
+      -2.05
+     ],
+     [
+      -4.45,
+      -2.05
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -4.56,
+      -2.05
+     ],
+     [
+      -4.56,
+      -16.65
+     ],
+     [
+      4.56,
+      -16.65
+     ],
+     [
+      4.56,
+      16.65
+     ],
+     [
+      -4.56,
+      16.65
+     ],
+     [
+      -4.56,
+      2.05
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -4.56,
+      -2.05
+     ],
+     [
+      -3.26,
+      -2.05
+     ],
+     [
+      -3.26,
+      2.05
+     ],
+     [
+      -4.56,
+      2.05
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "closed": true,
+    "fill": true,
+    "points": [
+     [
+      -5.6,
+      -11.93
+     ],
+     [
+      -5.6,
+      -10.93
+     ],
+     [
+      -4.9,
+      -11.43
+     ]
+    ],
+    "style": "silk",
+    "width": 0.12
+   }
+  ],
+  "pin_names": {
+   "1": "VTref",
+   "3": "nTRST",
+   "5": "TDI",
+   "7": "TMS",
+   "9": "TCK",
+   "11": "RTCK",
+   "13": "TDO",
+   "15": "RESET",
+   "17": "DBGRQ/VCOM_RX",
+   "19": "5V-Supply",
+   "2": "Vsupply",
+   "4": "GND",
+   "6": "GND",
+   "8": "GND",
+   "10": "GND",
+   "12": "GND",
+   "14": "GND",
+   "16": "GND",
+   "18": "GND",
+   "20": "GND"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-ebe5-7018-bd3e-f3f885ec2381": {
+  "name": "AO3401A",
+  "fp": "SOT-23-3",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.9375,
+    "y": -0.95,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -0.9375,
+    "y": 0.95,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": 0.9375,
+    "y": 0,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.95,
+   -1.8,
+   1.95,
+   1.8
+  ],
+  "height": 1.12,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.35,
+      -1.52
+     ],
+     [
+      0.7,
+      -1.52
+     ],
+     [
+      0.7,
+      1.52
+     ],
+     [
+      -0.7,
+      1.52
+     ],
+     [
+      -0.7,
+      -1.17
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.74,
+      -1.55
+     ],
+     [
+      0.74,
+      -1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      -1.55
+     ],
+     [
+      0.74,
+      -0.59
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      0.59
+     ],
+     [
+      0.74,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      1.55
+     ],
+     [
+      -0.74,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.74,
+      0.36
+     ],
+     [
+      -0.74,
+      -0.36
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -2.025,
+    "y": -0.95
+   }
+  ],
+  "pin_names": {
+   "1": "G",
+   "2": "S",
+   "3": "D"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-ecbd-7ae4-a244-aa9b4ecdb2dd": {
+  "name": "2N7002",
+  "fp": "SOT-23-3",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.9375,
+    "y": -0.95,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -0.9375,
+    "y": 0.95,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": 0.9375,
+    "y": 0,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.95,
+   -1.8,
+   1.95,
+   1.8
+  ],
+  "height": 1.12,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.35,
+      -1.52
+     ],
+     [
+      0.7,
+      -1.52
+     ],
+     [
+      0.7,
+      1.52
+     ],
+     [
+      -0.7,
+      1.52
+     ],
+     [
+      -0.7,
+      -1.17
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.74,
+      -1.55
+     ],
+     [
+      0.74,
+      -1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      -1.55
+     ],
+     [
+      0.74,
+      -0.59
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      0.59
+     ],
+     [
+      0.74,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      1.55
+     ],
+     [
+      -0.74,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.74,
+      0.36
+     ],
+     [
+      -0.74,
+      -0.36
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -2.025,
+    "y": -0.95
+   }
+  ],
+  "pin_names": {
+   "1": "G",
+   "3": "D",
+   "2": "S"
+  },
+  "pinMap": null
+ },
+ "gen-res-0402-65428923": {
+  "name": "Resistor, 0402",
+  "fp": "RESC1005X35N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.5125,
+    "y": 0,
+    "w": 0.525,
+    "h": 0.65,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": 0.5125,
+    "y": 0,
+    "w": 0.525,
+    "h": 0.65,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -0.95,
+   -0.5,
+   0.95,
+   0.5
+  ],
+  "height": 0.35,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.55,
+      -0.3
+     ],
+     [
+      0.55,
+      -0.3
+     ],
+     [
+      0.55,
+      0.3
+     ],
+     [
+      -0.55,
+      0.3
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   }
+  ],
+  "pin_names": {
+   "1": "1",
+   "2": "2"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-ee58-71c1-a989-6badd5ffce3e": {
+  "name": "Tact switch",
+  "fp": "SW_XKB_TS-1187A",
+  "pads": [
+   {
+    "number": "1",
+    "x": -3,
+    "y": -1.875,
+    "w": 1,
+    "h": 0.75,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "2",
+    "x": 3,
+    "y": -1.875,
+    "w": 1,
+    "h": 0.75,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "3",
+    "x": -3,
+    "y": 1.875,
+    "w": 1,
+    "h": 0.75,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   },
+   {
+    "number": "4",
+    "x": 3,
+    "y": 1.875,
+    "w": 1,
+    "h": 0.75,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   }
+  ],
+  "courtyard": null,
+  "height": 1.5,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -2.55,
+      -2.55
+     ],
+     [
+      2.55,
+      -2.55
+     ],
+     [
+      2.55,
+      2.55
+     ],
+     [
+      -2.55,
+      2.55
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2.65,
+      -1.2
+     ],
+     [
+      -2.65,
+      1.2
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      2.65,
+      -1.2
+     ],
+     [
+      2.65,
+      1.2
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2,
+      -2.65
+     ],
+     [
+      2,
+      -2.65
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2,
+      2.65
+     ],
+     [
+      2,
+      2.65
+     ]
+    ],
+    "style": "silk",
+    "width": 0.15
+   }
+  ],
+  "pin_names": {
+   "1": "1",
+   "2": "2"
+  },
+  "pinMap": {
+   "1": [
+    "1",
+    "2"
+   ],
+   "2": [
+    "3",
+    "4"
+   ]
+  }
+ },
+ "gen-tp-pad-d1-0-70d4e010": {
+  "name": "Test point, Pad D1.0",
+  "fp": "TP_PAD_D1.0",
+  "pads": [
+   {
+    "number": "1",
+    "x": 0,
+    "y": 0,
+    "w": 1,
+    "h": 1,
+    "drill": 0,
+    "angle": 0,
+    "shape": "round"
+   }
+  ],
+  "courtyard": [
+   -1.2,
+   -1.2,
+   1.2,
+   1.2
+  ],
+  "height": 0.035,
+  "shapes": [
+   {
+    "kind": "circle",
+    "r": 0.78,
+    "style": "silk",
+    "width": 0.15,
+    "x": 0,
+    "y": 0
+   }
+  ],
+  "pin_names": {
+   "1": "1"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-e244-7604-afcd-0acc3146c622": {
+  "name": "AMS1117-3.3",
+  "fp": "SOT-223-3_TabPin2",
+  "pads": [
+   {
+    "number": "1",
+    "x": -3.0125,
+    "y": -2.3,
+    "w": 1.975,
+    "h": 0.9,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -3.0125,
+    "y": 0,
+    "w": 1.975,
+    "h": 0.9,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": -3.0125,
+    "y": 2.3,
+    "w": 1.975,
+    "h": 0.9,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "4",
+    "x": 3.0125,
+    "y": 0,
+    "w": 1.975,
+    "h": 3.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": null,
+  "height": 1.8,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.925,
+      -3.35
+     ],
+     [
+      1.85,
+      -3.35
+     ],
+     [
+      1.85,
+      3.35
+     ],
+     [
+      -1.85,
+      3.35
+     ],
+     [
+      -1.85,
+      -2.425
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -1.84,
+      -3.34
+     ],
+     [
+      1.84,
+      -3.34
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      1.84,
+      -3.34
+     ],
+     [
+      1.84,
+      -1.89
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      1.84,
+      1.89
+     ],
+     [
+      1.84,
+      3.34
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      1.84,
+      3.34
+     ],
+     [
+      -1.84,
+      3.34
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -1.84,
+      3.34
+     ],
+     [
+      -1.84,
+      3.04
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -1.84,
+      1.56
+     ],
+     [
+      -1.84,
+      0.74
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -1.84,
+      -0.74
+     ],
+     [
+      -1.84,
+      -1.56
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -1.84,
+      -3.04
+     ],
+     [
+      -1.84,
+      -3.34
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -4.35,
+    "y": -2.3
+   }
+  ],
+  "pin_names": {
+   "3": "VIN",
+   "2": "VOUT",
+   "1": "GND"
+  },
+  "pinMap": {
+   "1": [
+    "1"
+   ],
+   "2": [
+    "2",
+    "4"
+   ],
+   "3": [
+    "3"
+   ]
+  }
+ },
+ "01a28ca1-f144-72cc-81a5-831bb36a1128": {
+  "name": "USBLC6-2SC6",
+  "fp": "SOT-23-6",
+  "pads": [
+   {
+    "number": "1",
+    "x": -1.15,
+    "y": -0.95,
+    "w": 1.4,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -1.15,
+    "y": 0,
+    "w": 1.4,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": -1.15,
+    "y": 0.95,
+    "w": 1.4,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "4",
+    "x": 1.15,
+    "y": 0.95,
+    "w": 1.4,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "5",
+    "x": 1.15,
+    "y": 0,
+    "w": 1.4,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "6",
+    "x": 1.15,
+    "y": -0.95,
+    "w": 1.4,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -2.1,
+   -1.8,
+   2.1,
+   1.8
+  ],
+  "height": 1.45,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.425,
+      -1.52
+     ],
+     [
+      0.85,
+      -1.52
+     ],
+     [
+      0.85,
+      1.52
+     ],
+     [
+      -0.85,
+      1.52
+     ],
+     [
+      -0.85,
+      -1.095
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.89,
+      -1.55
+     ],
+     [
+      0.89,
+      -1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.89,
+      1.55
+     ],
+     [
+      -0.89,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -2.2,
+    "y": -0.95
+   }
+  ],
+  "pin_names": {
+   "1": "IO1",
+   "3": "IO2",
+   "6": "IO1",
+   "4": "IO2",
+   "5": "VBUS",
+   "2": "GND"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-50dc-7e2b-9d35-4a93ae99ad3e": {
+  "name": "CH32V305GBU6",
+  "fp": "QFN-28_4x4mm_P0.4mm_EP2.7mm",
+  "pads": [
+   {
+    "number": "1",
+    "x": -1.9625,
+    "y": -1.2,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -1.9625,
+    "y": -0.8,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": -1.9625,
+    "y": -0.4,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "4",
+    "x": -1.9625,
+    "y": 0,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "5",
+    "x": -1.9625,
+    "y": 0.4,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "6",
+    "x": -1.9625,
+    "y": 0.8,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "7",
+    "x": -1.9625,
+    "y": 1.2,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "8",
+    "x": -1.2,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "9",
+    "x": -0.8,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "10",
+    "x": -0.4,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "11",
+    "x": 0,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "12",
+    "x": 0.4,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "13",
+    "x": 0.8,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "14",
+    "x": 1.2,
+    "y": 1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "15",
+    "x": 1.9625,
+    "y": 1.2,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "16",
+    "x": 1.9625,
+    "y": 0.8,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "17",
+    "x": 1.9625,
+    "y": 0.4,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "18",
+    "x": 1.9625,
+    "y": 0,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "19",
+    "x": 1.9625,
+    "y": -0.4,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "20",
+    "x": 1.9625,
+    "y": -0.8,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "21",
+    "x": 1.9625,
+    "y": -1.2,
+    "w": 0.825,
+    "h": 0.2,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "22",
+    "x": 1.2,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "23",
+    "x": 0.8,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "24",
+    "x": 0.4,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "25",
+    "x": 0,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "26",
+    "x": -0.4,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "27",
+    "x": -0.8,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "28",
+    "x": -1.2,
+    "y": -1.9625,
+    "w": 0.2,
+    "h": 0.825,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "29",
+    "x": 0,
+    "y": 0,
+    "w": 2.7,
+    "h": 2.7,
+    "drill": 0,
+    "angle": 0,
+    "shape": "rect"
+   }
+  ],
+  "courtyard": [
+   -2.65,
+   -2.65,
+   2.65,
+   2.65
+  ],
+  "height": 0.8,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -1.05,
+      -2.05
+     ],
+     [
+      2.05,
+      -2.05
+     ],
+     [
+      2.05,
+      2.05
+     ],
+     [
+      -2.05,
+      2.05
+     ],
+     [
+      -2.05,
+      -1.05
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2.09,
+      -2.09
+     ],
+     [
+      -1.59,
+      -2.09
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      1.59,
+      -2.09
+     ],
+     [
+      2.09,
+      -2.09
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      2.09,
+      -2.09
+     ],
+     [
+      2.09,
+      -1.59
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      2.09,
+      1.59
+     ],
+     [
+      2.09,
+      2.09
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      2.09,
+      2.09
+     ],
+     [
+      1.59,
+      2.09
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -1.59,
+      2.09
+     ],
+     [
+      -2.09,
+      2.09
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2.09,
+      2.09
+     ],
+     [
+      -2.09,
+      1.59
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -2.09,
+      -1.59
+     ],
+     [
+      -2.09,
+      -2.09
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -2.725,
+    "y": -1.2
+   }
+  ],
+  "pin_names": {
+   "1": "PD0/OSC_IN",
+   "2": "PD1/OSC_OUT",
+   "3": "NRST",
+   "4": "PC2/AIN12",
+   "5": "PC3/AIN13",
+   "7": "PA4/PA1",
+   "8": "PA5/SCK1",
+   "9": "PA6/MISO1",
+   "10": "PA7/MOSI1",
+   "11": "PB10",
+   "12": "PB11",
+   "13": "PB12",
+   "14": "PB13/SCK2",
+   "15": "PB14/MISO2",
+   "16": "PB15/MOSI2",
+   "17": "PC8",
+   "18": "PA8/PC9/U1RX",
+   "19": "PA13/SWDIO",
+   "22": "PA14/SWCLK",
+   "23": "PC10",
+   "24": "PC11",
+   "25": "PC12",
+   "26": "PD2",
+   "27": "PB6/UHS_DM",
+   "28": "PB7/UHS_DP",
+   "21": "VDD",
+   "6": "VIO",
+   "20": "VSS",
+   "29": "EP"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-e301-7cc4-a868-e13c08aba3f4": {
+  "name": "74LVC1T45GW",
+  "fp": "SOT-363_SC-70-6",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.875,
+    "y": -0.65,
+    "w": 1.2,
+    "h": 0.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -0.875,
+    "y": 0,
+    "w": 1.2,
+    "h": 0.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": -0.875,
+    "y": 0.65,
+    "w": 1.2,
+    "h": 0.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "4",
+    "x": 0.875,
+    "y": 0.65,
+    "w": 1.2,
+    "h": 0.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "5",
+    "x": 0.875,
+    "y": 0,
+    "w": 1.2,
+    "h": 0.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "6",
+    "x": 0.875,
+    "y": -0.65,
+    "w": 1.2,
+    "h": 0.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.75,
+   -1.35,
+   1.75,
+   1.35
+  ],
+  "height": 1.1,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.3375,
+      -1.1
+     ],
+     [
+      0.675,
+      -1.1
+     ],
+     [
+      0.675,
+      1.1
+     ],
+     [
+      -0.675,
+      1.1
+     ],
+     [
+      -0.675,
+      -0.7625
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -1.3,
+    "y": -1.15
+   }
+  ],
+  "pin_names": {
+   "3": "A",
+   "5": "DIR",
+   "4": "B",
+   "1": "VCCA",
+   "6": "VCCB",
+   "2": "GND"
+  },
+  "pinMap": null
+ },
+ "01a28ca1-5183-7a72-b86b-452a9bf7dc83": {
+  "name": "Crystal 12 MHz",
+  "fp": "Crystal_SMD_3225-4Pin_3.2x2.5mm",
+  "pads": [
+   {
+    "number": "1",
+    "x": -1.125,
+    "y": -0.8,
+    "w": 1.2,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -1.125,
+    "y": 0.8,
+    "w": 1.2,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": 1.125,
+    "y": 0.8,
+    "w": 1.2,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "4",
+    "x": 1.125,
+    "y": -0.8,
+    "w": 1.2,
+    "h": 0.95,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": null,
+  "height": 0.8,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.975,
+      -1.25
+     ],
+     [
+      1.6,
+      -1.25
+     ],
+     [
+      1.6,
+      1.25
+     ],
+     [
+      -1.6,
+      1.25
+     ],
+     [
+      -1.6,
+      -0.625
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.235,
+      -1.39
+     ],
+     [
+      0.235,
+      -1.39
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.235,
+      1.39
+     ],
+     [
+      -0.235,
+      1.39
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "circle",
+    "fill": true,
+    "r": 0.1,
+    "style": "silk",
+    "x": -2.075,
+    "y": -0.8
+   }
+  ],
+  "pin_names": {
+   "1": "1",
+   "3": "3",
+   "2": "GND"
+  },
+  "pinMap": {
+   "1": [
+    "1"
+   ],
+   "2": [
+    "2",
+    "4"
+   ],
+   "3": [
+    "3"
+   ]
+  }
+ },
+ "starter-q-pnp": {
+  "name": "PNP transistor, SOT-23",
+  "fp": "SOT95P237X112-3N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.9375,
+    "y": -0.95,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": -0.9375,
+    "y": 0.95,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "3",
+    "x": 0.9375,
+    "y": 0,
+    "w": 1.475,
+    "h": 0.6,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.95,
+   -1.8,
+   1.95,
+   1.8
+  ],
+  "height": 1.12,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.35,
+      -1.52
+     ],
+     [
+      0.7,
+      -1.52
+     ],
+     [
+      0.7,
+      1.52
+     ],
+     [
+      -0.7,
+      1.52
+     ],
+     [
+      -0.7,
+      -1.17
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.1116,
+      -1.55
+     ],
+     [
+      0.74,
+      -1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      -1.55
+     ],
+     [
+      0.74,
+      -0.6116
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      0.6116
+     ],
+     [
+      0.74,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.74,
+      1.55
+     ],
+     [
+      0.1116,
+      1.55
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.74,
+      0.3384
+     ],
+     [
+      -0.74,
+      -0.3384
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   }
+  ],
+  "pin_names": {
+   "1": "B",
+   "3": "C",
+   "2": "E"
+  },
+  "pinMap": null
+ },
+ "starter-led-0805": {
+  "name": "LED 0805",
+  "fp": "LEDC2012X70N",
+  "pads": [
+   {
+    "number": "1",
+    "x": -0.9125,
+    "y": 0,
+    "w": 1.025,
+    "h": 1.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   },
+   {
+    "number": "2",
+    "x": 0.9125,
+    "y": 0,
+    "w": 1.025,
+    "h": 1.4,
+    "drill": 0,
+    "angle": 0,
+    "shape": "roundrect"
+   }
+  ],
+  "courtyard": [
+   -1.7,
+   -0.95,
+   1.7,
+   0.95
+  ],
+  "height": 0.7,
+  "shapes": [
+   {
+    "kind": "path",
+    "closed": true,
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -1.075,
+      -0.7
+     ],
+     [
+      1.075,
+      -0.7
+     ],
+     [
+      1.075,
+      0.7
+     ],
+     [
+      -1.075,
+      0.7
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      -0.0884,
+      -0.715
+     ],
+     [
+      0.0884,
+      -0.715
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "points": [
+     [
+      0.0884,
+      0.715
+     ],
+     [
+      -0.0884,
+      0.715
+     ]
+    ],
+    "style": "silk",
+    "width": 0.18
+   },
+   {
+    "kind": "path",
+    "layer": "Mechanical 13",
+    "points": [
+     [
+      -0.6,
+      -0.625
+     ],
+     [
+      -0.6,
+      0.625
+     ]
+    ],
+    "style": "assembly",
+    "width": 0.1
+   }
+  ],
+  "pin_names": {
+   "2": "A",
+   "1": "K"
+  },
+  "pinMap": null
+ }
+}

@@ -82,6 +82,12 @@ when either supply is at 0 V. A fifth one brings VCOM RX in from the target, and
 the 20-pin) from the MCU's spare pin, PD2, with a 100 kΩ pull-up to VTREF on the target side so the TAP is left
 out of reset while the probe isn't driving it. TI's 14-pin targets need nTRST high to debug.
 
+The series resistors between the translators and the headers are 22 Ω, apart from two. nTRST's (R27) is 1 kΩ and
+TDI's (R13) is 220 Ω, because the firmware drives those two pins in every session, SWD included: nTRST's
+translator is enabled with the others, and TDI doubles as VCOM TX. On a target that uses either pin as a GPIO
+(TDI is PA15 on STM32), the larger resistors keep a fight between the two drivers to about 3 mA and 15 mA.
+nTRST is static, and 220 Ω still passes TDI at 36 MHz.
+
 **The headers.** Both are keyed box headers, so a ribbon only goes in one way round. The 10-pin (Hong Cheng
 HC-JN127-4.9L-2x5PS-02A-Y, LCSC C56143520, $0.15 for one, $0.09 from 340) takes Arm's standard 10-way 1.27 mm
 cables, and Tag-Connect's TC2030-CTX cable plugs into it for boards with a TC2030 footprint. The 20-pin (ZHOURI
@@ -154,9 +160,10 @@ array, the translators, the USB-C receptacle and the two box headers. The rest a
 header is through-hole, so it adds JLCPCB's through-hole assembly step (or one hand-soldered part). Every fitted part
 carries its LCSC number in the `LCSC #` parameter.
 
-**Stock and cost check (19 December 2026).** Every part is in JLCPCB's stock. The six target series resistors were
-33 Ω, but JLCPCB's basic 33 Ω 0402 (C25105) became pre-order only, with a 10,000-piece minimum, so they are now
-22 Ω (C25092, a basic part with millions in stock); either value damps the lines. JLCPCB has no basic or
+**Stock and cost check (19 December 2026).** Every part is in JLCPCB's stock. The target series resistors were
+33 Ω, but JLCPCB's basic 33 Ω 0402 (C25105) became pre-order only, with a 10,000-piece minimum, so four of them
+are now 22 Ω (C25092, a basic part with millions in stock); either value damps the lines. nTRST's and TDI's are
+1 kΩ and 220 Ω, values already on the BOM (see **The translators** above). JLCPCB has no basic or
 promotional part (the kinds without a loading fee) for any of the six extended types, so those fees stay. The
 cheapest assembly order leaves the 20-pin header off JLCPCB's BOM and has it soldered by hand, which saves about
 $9 an order: its loading fee, the hand-soldering charge and the part. Two cheaper makes fit the same footprints and
@@ -281,6 +288,13 @@ Cheng's (0.74 × 2.5 mm pads, rows 4.0 mm apart, 5.8 mm wide body with the key s
 out of routing: the SOT-363's pin-1 dot sits above pin 1 instead of beside it, where it ran into each
 translator's decoupling capacitor, and the test pads' silkscreen ring is a little tighter (0.78 mm radius,
 0.15 mm line) so it clears the parts around the reset pad.
+
+**3D models.** Every footprint but the 10-pin header's and the test pads' has a STEP model, which Waffle keeps
+gzipped in `models/` and uses in its 3D view and STEP export (for the case). They are JLCPCB's own models, the ones
+its placement preview shows, from the EasyEDA/LCSC library for each part's LCSC number. Each was moved into our
+footprint's frame by fitting our pads onto the EasyEDA footprint's (`tools/models3d/`), so pin 1 and the body sit
+as JLCPCB will place them. The 10-pin header (C56143520) has no EasyEDA model, so Waffle draws its body as a
+block. The models are the EasyEDA library's, under its terms, not this folder's licence.
 
 **Placement.** USB-C at the left edge with the ESD array beside it and the LDO above. The MCU sits in the
 middle-left, turned so the pins that feed the translators face right, with its crystal below-left and its
