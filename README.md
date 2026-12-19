@@ -47,7 +47,7 @@ crates/
   dbg-cli/     the `dbg` command line tool
   dbg-mcp/     MCP server (placeholder)
 firmware/      probe firmware (to come)
-hardware/      KiCad projects for the probe (to come)
+hardware/      Waffle EDA projects: probe boards (probe-lite, probe-hs), target-adapter
 ```
 
 ## Building

@@ -1,0 +1,22 @@
+{"kind":"library","formatVersion":"2.0","id":"01a28ef9-4813-7576-9901-535437389cba","name":"IDC-Header_2x07_P1.27mm_SMD","requires":[]}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc765","order":"48","value":{"angle":0,"drill":0,"h":740000,"number":"1","shape":"rect","w":2500000,"x":-2000000,"y":-3810000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc766","order":"8G","value":{"angle":0,"drill":0,"h":740000,"number":"2","shape":"roundrect","w":2500000,"x":2000000,"y":-3810000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc767","order":"CO","value":{"angle":0,"drill":0,"h":740000,"number":"3","shape":"rect","w":2500000,"x":-2000000,"y":-2540000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc768","order":"GW","value":{"angle":0,"drill":0,"h":740000,"number":"4","shape":"roundrect","w":2500000,"x":2000000,"y":-2540000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc769","order":"Ke","value":{"angle":0,"drill":0,"h":740000,"number":"5","shape":"rect","w":2500000,"x":-2000000,"y":-1270000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc76a","order":"Om","value":{"angle":0,"drill":0,"h":740000,"number":"6","shape":"roundrect","w":2500000,"x":2000000,"y":-1270000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc76b","order":"Su","value":{"angle":0,"drill":0,"h":740000,"number":"7","shape":"rect","w":2500000,"x":-2000000,"y":0}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc76c","order":"X2","value":{"angle":0,"drill":0,"h":740000,"number":"8","shape":"roundrect","w":2500000,"x":2000000,"y":0}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc76d","order":"bA","value":{"angle":0,"drill":0,"h":740000,"number":"9","shape":"rect","w":2500000,"x":-2000000,"y":1270000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc76e","order":"fI","value":{"angle":0,"drill":0,"h":740000,"number":"10","shape":"roundrect","w":2500000,"x":2000000,"y":1270000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc76f","order":"jQ","value":{"angle":0,"drill":0,"h":740000,"number":"11","shape":"rect","w":2500000,"x":-2000000,"y":2540000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc770","order":"nY","value":{"angle":0,"drill":0,"h":740000,"number":"12","shape":"roundrect","w":2500000,"x":2000000,"y":2540000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc771","order":"rg","value":{"angle":0,"drill":0,"h":740000,"number":"13","shape":"rect","w":2500000,"x":-2000000,"y":3810000}}
+{"kind":"pad","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc772","order":"vo","value":{"angle":0,"drill":0,"h":740000,"number":"14","shape":"roundrect","w":2500000,"x":2000000,"y":3810000}}
+{"kind":"shape","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc773","order":"8","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 15","points":[[-3500000,-7895000],[3500000,-7895000],[3500000,7895000],[-3500000,7895000]],"style":"courtyard","width":50000}}
+{"kind":"shape","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc774","order":"G","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 13","points":[[-2900000,-7595000],[2900000,-7595000],[2900000,7595000],[-2900000,7595000],[-2900000,1225000],[-2400000,1225000],[-2400000,-1225000],[-2900000,-1225000]],"style":"assembly","width":100000}}
+{"kind":"shape","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc775","order":"O","side":"footprint","value":{"kind":"text","align":"center","layer":"Mechanical 13","size":600000,"text":".Designator","x":0,"y":0}}
+{"kind":"shape","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc776","order":"W","side":"footprint","value":{"kind":"path","points":[[-2950000,-4480000],[-2950000,-7645000],[2950000,-7645000],[2950000,-4480000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc777","order":"e","side":"footprint","value":{"kind":"path","points":[[-2950000,4480000],[-2950000,7645000],[2950000,7645000],[2950000,4480000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc778","order":"m","side":"footprint","value":{"kind":"circle","fill":true,"r":150000,"style":"silk","x":-3750000,"y":-7195000}}
+{"kind":"librarySettings","id":"01a28ef9-4816-76ac-b6c6-c0e60dfdc779","value":{"category":"Footprints","footprint":{"height":4900000,"name":"IDC-Header_2x07_P1.27mm_SMD","pads":[],"shapes":[]},"prefix":"J","state":"draft","value":""}}

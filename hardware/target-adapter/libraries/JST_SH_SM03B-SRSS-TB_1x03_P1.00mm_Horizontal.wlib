@@ -1,0 +1,14 @@
+{"kind":"library","formatVersion":"2.0","id":"01a28ef9-4903-7ac7-a7b6-f5c84f97162d","name":"JST_SH_SM03B-SRSS-TB_1x03_P1.00mm_Horizontal","requires":[]}
+{"kind":"pad","id":"01a28ef9-4905-7e1f-932a-ecdb573e4878","order":"A","value":{"angle":0,"drill":0,"h":1550000,"number":"1","shape":"roundrect","w":600000,"x":-1000000,"y":-2000000}}
+{"kind":"pad","id":"01a28ef9-4905-7e1f-932a-ecdb573e4879","order":"K","value":{"angle":0,"drill":0,"h":1550000,"number":"2","shape":"roundrect","w":600000,"x":0,"y":-2000000}}
+{"kind":"pad","id":"01a28ef9-4905-7e1f-932a-ecdb573e487a","order":"U","value":{"angle":0,"drill":0,"h":1550000,"number":"3","shape":"roundrect","w":600000,"x":1000000,"y":-2000000}}
+{"kind":"pad","id":"01a28ef9-4905-7e1f-932a-ecdb573e487b","order":"e","value":{"angle":0,"drill":0,"h":1800000,"number":"MP1","shape":"roundrect","w":1200000,"x":-2300000,"y":1875000}}
+{"kind":"pad","id":"01a28ef9-4905-7e1f-932a-ecdb573e487c","order":"o","value":{"angle":0,"drill":0,"h":1800000,"number":"MP2","shape":"roundrect","w":1200000,"x":2300000,"y":1875000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e487d","order":"7","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 15","points":[[-3400000,-3300000],[3400000,-3300000],[3400000,3400000],[-3400000,3400000]],"style":"courtyard","width":50000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e487e","order":"E","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 13","points":[[-2500000,-1200000],[2500000,-1200000],[2500000,3050000],[-2500000,3050000]],"style":"assembly","width":100000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e487f","order":"L","side":"footprint","value":{"kind":"text","align":"center","layer":"Mechanical 13","size":600000,"text":".Designator","x":0,"y":1000000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e4880","order":"S","side":"footprint","value":{"kind":"path","points":[[-1700000,-1300000],[-2600000,-1300000],[-2600000,700000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e4881","order":"Z","side":"footprint","value":{"kind":"path","points":[[1700000,-1300000],[2600000,-1300000],[2600000,700000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e4882","order":"g","side":"footprint","value":{"kind":"path","points":[[-1500000,3150000],[1500000,3150000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-4905-7e1f-932a-ecdb573e4883","order":"n","side":"footprint","value":{"kind":"circle","fill":true,"r":150000,"style":"silk","x":-1000000,"y":-3250000}}
+{"kind":"librarySettings","id":"01a28ef9-4905-7e1f-932a-ecdb573e4884","value":{"category":"Footprints","footprint":{"height":2900000,"name":"JST_SH_SM03B-SRSS-TB_1x03_P1.00mm_Horizontal","pads":[],"pinMap":{"1":["1"],"2":["2"],"3":["3"],"MP":["MP1","MP2"]},"shapes":[]},"prefix":"J","state":"draft","value":""}}
