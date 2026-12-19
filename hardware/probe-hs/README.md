@@ -1,0 +1,247 @@
+# probe-hs: a high-speed USB-C debug probe
+
+The next tier up from [probe-lite](../probe-lite/): a two-layer, 60 × 34 mm board aimed at what SEGGER's J-Link
+BASE and PLUS do. It has 480 Mbit/s USB, SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying),
+SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.14 at 1,000 boards and $3.76 for
+one. Every fitted part is on the top side, so JLCPCB can assemble it in one pass.
+
+The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.6 or later.
+
+![The schematic, rendered by Waffle](docs/schematic.png)
+
+![The board with every part placed, before routing, rendered by Waffle](docs/board-placement.png)
+
+**Status: schematic done, parts placed, not routed.** The schematic passes Waffle's ERC, and every footprint is
+placed on the board with JLCPCB's 2-layer rules applied (see [Checks](#checks)). Routing was left out on purpose,
+so there are no fab files yet, no board has been ordered and no firmware exists.
+
+## The target: J-Link BASE and PLUS
+
+SEGGER's figures for the J-Link BASE and PLUS (the two share the same hardware and differ in the software
+licences that come with them):
+
+| | J-Link BASE / PLUS | probe-hs |
+|---|---|---|
+| Host link | USB 2.0 high speed | USB 2.0 high speed (480 Mbit/s PHY in the MCU), USB-C |
+| Target interface clock | up to 15 MHz | SPI-driven SWD and JTAG: 18 MHz (144 MHz / 8); 36 MHz (/ 4) to try on 3.3 V targets |
+| Download to RAM | up to 1 MB/s | not measured; 18 MHz SWD is enough for about 1 MB/s if firmware keeps the bus busy |
+| SWO | up to 30 MHz | UART (NRZ) up to 9 Mbit/s on USART1; Manchester by timer capture |
+| VCOM | yes | UART4, on TDI and a separate RX line (see [VCOM](#vcom)) |
+| Target voltage | 1.2 to 5 V | 1.2 to 5.5 V (74LVC1T45 on every line) |
+| Target power | 5 V on pin 19 of the 20-pin | 3.3 V on VTREF, switched, about 300 mA |
+| Connector | 20-pin 2.54 mm | 10-pin 1.27 mm Cortex Debug (fitted), and the J-Link 20-pin 2.54 mm footprint (not fitted) |
+
+Source: SEGGER's J-Link model pages, such as the
+[J-Link Pro page](https://www.segger.com/products/debug-probes/j-link/models/j-link-pro/), which compares the
+models.
+
+## What's on it
+
+| | |
+|---|---|
+| MCU | WCH CH32V305GBU6: 144 MHz RISC-V, 128 KB flash, 32 KB RAM, USB 2.0 high-speed controller and PHY, QFN-28 4 × 4 mm |
+| Clock | 12 MHz crystal (YXC X322512MSB4SI, a JLCPCB basic part) with 22 pF load capacitors |
+| Target I/O | five Nexperia 74LVC1T45GW single-bit translators, 1.2 to 5.5 V: SWCLK/TCK, SWDIO/TMS, TDI (and VCOM TX), TDO/SWO, VCOM RX |
+| Target connectors | Arm's 10-pin Cortex Debug header (1.27 mm, SMD, fitted); J-Link's 20-pin 2.54 mm layout (through-hole, not fitted) |
+| Target power | 3.3 V out on VTREF through two back-to-back P-FETs with a soft start |
+| Target reset | open-drain pull-down (2N7002) |
+| Sensing | VTREF and nRESET halved into ADC pins |
+| USB | USB-C receptacle (USB 2.0 pins), 5.1 kΩ Rd on each CC, USBLC6-2SC6 ESD array on D+, D- and VBUS |
+| Supply | AMS1117-3.3, 1 A, SOT-223 |
+| Other | BOOT button (read by firmware), a red LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND) |
+
+The 10-pin header follows Arm's Cortex Debug pinout: 1 VTREF, 2 SWDIO/TMS, 3 GND, 4 SWCLK/TCK, 5 GND, 6 SWO/TDO,
+7 key, 8 TDI, 9 GND (GNDDetect), 10 nRESET. The 20-pin footprint follows J-Link's: 1 VTref, 5 TDI, 7 TMS, 9 TCK,
+13 TDO, 15 RESET, 17 VCOM RX (DBGRQ on Arm's original), 4 to 20 (even) GND; 2, 3 (nTRST), 11 (RTCK) and 19
+(5 V supply) are left open.
+
+## Why these parts
+
+**The MCU.** The CH32V305GBU6 is the cheapest part I found with a 480 Mbit/s USB controller and its PHY built in:
+$0.99 at 1,000 and $1.71 for one at JLCPCB (LCSC C19100608, 19 December 2026, 7,481 in stock). Its SPI1 runs from the 144 MHz bus, so SWD can clock at 18 or 36 MHz from hardware, and USART1, a timer and a
+second SPI (for JTAG) sit on pins the 28-pin package brings out.
+
+Two alternatives I looked at: the CH32V205 (192 MHz, high-speed USB) is newer and comes only in LQFP-48 and
+larger packages. The CH32V307 adds Ethernet and costs more. The CH32V317, with a 10/100 Ethernet PHY, is the one for a Pro-class probe
+(below).
+
+**The crystal.** High-speed USB needs a crystal (the internal oscillator isn't accurate enough). 12 MHz is a
+JLCPCB basic part, so it adds no loading fee. The MCU makes its 144 MHz system clock as 12 MHz × 12, and its
+USB PHY PLL takes a 3, 4, 5 or 8 MHz reference from the crystal through a / 1 to / 8 divider (WCH's
+`ch32v30x_rcc.h`: `RCC_USBPLL_Div1` to `Div8` and `RCC_USBHSPLLCKREFCLK_3M`/`4M`/`5M`/`8M`), so 12 MHz / 3 = 4 MHz.
+The crystal is specified for 20 pF; the 22 pF basic capacitors give about 15 pF with stray capacitance, which
+pulls it high, typically by well under 100 ppm, inside high-speed USB's ±500 ppm.
+
+**The translators.** As on probe-lite: the 74LVC1T45 runs 1.2 to 5.5 V on both sides and turns both ports off
+when either supply is at 0 V. A fifth one brings VCOM RX in from the target.
+
+**The LDO.** High-speed USB and the 144 MHz core draw more than probe-lite's 200 mA XC6206 should carry with a
+target on top. The AMS1117-3.3 is a basic part rated 1 A; staying inside a USB 2.0 port's 500 mA leaves about
+300 mA for the target. At 350 mA it drops 1.7 V and dissipates 0.6 W, which a SOT-223 handles with its copper
+tab.
+
+**ESD.** The USBLC6-2SC6 is made for high-speed USB lines; a probe gets plugged and unplugged far more often
+than most boards.
+
+## Cost
+
+Parts at JLCPCB's prices on 19 December 2026 (LCSC part pages):
+
+| Boards | Parts per board |
+|---|---|
+| 1 | $3.76 |
+| 10 | $3.30 |
+| 100 | $2.52 |
+| 1,000 | $2.14 |
+
+Before the board itself, assembly, and attrition. The MCU is 46% of it. 63 parts are fitted, of 22 part types;
+five types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
+array, the translators, the USB-C receptacle and the 1.27 mm header. The rest are basic parts. Every fitted part
+carries its LCSC number in the `LCSC #` parameter.
+
+## A J-Link Pro-class version (estimate only, not designed)
+
+SEGGER's J-Link Pro adds Ethernet (10/100) to USB, and claims 4 MB/s downloads and a 50 MHz target interface
+([J-Link Pro page](https://www.segger.com/products/debug-probes/j-link/models/j-link-pro/)). The cheapest route I
+found is the same board with the CH32V305 swapped for a **CH32V317WCU6**: the same family and peripherals, plus
+an Ethernet MAC with a 10/100 PHY built in (QFN-68 8 × 8 mm). The datasheet's clock tree feeds the PHY's 60 MHz
+from the main crystal through PLL3 (12 MHz × 5), so it should need no second crystal; WCH's reference design
+would confirm that before a layout.
+
+| Change from probe-hs | 1 board | 1,000 boards |
+|---|---|---|
+| CH32V317WCU6 instead of CH32V305GBU6 (C49188393) | +$1.24 | +$0.81 |
+| RJ45 jack with magnetics and LEDs, HanRun HR911105A (C12074) | +$1.72 | +$0.90 |
+| PHY supply capacitors, LED resistors, a ferrite (estimate) | +$0.05 | +$0.05 |
+| **Parts per board** | **about $6.80** | **about $3.90** |
+
+The board grows to fit the RJ45 jack (about 16 × 21 mm). Ethernet's magnetics isolate the network side.
+
+Two options I did not cost in full:
+
+- **Galvanic isolation of the target side.** The J-Link Pro doesn't have it (SEGGER sells a separate isolator).
+  It would take two 4-channel 150 Mbit/s digital isolators, three channels one way and one back (Chipanalog
+  CA-IS3741HB, C3647120: $1.10 for one, $0.53 at 2,500), a 1 W isolated 5 V converter (B0505S-1WR3, C512048:
+  $0.67 for one, a through-hole module) and a second LDO: about $3.10 for one and roughly $1.80 at 1,000. Each
+  isolator adds its propagation delay in both directions, so an SWD read's round trip grows and the clock would
+  have to drop unless firmware delays its sampling to match.
+- **Power over Ethernet** (as on the J-Link Pro PoE): a PD controller and an isolated converter. I haven't priced
+  it.
+
+The 50 MHz figure is out of reach on this MCU family with SPI: the SPI divider gives 36 or 72 MHz, and 72 MHz is
+past what the GPIOs (rated 50 MHz) and the translators can do reliably. 36 MHz SWD is the realistic ceiling.
+
+## Firmware notes
+
+The MCU's pins (QFN-28, from WCH's CH32V303/305/307/317 datasheet, V3.9):
+
+| Pin | Port | Net | Use |
+|---|---|---|---|
+| 1, 2 | PD0, PD1 | XTAL_IN, XTAL_OUT | 12 MHz crystal (HSE) |
+| 3 | NRST | NRST | 100 nF to GND, test pad |
+| 4 | PC2 | nRST_SENSE | ADC channel 12: target nRESET, halved |
+| 5 | PC3 | BOOT | button to GND: use the internal pull-up |
+| 6 | VIO | +3V3 | I/O supply |
+| 7 | PA4 and PA1 | VTREF_SENSE | ADC channel 4 or 1: VTREF, halved. The two ports share this pin: keep both as analog inputs |
+| 8 | PA5 | SWCLK_A | SPI1 SCK: SWD clock |
+| 9 | PA6 | SWDIO_A | SPI1 MISO: reads SWDIO |
+| 10 | PA7 | SWDIO_MOSI | SPI1 MOSI: drives SWDIO through 470 Ω; JTAG TMS as GPIO |
+| 11 | PB10 | TGT_OE | high: the probe drives SWCLK and TDI |
+| 12 | PB11 | DIO_DIR | high: the probe drives SWDIO |
+| 13 | PB12 | TPWR_EN | high: 3.3 V out to the target |
+| 14 | PB13 | TCK_SPI2 | SPI2 SCK: JTAG clock, onto SWCLK_A through 220 Ω |
+| 15 | PB14 | TDO_A | SPI2 MISO: JTAG TDO |
+| 16 | PB15 | TDI_A | SPI2 MOSI: JTAG TDI |
+| 17 | PC8 | nRST_DRIVE | high: pulls the target's reset low |
+| 18 | PA8 and PC9 | TDO_A | USART1 RX (remap 2): NRZ SWO; TIM1 CH1: Manchester SWO. The two ports share this pin: never make PC9 an output |
+| 19, 22 | PA13, PA14 | MCU_SWDIO, MCU_SWCLK | the MCU's own 2-wire debug, to the test pads |
+| 23 | PC10 | VCOM_TX | UART4 TX, onto TDI_A through 220 Ω |
+| 24 | PC11 | VCOM_RX_A | UART4 RX |
+| 25 | PC12 | LED | high: on |
+| 26 | PD2 | unused | pulled-up input |
+| 27, 28 | PB6, PB7 | USB_DM, USB_DP | USBHS |
+| 21, 20, EP | VDD, VSS | +3V3, GND | |
+
+From reset, pull resistors hold everything safe: TGT_OE, DIO_DIR, TPWR_EN and nRST_DRIVE all low, so the
+target side only listens, target power is off, and reset is released. Rules for firmware:
+
+1. **One driver per shared line.** SWCLK_A has two sources (PA5 for SWD, PB13 for JTAG) and TDI_A has two (PB15
+   for JTAG, PC10 for VCOM). Keep the unused one an input. The 220 Ω resistors limit a mistake to 15 mA.
+2. **While TGT_OE is low, PA5, PB13, PB15 and PC10 are inputs**, as on probe-lite: set the idle levels with the
+   internal pulls, raise TGT_OE, then make the active pins outputs.
+3. **Check VTREF before powering the target.** Turn TPWR_EN on only when VTREF reads near 0 V.
+4. **SWD** runs on SPI1 with DIO_DIR switching direction at the turnaround bits. **JTAG** runs on SPI2 (TCK, TDI,
+   TDO) with TMS from PA7 as a GPIO and DIO_DIR high; TMS only changes at the ends of a scan.
+5. **Bootloader.** This package has no BOOT0 pin (the datasheet notes that BOOT0 is tied low inside), so the ROM
+   bootloader can't be started from a pin. Program the first firmware through the test pads with a WCH-LinkE,
+   and put a small USB bootloader of our own at the start of flash, entered by holding BOOT at plug-in.
+
+### VCOM
+
+UART4 sends on the TDI line (in SWD mode TDI is free, which is how J-Link does it on its 20-pin connector) and
+receives on its own translator, which goes to pin 17 of the 20-pin footprint. The 10-pin header has no spare
+pin: there, firmware can receive on the SWO line instead (USART1 on PA8), when SWO isn't in use.
+
+## The Waffle project
+
+| File | What it holds |
+|---|---|
+| `probe-hs.waffle` | the project manifest: open this in Waffle |
+| `Schematic.wsch` | one A3 sheet, in blocks: USB-C, ESD and 3.3 V; MCU and crystal; translators; target power; reset and sensing; connectors |
+| `Board layout.wpcb` | the board: outline, JLCPCB 2-layer rules and stack-up, every footprint placed |
+| `libraries/` | the project library: a symbol and footprint for each part, with manufacturer, part number and LCSC number |
+| `docs/` | the two renders above |
+
+As with probe-lite, the project was built through Waffle's own MCP server with the project open in Waffle, so
+each step was saved with Waffle's editing commands and redrawn in the open window. `PinHeader_1x07_P2.54mm` in
+`libraries/` is unused (the 20-pin footprint replaced it) and can be deleted in Waffle.
+
+**Land patterns.** The QFN-28 comes from Waffle's IPC-7351B wizard with WCH's dimensions (datasheet section 5.2:
+4.0 mm body, 0.4 mm pitch, 0.2 mm leads, 2.7 mm exposed pad, which is pad 29 in the footprint). The
+SOT-223, the 3225 crystal, SOT-23-6, SOT-23, SOT-363 and the headers also come from the wizard; the SOT-223's
+tab is joined to pin 2 and the crystal's two case pads to GND in the footprints' pin maps. The USB-C receptacle
+and the button are probe-lite's.
+
+**Placement.** USB-C at the left edge with the ESD array beside it and the LDO above, the MCU in the middle-left
+with its crystal and decoupling capacitors, the five translators in a column, the target power and reset FETs
+below the 10-pin header, and the 20-pin footprint along the right edge. The test pads run along the bottom
+edge.
+
+## Checks
+
+From Waffle 0.8.6:
+
+- **ERC:** passes, 0 errors and 2 warnings: NRST and TPWR_G have no driving source. NRST has the MCU's internal
+  pull-up and a capacitor; TPWR_G is driven by resistors and a FET's drain, which Waffle doesn't count as
+  drivers.
+- **Library check** (every part): 0 errors, 0 warnings.
+- **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The warnings:
+  - 182 unrouted connections: routing was left out on purpose.
+  - 69 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
+  - 4 pin-to-pad warnings (USB-C, button, SOT-223 tab, crystal case pads): Waffle's cross check doesn't read a
+    footprint's pin map. I checked the board's pad nets: VBUS on A4 and A9, D+ on A6 and B6, D- on A7 and B7;
+    the button's BOOT on pads 1 and 2 and GND on 3 and 4; the LDO's tab on +3V3; the crystal's pads 2 and 4 on
+    GND.
+  - The two ERC warnings above.
+  - Hints: the USB-C shield slots have a 0.2 mm ring (HRO's pads), just over JLCPCB's 0.18 mm minimum; USB_DP and
+    USB_DM should be routed as a differential pair; and two decoupling-distance hints, for C2 at the LDO's tab
+    and C1 at the ESD array's VBUS pin, to settle while routing.
+
+## Next steps
+
+- Route the board. High-speed USB wants a 90 Ω differential pair over solid ground; on a 1.6 mm 2-layer board
+  that pair is wide, so keep it a few millimetres long (USB-C to ESD to MCU), or move to a 4-layer stack-up.
+- Add thermal vias under the MCU's exposed pad while routing.
+- Then JLCPCB's gerbers, BOM and placement file from Waffle.
+
+## Known limits
+
+- Not routed, built or tested.
+- Download speed and the SWD clock ceiling depend on firmware that doesn't exist yet.
+- No ROM bootloader by pin (see Firmware notes, rule 5).
+- VCOM RX is on the unfitted 20-pin footprint, or shares the SWO pin on the 10-pin header.
+- Target power is 3.3 V only, about 300 mA, with no current limit beyond the USB port's.
+
+## License
+
+CERN-OHL-P-2.0, like the rest of `hardware/`.
