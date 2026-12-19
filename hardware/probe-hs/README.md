@@ -1,8 +1,8 @@
 # probe-hs: a high-speed USB-C debug probe
 
-The next tier up from [probe-lite](../probe-lite/): a two-layer, 60 × 34 mm board aimed at what SEGGER's J-Link
+The next tier up from [probe-lite](../probe-lite/): a two-layer, 64 × 38 mm board aimed at what SEGGER's J-Link
 BASE and PLUS do. It has 480 Mbit/s USB, SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying),
-SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.14 at 1,000 boards and $3.76 for
+SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.28 at 1,000 boards and $4.05 for
 one. Every fitted part is on the top side, so JLCPCB can assemble it in one pass.
 
 The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.6 or later.
@@ -29,7 +29,7 @@ licences that come with them):
 | VCOM | yes | UART4, on TDI and a separate RX line (see [VCOM](#vcom)) |
 | Target voltage | 1.2 to 5 V | 1.2 to 5.5 V (74LVC1T45 on every line) |
 | Target power | 5 V on pin 19 of the 20-pin | 3.3 V on VTREF, switched, about 300 mA |
-| Connector | 20-pin 2.54 mm | 10-pin 1.27 mm Cortex Debug (fitted), and the J-Link 20-pin 2.54 mm footprint (not fitted) |
+| Connector | 20-pin 2.54 mm | J-Link's 20-pin 2.54 mm and Arm's 10-pin 1.27 mm Cortex Debug, both keyed box headers; the others through the [target adapter](../target-adapter/) |
 
 Source: SEGGER's J-Link model pages, such as the
 [J-Link Pro page](https://www.segger.com/products/debug-probes/j-link/models/j-link-pro/), which compares the
@@ -41,8 +41,8 @@ models.
 |---|---|
 | MCU | WCH CH32V305GBU6: 144 MHz RISC-V, 128 KB flash, 32 KB RAM, USB 2.0 high-speed controller and PHY, QFN-28 4 × 4 mm |
 | Clock | 12 MHz crystal (YXC X322512MSB4SI, a JLCPCB basic part) with 22 pF load capacitors |
-| Target I/O | five Nexperia 74LVC1T45GW single-bit translators, 1.2 to 5.5 V: SWCLK/TCK, SWDIO/TMS, TDI (and VCOM TX), TDO/SWO, VCOM RX |
-| Target connectors | Arm's 10-pin Cortex Debug header (1.27 mm, SMD, fitted); J-Link's 20-pin 2.54 mm layout (through-hole, not fitted) |
+| Target I/O | six Nexperia 74LVC1T45GW single-bit translators, 1.2 to 5.5 V: SWCLK/TCK, SWDIO/TMS, TDI (and VCOM TX), TDO/SWO, VCOM RX, nTRST |
+| Target connectors | Arm's 10-pin Cortex Debug (1.27 mm keyed box header, SMD) and J-Link's 20-pin (2.54 mm keyed box header, through-hole), both fitted |
 | Target power | 3.3 V out on VTREF through two back-to-back P-FETs with a soft start |
 | Target reset | open-drain pull-down (2N7002) |
 | Sensing | VTREF and nRESET halved into ADC pins |
@@ -51,9 +51,9 @@ models.
 | Other | BOOT button (read by firmware), a red LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND) |
 
 The 10-pin header follows Arm's Cortex Debug pinout: 1 VTREF, 2 SWDIO/TMS, 3 GND, 4 SWCLK/TCK, 5 GND, 6 SWO/TDO,
-7 key, 8 TDI, 9 GND (GNDDetect), 10 nRESET. The 20-pin footprint follows J-Link's: 1 VTref, 5 TDI, 7 TMS, 9 TCK,
-13 TDO, 15 RESET, 17 VCOM RX (DBGRQ on Arm's original), 4 to 20 (even) GND; 2, 3 (nTRST), 11 (RTCK) and 19
-(5 V supply) are left open.
+7 key, 8 TDI, 9 GND (GNDDetect), 10 nRESET. The 20-pin header follows J-Link's: 1 VTref, 3 nTRST, 5 TDI, 7 TMS,
+9 TCK, 13 TDO, 15 RESET, 17 VCOM RX (DBGRQ on Arm's original), 4 to 20 (even) GND; 2, 11 (RTCK) and 19 (5 V
+supply) are left open.
 
 ## Why these parts
 
@@ -73,7 +73,16 @@ The crystal is specified for 20 pF; the 22 pF basic capacitors give about 15 pF 
 pulls it high, typically by well under 100 ppm, inside high-speed USB's ±500 ppm.
 
 **The translators.** As on probe-lite: the 74LVC1T45 runs 1.2 to 5.5 V on both sides and turns both ports off
-when either supply is at 0 V. A fifth one brings VCOM RX in from the target.
+when either supply is at 0 V. A fifth one brings VCOM RX in from the target, and a sixth drives nTRST (pin 3 of
+the 20-pin) from the MCU's spare pin, PD2, with a 100 kΩ pull-up to VTREF on the target side so the TAP is left
+out of reset while the probe isn't driving it. TI's 14-pin targets need nTRST high to debug.
+
+**The headers.** Both are keyed box headers, so a ribbon only goes in one way round. The 10-pin (Hong Cheng
+HC-JN127-4.9L-2x5PS-02A-Y, LCSC C56143520, $0.15 for one, $0.09 from 340) takes Arm's standard 10-way 1.27 mm
+cables, and Tag-Connect's TC2030-CTX cable plugs into it for boards with a TC2030 footprint. The 20-pin (ZHOURI
+DC3-2.54-20PAS, C2977593, $0.12 for one, $0.08 from 160) takes the 20-way 2.54 mm ribbons that J-Link and
+ST-Link/V2 use, so their 20-to-10-pin adapters work too, and it feeds the [target adapter](../target-adapter/)
+for STM32's STDC14, TI's 14-pin, Arm's 20-pin 1.27 mm, Raspberry Pi's 3-pin JST-SH and loose jumper wires.
 
 **The LDO.** High-speed USB and the 144 MHz core draw more than probe-lite's 200 mA XC6206 should carry with a
 target on top. The AMS1117-3.3 is a basic part rated 1 A; staying inside a USB 2.0 port's 500 mA leaves about
@@ -89,14 +98,15 @@ Parts at JLCPCB's prices on 19 December 2026 (LCSC part pages):
 
 | Boards | Parts per board |
 |---|---|
-| 1 | $3.76 |
-| 10 | $3.30 |
-| 100 | $2.52 |
-| 1,000 | $2.14 |
+| 1 | $4.05 |
+| 10 | $3.55 |
+| 100 | $2.77 |
+| 1,000 | $2.28 |
 
-Before the board itself, assembly, and attrition. The MCU is 46% of it. 63 parts are fitted, of 22 part types;
-five types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
-array, the translators, the USB-C receptacle and the 1.27 mm header. The rest are basic parts. Every fitted part
+Before the board itself, assembly, and attrition. The MCU is 43% of it. 69 parts are fitted, of 23 part types;
+six types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
+array, the translators, the USB-C receptacle and the two box headers. The rest are basic parts. The 20-pin
+header is through-hole, so it adds JLCPCB's through-hole assembly step (or one hand-soldered part). Every fitted part
 carries its LCSC number in the `LCSC #` parameter.
 
 ## A J-Link Pro-class version (estimate only, not designed)
@@ -158,7 +168,7 @@ The MCU's pins (QFN-28, from WCH's CH32V303/305/307/317 datasheet, V3.9):
 | 23 | PC10 | VCOM_TX | UART4 TX, onto TDI_A through 220 Ω |
 | 24 | PC11 | VCOM_RX_A | UART4 RX |
 | 25 | PC12 | LED | high: on |
-| 26 | PD2 | unused | pulled-up input |
+| 26 | PD2 | nTRST_A | target nTRST through its own translator: low holds the target's TAP in reset |
 | 27, 28 | PB6, PB7 | USB_DM, USB_DP | USBHS |
 | 21, 20, EP | VDD, VSS | +3V3, GND | |
 
@@ -167,7 +177,7 @@ target side only listens, target power is off, and reset is released. Rules for 
 
 1. **One driver per shared line.** SWCLK_A has two sources (PA5 for SWD, PB13 for JTAG) and TDI_A has two (PB15
    for JTAG, PC10 for VCOM). Keep the unused one an input. The 220 Ω resistors limit a mistake to 15 mA.
-2. **While TGT_OE is low, PA5, PB13, PB15 and PC10 are inputs**, as on probe-lite: set the idle levels with the
+2. **While TGT_OE is low, PA5, PB13, PB15, PC10 and PD2 are inputs**, as on probe-lite: set the idle levels with the
    internal pulls, raise TGT_OE, then make the active pins outputs.
 3. **Check VTREF before powering the target.** Turn TPWR_EN on only when VTREF reads near 0 V.
 4. **SWD** runs on SPI1 with DIO_DIR switching direction at the turnaround bits. **JTAG** runs on SPI2 (TCK, TDI,
@@ -179,7 +189,7 @@ target side only listens, target power is off, and reset is released. Rules for 
 ### VCOM
 
 UART4 sends on the TDI line (in SWD mode TDI is free, which is how J-Link does it on its 20-pin connector) and
-receives on its own translator, which goes to pin 17 of the 20-pin footprint. The 10-pin header has no spare
+receives on its own translator, which goes to pin 17 of the 20-pin header. The 10-pin header has no spare
 pin: there, firmware can receive on the SWO line instead (USART1 on PA8), when SWO isn't in use.
 
 ## The Waffle project
@@ -194,17 +204,21 @@ pin: there, firmware can receive on the SWO line instead (USART1 on PA8), when S
 
 As with probe-lite, the project was built through Waffle's own MCP server with the project open in Waffle, so
 each step was saved with Waffle's editing commands and redrawn in the open window. `PinHeader_1x07_P2.54mm` in
-`libraries/` is unused (the 20-pin footprint replaced it) and can be deleted in Waffle.
+`libraries/` is unused (the 20-pin header replaced it) and can be deleted in Waffle. The two box headers' library
+files keep their first names (`PinHeader_2x05_P1.27mm_SMD`, `PinHeader_2x10_P2.54mm_Vertical`); the footprints in
+them are now named `IDC-Header_...`.
 
 **Land patterns.** The QFN-28 comes from Waffle's IPC-7351B wizard with WCH's dimensions (datasheet section 5.2:
 4.0 mm body, 0.4 mm pitch, 0.2 mm leads, 2.7 mm exposed pad, which is pad 29 in the footprint). The
-SOT-223, the 3225 crystal, SOT-23-6, SOT-23, SOT-363 and the headers also come from the wizard; the SOT-223's
+SOT-223, the 3225 crystal, SOT-23-6, SOT-23 and SOT-363 also come from the wizard; the SOT-223's
 tab is joined to pin 2 and the crystal's two case pads to GND in the footprints' pin maps. The USB-C receptacle
-and the button are probe-lite's.
+and the button are probe-lite's. The box headers were drawn from their drawings: the 1.27 mm one from Hong
+Cheng's (0.74 × 2.5 mm pads, rows 4.0 mm apart, 5.8 mm wide body with the key slot on the pin-1 side), the
+2.54 mm one to the usual IDC box header size (1.0 mm drills, 1.7 mm lands, 8.9 × 33 mm body).
 
 **Placement.** USB-C at the left edge with the ESD array beside it and the LDO above, the MCU in the middle-left
-with its crystal and decoupling capacitors, the five translators in a column, the target power and reset FETs
-below the 10-pin header, and the 20-pin footprint along the right edge. The test pads run along the bottom
+with its crystal and decoupling capacitors, the six translators in a column, the target power and reset FETs
+below the 10-pin header, and the 20-pin box header along the right edge. The test pads run along the bottom
 edge.
 
 ## Checks
@@ -216,8 +230,8 @@ From Waffle 0.8.6:
   drivers.
 - **Library check** (every part): 0 errors, 0 warnings.
 - **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The warnings:
-  - 182 unrouted connections: routing was left out on purpose.
-  - 69 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
+  - 195 unrouted connections: routing was left out on purpose.
+  - 74 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
   - 4 pin-to-pad warnings (USB-C, button, SOT-223 tab, crystal case pads): Waffle's cross check doesn't read a
     footprint's pin map. I checked the board's pad nets: VBUS on A4 and A9, D+ on A6 and B6, D- on A7 and B7;
     the button's BOOT on pads 1 and 2 and GND on 3 and 4; the LDO's tab on +3V3; the crystal's pads 2 and 4 on
@@ -239,7 +253,7 @@ From Waffle 0.8.6:
 - Not routed, built or tested.
 - Download speed and the SWD clock ceiling depend on firmware that doesn't exist yet.
 - No ROM bootloader by pin (see Firmware notes, rule 5).
-- VCOM RX is on the unfitted 20-pin footprint, or shares the SWO pin on the 10-pin header.
+- VCOM RX is only on the 20-pin header (and the adapter's STDC14); on the 10-pin header it has to share the SWO pin.
 - Target power is 3.3 V only, about 300 mA, with no current limit beyond the USB port's.
 
 ## License

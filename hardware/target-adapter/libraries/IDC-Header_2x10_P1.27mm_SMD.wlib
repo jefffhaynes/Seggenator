@@ -1,0 +1,28 @@
+{"kind":"library","formatVersion":"2.0","id":"01a28ef9-4897-7e76-a2dd-ed34fa917b16","name":"IDC-Header_2x10_P1.27mm_SMD","requires":[]}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5ccf","order":"2x","value":{"angle":0,"drill":0,"h":740000,"number":"1","shape":"rect","w":2500000,"x":-2000000,"y":-5715000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd0","order":"5u","value":{"angle":0,"drill":0,"h":740000,"number":"2","shape":"roundrect","w":2500000,"x":2000000,"y":-5715000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd1","order":"8r","value":{"angle":0,"drill":0,"h":740000,"number":"3","shape":"rect","w":2500000,"x":-2000000,"y":-4445000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd2","order":"Bo","value":{"angle":0,"drill":0,"h":740000,"number":"4","shape":"roundrect","w":2500000,"x":2000000,"y":-4445000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd3","order":"El","value":{"angle":0,"drill":0,"h":740000,"number":"5","shape":"rect","w":2500000,"x":-2000000,"y":-3175000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd4","order":"Hi","value":{"angle":0,"drill":0,"h":740000,"number":"6","shape":"roundrect","w":2500000,"x":2000000,"y":-3175000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd5","order":"Kf","value":{"angle":0,"drill":0,"h":740000,"number":"7","shape":"rect","w":2500000,"x":-2000000,"y":-1905000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd6","order":"Nc","value":{"angle":0,"drill":0,"h":740000,"number":"8","shape":"roundrect","w":2500000,"x":2000000,"y":-1905000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd7","order":"QZ","value":{"angle":0,"drill":0,"h":740000,"number":"9","shape":"rect","w":2500000,"x":-2000000,"y":-635000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd8","order":"TW","value":{"angle":0,"drill":0,"h":740000,"number":"10","shape":"roundrect","w":2500000,"x":2000000,"y":-635000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cd9","order":"WT","value":{"angle":0,"drill":0,"h":740000,"number":"11","shape":"rect","w":2500000,"x":-2000000,"y":635000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cda","order":"ZQ","value":{"angle":0,"drill":0,"h":740000,"number":"12","shape":"roundrect","w":2500000,"x":2000000,"y":635000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cdb","order":"cN","value":{"angle":0,"drill":0,"h":740000,"number":"13","shape":"rect","w":2500000,"x":-2000000,"y":1905000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cdc","order":"fK","value":{"angle":0,"drill":0,"h":740000,"number":"14","shape":"roundrect","w":2500000,"x":2000000,"y":1905000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cdd","order":"iH","value":{"angle":0,"drill":0,"h":740000,"number":"15","shape":"rect","w":2500000,"x":-2000000,"y":3175000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cde","order":"lE","value":{"angle":0,"drill":0,"h":740000,"number":"16","shape":"roundrect","w":2500000,"x":2000000,"y":3175000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5cdf","order":"oB","value":{"angle":0,"drill":0,"h":740000,"number":"17","shape":"rect","w":2500000,"x":-2000000,"y":4445000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce0","order":"r8","value":{"angle":0,"drill":0,"h":740000,"number":"18","shape":"roundrect","w":2500000,"x":2000000,"y":4445000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce1","order":"u5","value":{"angle":0,"drill":0,"h":740000,"number":"19","shape":"rect","w":2500000,"x":-2000000,"y":5715000}}
+{"kind":"pad","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce2","order":"x2","value":{"angle":0,"drill":0,"h":740000,"number":"20","shape":"roundrect","w":2500000,"x":2000000,"y":5715000}}
+{"kind":"shape","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce3","order":"8","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 15","points":[[-3500000,-9800000],[3500000,-9800000],[3500000,9800000],[-3500000,9800000]],"style":"courtyard","width":50000}}
+{"kind":"shape","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce4","order":"G","side":"footprint","value":{"kind":"path","closed":true,"layer":"Mechanical 13","points":[[-2900000,-9500000],[2900000,-9500000],[2900000,9500000],[-2900000,9500000],[-2900000,1225000],[-2400000,1225000],[-2400000,-1225000],[-2900000,-1225000]],"style":"assembly","width":100000}}
+{"kind":"shape","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce5","order":"O","side":"footprint","value":{"kind":"text","align":"center","layer":"Mechanical 13","size":600000,"text":".Designator","x":0,"y":0}}
+{"kind":"shape","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce6","order":"W","side":"footprint","value":{"kind":"path","points":[[-2950000,-6385000],[-2950000,-9550000],[2950000,-9550000],[2950000,-6385000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce7","order":"e","side":"footprint","value":{"kind":"path","points":[[-2950000,6385000],[-2950000,9550000],[2950000,9550000],[2950000,6385000]],"style":"silk","width":150000}}
+{"kind":"shape","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce8","order":"m","side":"footprint","value":{"kind":"circle","fill":true,"r":150000,"style":"silk","x":-3750000,"y":-9100000}}
+{"kind":"librarySettings","id":"01a28ef9-489a-70c8-8b22-39e47afd5ce9","value":{"category":"Footprints","footprint":{"height":4900000,"name":"IDC-Header_2x10_P1.27mm_SMD","pads":[],"shapes":[]},"prefix":"J","state":"draft","value":""}}
