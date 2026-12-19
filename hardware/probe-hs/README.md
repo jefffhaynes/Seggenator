@@ -15,6 +15,8 @@ The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.
 **Status: designed, quoted, not ordered.** The schematic passes Waffle's ERC, and the routed board passes Waffle's
 board check against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). Waffle's JLCPCB job makes the
 gerbers, drill, BOM and placement files, and JLCPCB quoted $51.69 for five assembled boards (see
+[Ordering](#ordering)). A pre-order review found and fixed a crystal footprint that put the crystal on the wrong
+pads, and the placement file's rotations, which differ from JLCPCB's footprints for 15 parts (see
 [Ordering](#ordering)). No board has been ordered and no firmware exists.
 
 ## The target: J-Link BASE and PLUS
@@ -122,10 +124,12 @@ source give the soft start, and R21 (100 kΩ) holds TPWR_EN low while the MCU is
 ## Mounting holes and the case
 
 Four 2.2 mm non-plated holes for M2 screws sit inside the 64 × 38 mm outline. In Waffle's frame (origin at the
-board's top-left corner, X right, Y down, mm) they are at (2.5, 11.25), (45.75, 7.75), (50.25, 26.5) and
-(3, 35). Each has a 5 mm keep-out circle with no copper on either side, wide enough for an M2 pan or socket head
-(3.8 mm) and a standoff. A 5 mm M2 washer fits under three of them; the one at (50.25, 26.5), between the 10-pin
-header and the target power parts, has no room for one.
+board's top-left corner, X right, Y down, mm) they are at (2.5, 10.6), (45.75, 7.5), (50.6, 27.35) and
+(3, 35). Each has a 5 mm keep-out circle with no copper on either side, and no part's pads or body comes within
+3.5 mm of a hole's centre on either side, so each takes a 7 mm heat-set insert boss in the case, an M2 pan or socket
+head (3.8 mm) and a 5 mm washer. The closest parts: the USB-C at 3.58 mm from (2.5, 10.6); the 10-pin header's
+body at 3.68 mm from (45.75, 7.5); the 10-pin header's body at 3.53 mm and the 20-pin header's body at 3.55 mm
+from (50.6, 27.35), which sits between them; and nothing within 9 mm of (3, 35).
 
 For the case: the 20-pin box header is 9 mm tall, the 10-pin header 4.9 mm and the USB-C 3.3 mm; every other
 part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the red status LED D1 at (29.3, 7.0)
@@ -265,8 +269,12 @@ them are now named `IDC-Header_...`.
 
 **Land patterns.** The QFN-28 comes from Waffle's IPC-7351B wizard with WCH's dimensions (datasheet section 5.2:
 4.0 mm body, 0.4 mm pitch, 0.2 mm leads, 2.7 mm exposed pad, which is pad 29 in the footprint). The
-SOT-223, the 3225 crystal, SOT-23-6, SOT-23 and SOT-363 also come from the wizard; the SOT-223's
-tab is joined to pin 2 and the crystal's two case pads to GND in the footprints' pin maps. The USB-C receptacle
+SOT-223, SOT-23-6, SOT-23 and SOT-363 also come from the wizard, and the SOT-223's tab is joined to pin 2 in its
+pin map. The 3225 crystal came from the wizard too, but Waffle 0.8.6's 4-pad 3225 crystal numbers its pads
+1 top-left, 2 bottom-left, 3 bottom-right, 4 top-right, where the part (YXC's drawing, and JLCPCB's and KiCad's
+footprints) has 1 bottom-left, 2 bottom-right, 3 top-right, 4 top-left. With the wizard's numbering the crystal
+sat across the two GND case pads. The footprint now has the part's numbering, with pin 1 marked bottom-left,
+and the crystal's two case pads, 2 and 4, are joined to GND in its pin map. The USB-C receptacle
 and the button are probe-lite's. The box headers were drawn from their drawings: the 1.27 mm one from Hong
 Cheng's (0.74 × 2.5 mm pads, rows 4.0 mm apart, 5.8 mm wide body with the key slot on the pin-1 side), the
 2.54 mm one to the usual IDC box header size (1.0 mm drills, 1.7 mm lands, 8.9 × 33 mm body). Two changes came
@@ -307,14 +315,18 @@ From Waffle 0.8.6, on the board as it is now (holes and green LED included):
 - **Schematic layout:** the render was checked for text overlapping text or wires (0 found), and Waffle's
   netlist matches the board net for net (its board update finds nothing to change).
 - **DRC:** 0 violations of the 17 JLCPCB 2-layer rules, every connection routed.
+- **Package orientation:** every footprint's pads were matched against the EasyEDA footprint that JLCPCB uses for
+  its LCSC part (pad numbers, or pin names for the LEDs and transistors). All match apart from the crystal (fixed,
+  see Land patterns) and the rotation each package starts at (see [Ordering](#ordering)). The 10-pin header's
+  LCSC part (C56143520) has no EasyEDA footprint; check its pin 1 in JLCPCB's placement preview.
 - **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The
   warnings:
   - 78 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
-  - 41 places where silkscreen touches a via's or pad's mask opening (the fab trims it).
-  - 119 corners under 90°: 49 "acid trap" notes where a track meets another at 45°, and 70 joins at 45°, mostly
+  - 43 places where silkscreen touches a via's or pad's mask opening (the fab trims it).
+  - 113 corners under 90°: 47 "acid trap" notes where a track meets another at 45°, and 66 joins at 45°, mostly
     where a pad's stub meets a longer run or the pour. JLCPCB's etching handles 45°.
-  - 15 solder mask webs under 0.1 mm, where a via sits next to a pad (C4, C5, C6, C11, R6, R25, R28, R30, TP2,
-    U6, U8, U9) or two vias sit side by side. The fab opens the mask across the gap; the copper clearances are
+  - 14 solder mask webs under 0.1 mm, where a via sits next to a pad (C5, C6, C11, R6, R25, R28, R30, TP2, U6,
+    U8, U9) or two vias sit side by side. The fab opens the mask across the gap; the copper clearances are
     met.
   - 9 starved thermals: GND pads that reach the pour through 1 of their 4 spokes (C12, C15, C17, C18, C22, R26,
     U2 and U7 pin 2, and J1's A1). Each is also joined to GND by a track or a via.
@@ -322,24 +334,31 @@ From Waffle 0.8.6, on the board as it is now (holes and green LED included):
   - The 5 thermal vias in the MCU's exposed pad, which are meant to be there (unfilled; JLCPCB can plug them).
   - Hints: the USB pair runs 11.8 mm uncoupled of the 12 mm the rule allows (the USB-C's crossover and the ESD
     array's pin spacing split it) with 1 mm of length mismatch; two crosstalk hints (VCOM_RX_A beside VCOM_TX for
-    8.5 mm, TGT_SWCLK beside TGT_SWDIO for 15 mm); C1 is 12 mm from the ESD array's VBUS pin; 7 narrow necks in
+    8.5 mm, TGT_SWCLK beside TGT_SWDIO for 15 mm); C1 is 13 mm from the ESD array's VBUS pin; 7 narrow necks in
     the top GND pour; and 23 places where a signal crosses a gap in the pour or changes layer without a GND via
     nearby.
 - **Judged and left:** C6, the 100 nF on the MCU's I/O supply (pin 6), is 4.7 mm from the pin; there is no free
-  spot closer on the top side. The test pad TP3 (NRST) has courtyard overlaps with C4, C8 and R25 of up to 1 mm;
+  spot closer on the top side. The test pad TP3 (NRST) overlaps its neighbours' courtyards by up to about 1 mm;
   their copper is clear, and a probe tip still lands on the pad. Moving TP3 to the bottom side would clear them
   in a later revision. The other courtyard overlaps are 0.05 to 0.7 mm between neighbouring passives.
 
 ## Ordering
 
 Waffle's output folder, `probe-hs-outputs/`, isn't in git. In Waffle, run the **JLCPCB order** output job
-(revision A); it writes the gerber and drill zip, the BOM, the placement file and order notes. Two changes to
-the BOM and placement file before uploading them to JLCPCB:
+(revision A); it writes the gerber and drill zip, the BOM, the placement file and order notes. Then run
+`python tools/jlc_upload.py probe-hs-outputs/jobs/<the job's folder>`, which writes
+`BOM-probe-hs-JLC-upload.csv` and `CPL-probe-hs-JLC-upload.csv` beside Waffle's files. Upload those two and
+`probe-hs-Gerber.zip`, not Waffle's own BOM and placement file. The script:
 
-- Write the designator ranges out in full (`C8-C22` as `C8,C9,…,C22`): JLCPCB's BOM check reads `C8-C22` as one
-  designator and reports that it doesn't exist.
-- Leave out the 20-pin header J3 (soldered by hand; it is through-hole) and the five test pads TP1 to TP5 (bare
-  pads with no part). That leaves 74 parts of 26 types.
+- writes the designator ranges out in full (`C8-C22` as `C8,C9,…,C22`): JLCPCB's BOM check reads `C8-C22` as one
+  designator and reports that it doesn't exist;
+- leaves out the 20-pin header J3 (soldered by hand; it is through-hole) and the five test pads TP1 to TP5 (bare
+  pads with no part), which leaves 74 parts of 26 types;
+- turns 15 parts to JLCPCB's footprints, whose zero angle differs from Waffle's: +180° for the SOT-23s Q1 to Q5
+  and the regulator U1 (SOT-223), and −90° for the USB ESD array U2 (SOT-23-6), the MCU U3 (QFN-28) and the six
+  translators U4 to U9 (SOT-363). The LEDs, passives, button and crystal need no change. Each angle was found by
+  fitting our pads onto JLCPCB's footprint for the LCSC part;
+- moves J1, the USB-C, 0.11 mm toward its pins, to JLCPCB's footprint origin (X 4.721 mm instead of 4.61 mm).
 
 The quote on 19 December 2026, for five boards (2 layers, 1.6 mm, lead-free HASL, Economic assembly on the top
 side, J3 left off), was $51.69 before shipping: board $3.20, setup $8.24, stencil $1.55, parts $19.90, five
@@ -350,7 +369,8 @@ so they add no loading fee and a few cents of parts. Economic assembly is only o
 
 ## Next steps
 
-- Check the gerbers in a viewer, and both LEDs' polarity in JLCPCB's placement preview, before ordering.
+- Check the gerbers in a viewer, and in JLCPCB's placement preview the parts the script turns, both LEDs'
+  polarity and the 10-pin header's pin 1, before ordering.
 - Order, build, and write the firmware (see [Firmware notes](#firmware-notes)).
 
 ## Known limits
