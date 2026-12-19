@@ -109,6 +109,15 @@ array, the translators, the USB-C receptacle and the two box headers. The rest a
 header is through-hole, so it adds JLCPCB's through-hole assembly step (or one hand-soldered part). Every fitted part
 carries its LCSC number in the `LCSC #` parameter.
 
+**Stock and cost check (19 December 2026).** Every part is in JLCPCB's stock. The six target series resistors were
+33 Ω, but JLCPCB's basic 33 Ω 0402 (C25105) became pre-order only, with a 10,000-piece minimum, so they are now
+22 Ω (C25092, a basic part with millions in stock); either value damps the lines. JLCPCB has no basic or
+promotional part (the kinds without a loading fee) for any of the six extended types, so those fees stay. The
+cheapest assembly order leaves the 20-pin header off JLCPCB's BOM and has it soldered by hand, which saves about
+$9 an order: its loading fee, the hand-soldering charge and the part. Two cheaper makes fit the same footprints and
+are worth it in volume, once their datasheets are checked: UMW's USBLC6-2SC6 (C2687116, $0.05 against ST's
+$0.16) and lingxingic's SN74LVC1T45DC (C22469932, $0.10 against Nexperia's $0.17, six a board).
+
 ## A J-Link Pro-class version (estimate only, not designed)
 
 SEGGER's J-Link Pro adds Ethernet (10/100) to USB, and claims 4 MB/s downloads and a 50 MHz target interface
