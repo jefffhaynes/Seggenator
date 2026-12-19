@@ -1,0 +1,90 @@
+# Seggenator
+
+An open, AI-first debug probe ecosystem: probe hardware, probe firmware, a host-to-probe
+wire protocol, a Rust host core with a C ABI, and a command line and MCP surface that AI
+agents can drive as easily as people can.
+
+*Seggenator is a working title.* Code, crates, binaries and C symbols use the neutral
+`dbg` prefix so that the project can be renamed without touching them.
+
+Everything here is written from scratch. The host core does not wrap or depend on
+existing debug stacks or vendor libraries.
+
+## Architecture
+
+The project has five layers. Each one talks only to the layer next to it.
+
+| Layer | What it is | Where |
+|-------|------------|-------|
+| 1. Probe hardware | The physical probe: target connector, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
+| 2. Probe firmware | Runs on the probe. Drives SWD/JTAG and SWO, and serves the wire protocol over USB. | [`firmware/`](firmware/) |
+| 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
+| 4. Host core library | Probe abstraction, ADIv5/ADIv6 debug and access ports, memory access, Cortex-M run control, flash algorithms, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
+| 5. AI-first surface | A CLI with machine-readable output, and an MCP server so that agents can run debug sessions. | [`crates/dbg-cli`](crates/dbg-cli), [`crates/dbg-mcp`](crates/dbg-mcp) |
+
+### Design notes
+
+- **Batching first.** USB round trips dominate debug performance, so the protocol's
+  central command is a batch of debug-port and access-port register operations. The probe
+  hides the SWD posted-read pipeline and WAIT retries; every read in a batch returns the
+  value of the register it names.
+- **One protocol implementation.** `dbg-proto` encodes into and decodes from caller
+  buffers without allocating, so the same code runs in the probe firmware and on the host.
+- **Testable without hardware.** `dbg-core` ships a simulated target (`dbg_core::sim`)
+  that models DP banking, power-up acknowledges, sticky errors, MEM-AP auto-increment and
+  the Cortex-M debug registers, plus a loopback transport that serves wire-protocol frames
+  the way probe firmware would.
+- **Agent-friendly output.** Commands print tables for people and JSON (`--json`) for
+  programs and agents.
+
+## Repository layout
+
+```
+crates/
+  dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
+  dbg-core/    host core: probe trait, ADI, memory, Cortex-M, flash, USB discovery, simulator
+  dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
+  dbg-cli/     the `dbg` command line tool
+  dbg-mcp/     MCP server (placeholder)
+firmware/      probe firmware (to come)
+hardware/      KiCad projects for the probe (to come)
+```
+
+## Building
+
+Install Rust with [rustup](https://rustup.rs). `rust-toolchain.toml` selects the stable
+toolchain and the embedded targets, so the first build fetches what it needs.
+
+```
+cargo build
+cargo test
+cargo build -p dbg-proto --target thumbv8m.main-none-eabihf
+```
+
+On Windows the host build uses the MSVC toolchain.
+
+List USB devices, recognised debug probes first:
+
+```
+cargo run -p dbg-cli -- list
+cargo run -p dbg-cli -- list --probes --json
+```
+
+Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
+`crates/dbg-capi/examples/list_devices.c` shows the C API in use.
+
+## Status
+
+Early. The protocol types, the debug-port, access-port, memory, Cortex-M and flash-loader
+layers exist and are tested against the simulator; none of it has run against probe
+firmware yet, because the firmware does not exist yet. `dbg list` enumerates real USB
+devices.
+
+## License
+
+- Software (everything outside `hardware/`): MIT OR Apache-2.0, at your option. See
+  [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+- Hardware designs (`hardware/`): CERN-OHL-P-2.0. See [hardware/LICENSE](hardware/LICENSE).
+
+Unless you explicitly state otherwise, any contribution you submit for inclusion in this
+project is licensed as above, without any additional terms or conditions.

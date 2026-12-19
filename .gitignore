@@ -1,0 +1,21 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# KiCad: backups, caches, per-user project state and lock files
+*-backups/
+fp-info-cache
+*.kicad_prl
+_autosave-*
+*.lck
+
+# Fabrication output is generated from the KiCad sources
+hardware/**/fab/
+hardware/**/gerbers/
