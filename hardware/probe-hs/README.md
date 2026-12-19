@@ -52,7 +52,7 @@ models.
 | Sensing | VTREF and nRESET halved into ADC pins (nRESET through 1 MΩ + 1 MΩ with a 10 nF filter) |
 | USB | USB-C receptacle (USB 2.0 pins), 5.1 kΩ Rd on each CC, USBLC6-2SC6 ESD array on D+, D- and VBUS |
 | Supply | AMS1117-3.3, 1 A, SOT-223 |
-| Other | BOOT button (read by firmware), a red status LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND), four M2 mounting holes |
+| Other | BOOT button (read by firmware), a blue status LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND), four M2 mounting holes |
 
 The 10-pin header follows Arm's Cortex Debug pinout: 1 VTREF, 2 SWDIO/TMS, 3 GND, 4 SWCLK/TCK, 5 GND, 6 SWO/TDO,
 7 key, 8 TDI, 9 GND (GNDDetect), 10 nRESET. The 20-pin header follows J-Link's: 1 VTref, 3 nTRST, 5 TDI, 7 TMS,
@@ -138,7 +138,7 @@ body at 3.68 mm from (45.75, 7.5); the 10-pin header's body at 3.53 mm and the 2
 from (50.6, 27.35), which sits between them; and nothing within 9 mm of (3, 35).
 
 For the case: the 20-pin box header is 9 mm tall, the 10-pin header 4.9 mm and the USB-C 3.3 mm; every other
-part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the red status LED D1 at (29.3, 7.0)
+part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the blue status LED D1 at (29.3, 7.0)
 and the green target-power LED D2 at (29.3, 35.0). The BOOT button, SW1, is at (23, 31).
 
 ## Cost
@@ -155,16 +155,20 @@ Parts at JLCPCB's prices on 19 December 2026 (LCSC part pages):
 Before the board itself, assembly, and attrition. The MCU is 43% of it. These figures predate the target-power
 interlock, the reset filter and the green LED, which are all basic parts and add a few cents. 75 parts are fitted
 (74 by JLCPCB and the 20-pin header by hand), of 27 part types;
-six types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
-array, the translators, the USB-C receptacle and the two box headers. The rest are basic parts. The 20-pin
+seven types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
+array, the translators, the USB-C receptacle, the two box headers and the blue LED. The rest are basic parts. The 20-pin
 header is through-hole, so it adds JLCPCB's through-hole assembly step (or one hand-soldered part). Every fitted part
 carries its LCSC number in the `LCSC #` parameter.
 
 **Stock and cost check (19 December 2026).** Every part is in JLCPCB's stock. The target series resistors were
 33 Ω, but JLCPCB's basic 33 Ω 0402 (C25105) became pre-order only, with a 10,000-piece minimum, so four of them
 are now 22 Ω (C25092, a basic part with millions in stock); either value damps the lines. nTRST's and TDI's are
-1 kΩ and 220 Ω, values already on the BOM (see **The translators** above). JLCPCB has no basic or
-promotional part (the kinds without a loading fee) for any of the six extended types, so those fees stay. The
+1 kΩ and 220 Ω, values already on the BOM (see **The translators** above). The status LED D1 was red (KENTO
+KT-0603R, C2286, basic) and is now blue: KENTO's KT-0603B (C2288, 280,000 in stock), an extended part, because
+JLCPCB has no basic blue LED. Blue drops about 2.9 V against red's 1.9 V, so D1's resistor R3 went from 1 kΩ to
+220 Ω (also on the BOM already), which gives roughly 1.5 to 2 mA from the 3.3 V pin, a little more than the red
+LED had. JLCPCB has no basic or
+promotional part (the kinds without a loading fee) for any of the seven extended types, so those fees stay. The
 cheapest assembly order leaves the 20-pin header off JLCPCB's BOM and has it soldered by hand, which saves about
 $9 an order: its loading fee, the hand-soldering charge and the part. Two cheaper makes fit the same footprints and
 are worth it in volume, once their datasheets are checked: UMW's USBLC6-2SC6 (C2687116, $0.05 against ST's
@@ -303,7 +307,7 @@ ordered nTRST, VCOM RX, TDI, TDO, SWDIO, SWCLK from the top so their lines from 
 header is right of them, turned so its signal row faces the translators, with the target power and reset FETs
 below it, and the 20-pin box header runs along the right edge. The BOOT button is near the bottom edge under the
 MCU; the 3.3 V and GND test pads are at the top edge by the LDO, and the SWDIO, SWCLK and NRST pads beside the
-MCU. The red status LED is at the top edge and the green target-power LED straight below it at the bottom edge,
+MCU. The blue status LED is at the top edge and the green target-power LED straight below it at the bottom edge,
 so one style of light pipe serves both; the mounting holes are in the gaps the parts leave (see
 [Mounting holes and the case](#mounting-holes-and-the-case)).
 
@@ -375,16 +379,17 @@ Waffle's output folder, `probe-hs-outputs/`, isn't in git. In Waffle, run the **
 - moves J1, the USB-C, 0.11 mm toward its pins, to JLCPCB's footprint origin (X 4.721 mm instead of 4.61 mm).
 
 The quote on 19 December 2026, for five boards (2 layers, 1.6 mm, lead-free HASL, Economic assembly on the top
-side, J3 left off), was $51.69 before shipping: board $3.20, setup $8.24, stencil $1.55, parts $19.90, five
-extended-part loading fees $15.45, assembly $1.99, placement check $0.45, nitrogen reflow $0.91. UPS shipping was
-$26.19. That quote was made before the mounting holes and the green LED; the LED and its resistor are basic parts,
-so they add no loading fee and a few cents of parts. Economic assembly is only offered once the finish isn't OSP
-(the default).
+side, J3 left off), was $54.68 before shipping: board $3.20, setup $8.24, stencil $1.55, parts $20.16, six
+extended-part loading fees $18.54, assembly $2.08, nitrogen reflow $0.91. The blue LED accounts for $3.31 of it
+(its loading fee and parts). JLCPCB's placement check ("Confirm Parts Placement", about $0.45) is worth adding
+when ordering, because JLCPCB has no footprint for J2 to show in its preview. An earlier quote put UPS shipping at
+$26.19. Economic assembly is only offered once the finish isn't OSP (the default).
 
 ## Next steps
 
-- Check the gerbers in a viewer, and in JLCPCB's placement preview the parts the script turns, both LEDs'
-  polarity and the 10-pin header's pin 1, before ordering.
+- JLCPCB's placement preview was checked on 19 December 2026 with the upload files: pin 1 of every part the
+  script turns and both LEDs' polarity are right. It has no footprint for the 10-pin header J2, so add the
+  placement check when ordering.
 - Order, build, and write the firmware (see [Firmware notes](#firmware-notes)).
 
 ## Known limits

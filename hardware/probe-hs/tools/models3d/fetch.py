@@ -3,7 +3,7 @@ import json, os, urllib.request, time
 UA = {"User-Agent": "Mozilla/5.0 (parts-model-fetch)"}
 PARTS = {
     "gen-cap-0603-11537b57": "C19702", "gen-cap-0805-8368dd1f": "C45783", "gen-cap-0402-688d649e": "C1525",
-    "gen-led-0603-1a081b88": "C2286", "01a28ca1-ed82-70a0-84d5-b7b880ac7328": "C165948",
+    "gen-led-0603-1a081b88": "C2288", "01a28ca1-ed82-70a0-84d5-b7b880ac7328": "C165948",
     "01a28ca1-ef18-714b-823c-9f952f4d214b": "C56143520", "01a28ca1-f036-7e64-b5dd-9e8b8ec2d3e7": "C2977593",
     "01a28ca1-ebe5-7018-bd3e-f3f885ec2381": "C15127", "01a28ca1-ecbd-7ae4-a244-aa9b4ecdb2dd": "C8545",
     "gen-res-0402-65428923": "C25741", "01a28ca1-ee58-71c1-a989-6badd5ffce3e": "C318884",
