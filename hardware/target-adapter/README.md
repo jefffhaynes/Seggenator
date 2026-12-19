@@ -21,10 +21,10 @@ The design is a native Waffle EDA project: open `target-adapter.waffle` in Waffl
 
 ![The schematic, rendered by Waffle](docs/schematic.png)
 
-![The board with every part placed, before routing, rendered by Waffle](docs/board-placement.png)
+![The routed board, rendered by Waffle: top copper red, bottom copper blue, the GND pours shaded](docs/board.png)
 
-**Status: schematic done, parts placed, not routed.** Routing was left out on purpose, as on probe-hs, so there
-are no fab files yet and no board has been ordered.
+**Status: routed, with 0 errors in Waffle's board check.** No fab files have been made yet and no board has been
+ordered.
 
 ## Pinout
 
@@ -73,7 +73,7 @@ never ties a target's power pin to ground.
 |---|---|
 | `target-adapter.waffle` | the project manifest: open this in Waffle |
 | `Schematic.wsch` | one A4 sheet: the 20-pin input and the five output headers |
-| `Board layout.wpcb` | the board: 46 × 42 mm outline, JLCPCB 2-layer rules, every connector placed, silkscreen names |
+| `Board layout.wpcb` | the board: 46 × 42 mm outline, JLCPCB 2-layer rules, every connector placed and routed, GND poured on both sides, silkscreen names |
 | `libraries/` | a symbol and footprint for each connector, with manufacturer, part number and LCSC number |
 | `docs/` | the two renders above |
 
@@ -90,26 +90,34 @@ cable enters from the board edge. The pin row comes from Waffle's header wizard.
 it, the TI 14-pin in the middle, the JST at the top right corner with its opening on the edge, and the jumper row
 down the right edge with each pin's name beside it.
 
+**Routing.** Waffle's v2 autorouter routed all 30 connections on the two layers: 0.25 mm tracks, 0.3 mm for a few
+short stubs, and 19 vias (0.6 mm, 0.3 mm drill). Both layers then got a GND pour. J5's fixing pad MP1 joins its GND
+pin with a short track, and a board rule connects J5's pads straight to the pour, because thermal spokes didn't
+fit around its 0.6 mm contacts. The router had left four vias inside the 1.27 mm headers' pads; each was moved
+just outside its pad, so solder can't wick down it during assembly.
+
 ## Checks
 
 From Waffle 0.8.6:
 
 - **ERC:** passes, 0 errors, 0 warnings.
 - **Library check** (every part): 0 errors, 0 warnings.
-- **Board check** (ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The warnings:
-  - 56 unrouted connections: routing was left out on purpose.
+- **Board check** (ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors, every connection routed. The
+  warnings:
+  - 7 places where tracks meet at 45°, which Waffle flags as possible acid traps.
   - 6 designators at 0.8 mm, under JLCPCB's 1 mm recommendation (the other silkscreen text is 1 mm).
+  - 4 places where silkscreen runs over or near a via (J2's and J3's outlines, J3's name, J5's outline); the fab
+    clips silkscreen off exposed copper.
   - 1 pin-to-pad warning on J5: the symbol's shell pin maps to both fixing pads, which Waffle's cross check
     doesn't read. I checked the board's pad nets: MP1 and MP2 on GND, 1 on SWCLK, 2 on GND, 3 on SWDIO.
 
 ## Next steps
 
-- Route it: 9 nets, two layers, no impedance needs at these lengths.
-- Then JLCPCB's gerbers, BOM and placement file from Waffle.
+- JLCPCB's gerbers, drill, BOM and placement files from Waffle, checked in a gerber viewer before ordering.
 
 ## Known limits
 
-- Not routed, built or tested.
+- Not built or tested.
 - No RTCK, trace, or TI EMU pins, because probe-hs has none of them.
 - No target power on J-Link's pin 19.
 

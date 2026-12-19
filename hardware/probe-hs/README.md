@@ -9,11 +9,11 @@ The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.
 
 ![The schematic, rendered by Waffle](docs/schematic.png)
 
-![The board with every part placed, before routing, rendered by Waffle](docs/board-placement.png)
+![The routed board, rendered by Waffle: top copper red, bottom copper blue, the GND pours shaded](docs/board.png)
 
-**Status: schematic done, parts placed, not routed.** The schematic passes Waffle's ERC, and every footprint is
-placed on the board with JLCPCB's 2-layer rules applied (see [Checks](#checks)). Routing was left out on purpose,
-so there are no fab files yet, no board has been ordered and no firmware exists.
+**Status: schematic done, board routed.** The schematic passes Waffle's ERC, and the routed board passes Waffle's
+board check against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). No fab files have been made
+yet, no board has been ordered and no firmware exists.
 
 ## The target: J-Link BASE and PLUS
 
@@ -198,7 +198,7 @@ pin: there, firmware can receive on the SWO line instead (USART1 on PA8), when S
 |---|---|
 | `probe-hs.waffle` | the project manifest: open this in Waffle |
 | `Schematic.wsch` | one A3 sheet, in blocks: USB-C, ESD and 3.3 V; MCU and crystal; translators; target power; reset and sensing; connectors |
-| `Board layout.wpcb` | the board: outline, JLCPCB 2-layer rules and stack-up, every footprint placed |
+| `Board layout.wpcb` | the board: outline, JLCPCB 2-layer rules and stack-up, every footprint placed and routed, GND poured on both sides |
 | `libraries/` | the project library: a symbol and footprint for each part, with manufacturer, part number and LCSC number |
 | `docs/` | the two renders above |
 
@@ -214,12 +214,31 @@ SOT-223, the 3225 crystal, SOT-23-6, SOT-23 and SOT-363 also come from the wizar
 tab is joined to pin 2 and the crystal's two case pads to GND in the footprints' pin maps. The USB-C receptacle
 and the button are probe-lite's. The box headers were drawn from their drawings: the 1.27 mm one from Hong
 Cheng's (0.74 × 2.5 mm pads, rows 4.0 mm apart, 5.8 mm wide body with the key slot on the pin-1 side), the
-2.54 mm one to the usual IDC box header size (1.0 mm drills, 1.7 mm lands, 8.9 × 33 mm body).
+2.54 mm one to the usual IDC box header size (1.0 mm drills, 1.7 mm lands, 8.9 × 33 mm body). Two changes came
+out of routing: the SOT-363's pin-1 dot sits above pin 1 instead of beside it, where it ran into each
+translator's decoupling capacitor, and the test pads' silkscreen ring is a little tighter (0.78 mm radius,
+0.15 mm line) so it clears the parts around the reset pad.
 
-**Placement.** USB-C at the left edge with the ESD array beside it and the LDO above, the MCU in the middle-left
-with its crystal and decoupling capacitors, the six translators in a column, the target power and reset FETs
-below the 10-pin header, and the 20-pin box header along the right edge. The test pads run along the bottom
-edge.
+**Placement.** USB-C at the left edge with the ESD array beside it and the LDO above. The MCU sits in the
+middle-left, turned so the pins that feed the translators face right, with its crystal below-left and its
+decoupling capacitors in a ring just clear of the pins. The six translators run down a column at 5 mm pitch,
+ordered nTRST, VCOM RX, TDI, TDO, SWDIO, SWCLK from the top so their lines from the MCU don't cross. The 10-pin
+header is right of them, turned so its signal row faces the translators, with the target power and reset FETs
+below it, and the 20-pin box header runs along the right edge. The BOOT button is near the bottom edge under the
+MCU; the 3.3 V and GND test pads are at the top edge by the LDO, and the SWDIO, SWCLK and NRST pads beside the
+MCU.
+
+**Routing.** Done in Waffle with its autorouter and by hand, in this order. The USB pair went first, at 0.25 mm
+with a 0.15 mm gap as a differential pair: about 15 mm from the USB-C through the ESD array to the MCU, with the
+two lines 1 mm apart in length. It isn't impedance-controlled: 90 Ω on a 1.6 mm 2-layer board would take tracks
+about 2.4 mm wide, so it is kept short instead. Then the signals at 0.2 mm (0.15 mm where they leave the QFN)
+and the power nets (VBUS, +3V3, TPWR_S, VTREF) at 0.4 mm, necking to 0.2 mm at small pads, and GND last, with a
+GND pour on both sides and five thermal vias in the MCU's exposed pad. A few lines were drawn by hand where the
+router boxed itself in: the MCU's 3.3 V pins to their capacitors, VTREF_SENSE, BOOT (out between pins 4 and 6
+and down through two vias to the button) and nTRST, which the router first sent 70 mm round the regulator and
+now drops through a via beside the MCU to run 25 mm on the bottom. The router also put 24 vias inside SMD pads;
+19 were moved just outside, and the 5 left are listed under Checks. The board has 132 vias (0.6 mm, 0.3 mm
+drill) and 371 tracks.
 
 ## Checks
 
@@ -229,28 +248,39 @@ From Waffle 0.8.6:
   pull-up and a capacitor; TPWR_G is driven by resistors and a FET's drain, which Waffle doesn't count as
   drivers.
 - **Library check** (every part): 0 errors, 0 warnings.
-- **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The warnings:
-  - 195 unrouted connections: routing was left out on purpose.
+- **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors, and every
+  connection routed. The warnings:
   - 74 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
+  - 42 places where silkscreen is clipped at a via or pad (the fab trims it; nothing is lost but a few
+    millimetres of outline).
+  - 34 places where tracks meet at 45°, mostly where a pad's stub joins a longer run.
+  - 9 starved thermals: GND pads that reach the pour through 1 of their 4 spokes (C12, C15, C17, C18 and C22 pin
+    2, U2 and U7 pin 2, and J1's A1 and A12). Each is also joined to GND by a track or a via. The pour's rule
+    asks for 1 spoke, not 2, so these are warnings rather than errors.
+  - 6 solder mask webs under 0.1 mm: four vias next to pads (C5, R6, U6 and TP2) and two vias side by side at
+    the top of U5. The fab opens the mask across the gap; the copper clearances are met.
   - 4 pin-to-pad warnings (USB-C, button, SOT-223 tab, crystal case pads): Waffle's cross check doesn't read a
     footprint's pin map. I checked the board's pad nets: VBUS on A4 and A9, D+ on A6 and B6, D- on A7 and B7;
     the button's BOOT on pads 1 and 2 and GND on 3 and 4; the LDO's tab on +3V3; the crystal's pads 2 and 4 on
     GND.
   - The two ERC warnings above.
-  - Hints: the USB-C shield slots have a 0.2 mm ring (HRO's pads), just over JLCPCB's 0.18 mm minimum; USB_DP and
-    USB_DM should be routed as a differential pair; and two decoupling-distance hints, for C2 at the LDO's tab
-    and C1 at the ESD array's VBUS pin, to settle while routing.
+  - Hints: 10 vias in SMD pads (the 5 thermal vias in the MCU pad, which are meant to be there, and 5 the router
+    left in U6 pin 1, U2 pins 2 and 5, J1 A9 and R25 pin 1, which had no room to move out); the USB pair runs
+    11.8 mm uncoupled of the 12 mm the rule allows (the USB-C's crossover and the ESD array's pin spacing split
+    it) with 1 mm of length mismatch; two crosstalk hints (VCOM_RX_A beside VCOM_TX for 8 mm, TGT_SWCLK beside
+    TGT_SWDIO for 15 mm); C1 is 12 mm from the ESD array's VBUS pin; and the USB-C shield slots have a 0.2 mm
+    ring (HRO's pads), just over JLCPCB's 0.18 mm minimum.
 
 ## Next steps
 
-- Route the board. High-speed USB wants a 90 Ω differential pair over solid ground; on a 1.6 mm 2-layer board
-  that pair is wide, so keep it a few millimetres long (USB-C to ESD to MCU), or move to a 4-layer stack-up.
-- Add thermal vias under the MCU's exposed pad while routing.
-- Then JLCPCB's gerbers, BOM and placement file from Waffle.
+- JLCPCB's gerbers, drill, BOM and placement files from Waffle, checked in a gerber viewer before ordering.
+- The 5 vias still in pads: ask JLCPCB for plugged (epoxy-filled) vias, or move them by hand in Waffle.
 
 ## Known limits
 
-- Not routed, built or tested.
+- Not built or tested.
+- The USB pair isn't impedance-controlled (see Routing). It is short, which is what makes that tolerable at
+  480 Mbit/s, but a 4-layer board would do it properly.
 - Download speed and the SWD clock ceiling depend on firmware that doesn't exist yet.
 - No ROM bootloader by pin (see Firmware notes, rule 5).
 - VCOM RX is only on the 20-pin header (and the adapter's STDC14); on the 10-pin header it has to share the SWO pin.

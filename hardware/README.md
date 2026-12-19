@@ -5,9 +5,9 @@ first, then adapter boards for other target connectors.
 
 | Board | What it is |
 |---|---|
-| [`probe-lite/`](probe-lite/) | a low-cost USB-C probe: CH32X035 MCU, SWD/JTAG/SWO for 1.2 to 5.5 V targets, about $1.10 in parts at 1,000 |
-| [`probe-hs/`](probe-hs/) | the next tier, aimed at J-Link BASE/PLUS: CH32V305 MCU with 480 Mbit/s USB-C, SPI-driven SWD/JTAG, SWO, VCOM, nTRST, 1.2 to 5.5 V targets, keyed 10-pin Cortex and 20-pin J-Link headers, about $2.28 in parts at 1,000 |
-| [`target-adapter/`](target-adapter/) | a passive board on a 20-way ribbon from probe-hs: STM32 STDC14, TI 14-pin, Arm 20-pin 1.27 mm, Raspberry Pi 3-pin JST-SH and a labelled jumper row, about $0.89 in parts |
+| [`probe-lite/`](probe-lite/) | a low-cost USB-C probe: CH32X035 MCU, SWD/JTAG/SWO for 1.2 to 5.5 V targets, about $1.10 in parts at 1,000. Placed, not routed yet |
+| [`probe-hs/`](probe-hs/) | the next tier, aimed at J-Link BASE/PLUS: CH32V305 MCU with 480 Mbit/s USB-C, SPI-driven SWD/JTAG, SWO, VCOM, nTRST, 1.2 to 5.5 V targets, keyed 10-pin Cortex and 20-pin J-Link headers, about $2.28 in parts at 1,000. Routed, not built yet |
+| [`target-adapter/`](target-adapter/) | a passive board on a 20-way ribbon from probe-hs: STM32 STDC14, TI 14-pin, Arm 20-pin 1.27 mm, Raspberry Pi 3-pin JST-SH and a labelled jumper row, about $0.89 in parts. Routed, not built yet |
 
 Each board is a Waffle project folder: open its `.waffle` file in Waffle. Waffle's working files (`.waffle/`
 caches, backups and journals, open-file locks) and generated output (`*-outputs/`) are not committed, nor is
