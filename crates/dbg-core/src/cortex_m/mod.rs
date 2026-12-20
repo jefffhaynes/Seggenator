@@ -530,6 +530,40 @@ impl<M: MemoryAccess> CortexM<M> {
         self.write_dhcsr(DHCSR_C_DEBUGEN)
     }
 
+    /// Turns halting debug off, so that the core behaves as with no debugger attached: a
+    /// `BKPT` or a caught exception no longer halts it. A halted core is let run first,
+    /// because clearing `C_DEBUGEN` is the only way out of debug state once the debugger
+    /// is gone.
+    pub fn disable_debug(&mut self) -> Result<()> {
+        if self.dhcsr()? & DHCSR_S_HALT != 0 {
+            self.write_dhcsr(DHCSR_C_DEBUGEN)?;
+        }
+        self.write_dhcsr(0)
+    }
+
+    /// Makes the core halt on its first instruction after the next reset: enables halting
+    /// debug, requests a halt and sets `DEMCR.VC_CORERESET`. Both survive a system reset,
+    /// so this works while the reset line is held. Returns `DEMCR` as it was, for
+    /// [`disarm_reset_catch`](Self::disarm_reset_catch).
+    pub fn arm_reset_catch(&mut self) -> Result<u32> {
+        self.write_dhcsr(DHCSR_C_DEBUGEN | DHCSR_C_HALT)?;
+        let address = u64::from(regs::DEMCR);
+        let demcr = self.mem.read_u32(address)?;
+        self.mem.write_u32(address, demcr | DEMCR_VC_CORERESET)?;
+        Ok(demcr)
+    }
+
+    /// Puts `DEMCR.VC_CORERESET` back to its value in `demcr`, as returned by
+    /// [`arm_reset_catch`](Self::arm_reset_catch).
+    pub fn disarm_reset_catch(&mut self, demcr: u32) -> Result<()> {
+        let address = u64::from(regs::DEMCR);
+        let now = self.mem.read_u32(address)?;
+        self.mem.write_u32(
+            address,
+            (now & !DEMCR_VC_CORERESET) | (demcr & DEMCR_VC_CORERESET),
+        )
+    }
+
     /// Executes one instruction on a halted core. Interrupts stay masked during the step,
     /// so a pending interrupt does not turn one step into a whole handler.
     pub fn step(&mut self) -> Result<()> {

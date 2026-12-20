@@ -65,6 +65,8 @@ pub(crate) struct Context {
     cores: Vec<CoreTrack>,
     lost: Option<String>,
     held_in_reset: bool,
+    /// Leave halted cores halted when the session closes.
+    leave_halted: bool,
 }
 
 impl std::fmt::Debug for Context {
@@ -80,6 +82,10 @@ impl std::fmt::Debug for Context {
 pub(crate) struct AttachSetup {
     pub halt: bool,
     pub catch_faults: bool,
+    /// The target was attached under reset, so every core is halted on its first
+    /// instruction.
+    pub out_of_reset: bool,
+    pub leave_halted: bool,
 }
 
 impl Context {
@@ -112,14 +118,16 @@ impl Context {
             cores,
             lost: None,
             held_in_reset: false,
+            leave_halted: false,
         }
     }
 
     /// Prepares every core: enables debug, clears stale breakpoints and watchpoints, sets
-    /// vector catch, optionally halts, and reads the initial state.
+    /// vector catch, optionally halts, and reads the initial state. A core attached under
+    /// reset is halted on its first instruction; it is let run unless a halt was asked for.
     pub fn setup(&mut self, setup: &AttachSetup) -> Result<()> {
+        self.leave_halted = setup.leave_halted;
         for index in 0..self.cores.len() {
-            let arch_v8 = self.info.cores[index].arch.starts_with("armv8");
             let watchpoints = self.cores[index].watchpoints.len() as u8;
             let mut core = self.target.core(index)?;
             core.enable_debug()?;
@@ -131,7 +139,6 @@ impl Context {
             for slot in 0..watchpoints {
                 dwt::clear_watchpoint(core.memory(), slot)?;
             }
-            let _ = arch_v8;
             let catch = if setup.catch_faults {
                 VectorCatch::ALL_FAULTS
             } else {
@@ -140,10 +147,17 @@ impl Context {
             core.set_vector_catch(catch)?;
             if setup.halt {
                 core.halt()?;
+            } else if setup.out_of_reset {
+                core.resume()?;
             }
         }
+        let reason = match (setup.halt, setup.out_of_reset) {
+            (true, true) => Some(HaltReason::ResetCatch),
+            (true, false) => Some(HaltReason::Request),
+            (false, _) => None,
+        };
         for index in 0..self.cores.len() {
-            self.observe(index, setup.halt.then_some(HaltReason::Request), false)?;
+            self.observe(index, reason, false)?;
         }
         self.publish();
         Ok(())
@@ -179,10 +193,23 @@ impl Context {
             }
         }
         if self.lost.is_none() {
-            let _ = self.target.probe().disconnect();
+            self.detach();
         }
         self.mark_detached();
         self.emit(EventKind::SessionClosed);
+    }
+
+    /// Hands the target back to its firmware and closes the probe: releases a reset held
+    /// by the session, removes breakpoints, watchpoints and vector catch, lets halted cores
+    /// run unless the session was opened to leave them halted, and turns halting debug off
+    /// so that a later fault or `BKPT` does not freeze a board with no debugger attached.
+    /// Best effort: a target that no longer answers is still let go.
+    fn detach(&mut self) {
+        if std::mem::take(&mut self.held_in_reset) {
+            let _ = self.target.probe().set_reset(false);
+        }
+        let _ = self.target.detach(self.leave_halted);
+        let _ = self.target.probe().disconnect();
     }
 
     fn mark_detached(&mut self) {

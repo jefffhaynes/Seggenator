@@ -167,7 +167,8 @@ struct WatchArgs {
     /// Don't record.
     #[arg(long)]
     no_record: bool,
-    /// Halt the core when a record matches (repeatable).
+    /// Halt the core when a record matches (repeatable). The core stays halted after the
+    /// viewer exits, for a debugger to inspect.
     #[arg(long, value_name = "QUERY", allow_hyphen_values = true)]
     halt_on: Vec<String>,
     /// Drop a marker on the timeline when a record matches (repeatable).
@@ -423,7 +424,13 @@ fn engine_error(e: dbg_engine::Error) -> String {
     }
 }
 
-fn open_target(args: &TargetArgs, scenario: ScenarioArg) -> Result<Target, String> {
+/// Opens the board, or the simulated one. `leave_halted` keeps a core that is halted when
+/// the viewer exits halted, for a debugger to inspect.
+fn open_target(
+    args: &TargetArgs,
+    scenario: ScenarioArg,
+    leave_halted: bool,
+) -> Result<Target, String> {
     let firmware = match &args.elf {
         Some(path) => Some(Arc::new(
             Firmware::load(path).map_err(|e| format!("{}: {e}", path.display()))?,
@@ -465,6 +472,7 @@ fn open_target(args: &TargetArgs, scenario: ScenarioArg) -> Result<Target, Strin
         // A viewer must not change how the firmware behaves: let its fault handlers run
         // and report over RTT.
         catch_faults: false,
+        leave_halted,
         ..Default::default()
     };
     let session = block_on(engine.open(&probe.id, options)).map_err(engine_error)?;
@@ -664,7 +672,8 @@ fn watch(args: WatchArgs) -> Result<ExitCode, String> {
         }
     });
 
-    let target = open_target(&args.target, args.scenario)?;
+    // A core halted by --halt-on keeps its state for a debugger after the viewer exits.
+    let target = open_target(&args.target, args.scenario, !args.halt_on.is_empty())?;
     let mut config = session_config(&args.target, &target);
     parse_formats(&args.formats, &mut config)?;
     config.line_format = line_format;
@@ -981,7 +990,7 @@ fn spawn_stdin_reader() -> mpsc::Receiver<String> {
 // channels and send
 
 fn channels(args: ChannelsArgs) -> Result<ExitCode, String> {
-    let target = open_target(&args.target, ScenarioArg::Steady)?;
+    let target = open_target(&args.target, ScenarioArg::Steady, false)?;
     let config = session_config(&args.target, &target);
     let service = attach(&target, config, args.timeout)?;
     let status: ServiceStatus = service.status();
@@ -1039,7 +1048,7 @@ fn send(args: SendArgs) -> Result<ExitCode, String> {
     if !args.no_newline && data.last() != Some(&b'\n') {
         data.push(b'\n');
     }
-    let target = open_target(&args.target, ScenarioArg::Steady)?;
+    let target = open_target(&args.target, ScenarioArg::Steady, false)?;
     let config = session_config(&args.target, &target);
     let service = attach(&target, config, args.timeout)?;
     let cursor = service.log().next_seq();

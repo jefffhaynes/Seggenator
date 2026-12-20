@@ -49,8 +49,15 @@ pub struct SessionOptions {
     pub clock_hz: Option<u32>,
     /// Hold reset while connecting, for firmware that disables the debug pins.
     pub connect_under_reset: bool,
-    /// Halt every core after attaching.
+    /// Halt every core after attaching. With [`connect_under_reset`](Self::connect_under_reset)
+    /// the cores halt on their first instruction after reset; otherwise they halt wherever
+    /// they are.
     pub halt: bool,
+    /// Leave cores that are halted when the session closes halted, with halting debug
+    /// enabled and the debug port powered, for another tool to pick up. By default closing
+    /// lets every core run with halting debug off, as with no debugger attached.
+    /// Breakpoints, watchpoints and vector catch are removed either way.
+    pub leave_halted: bool,
     /// Halt a core when it takes any fault (vector catch), so that the fault shows up as
     /// [`HaltReason::Fault`] with the faulting state intact. Turn it off for firmware that
     /// relies on its own fault handlers running.
@@ -69,6 +76,7 @@ impl Default for SessionOptions {
             clock_hz: None,
             connect_under_reset: false,
             halt: false,
+            leave_halted: false,
             catch_faults: true,
             record: None,
         }
@@ -403,6 +411,8 @@ impl Engine {
                 let setup = AttachSetup {
                     halt: options.halt,
                     catch_faults: options.catch_faults,
+                    out_of_reset: options.connect_under_reset,
+                    leave_halted: options.leave_halted,
                 };
                 if let Err(e) = ctx.setup(&setup) {
                     let _ = ready_tx.send(Err(e));

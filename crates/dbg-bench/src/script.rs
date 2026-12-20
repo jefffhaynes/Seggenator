@@ -39,6 +39,7 @@ impl Attach {
             clock_hz: self.clock_hz,
             connect_under_reset: self.connect_under_reset,
             halt: self.halt,
+            leave_halted: false,
             catch_faults: self.catch_faults,
             record,
         }

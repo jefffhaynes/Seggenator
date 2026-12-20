@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::adi::{ApAddress, DebugPort, DpIdr, MemAp};
 use crate::chips;
-use crate::cortex_m::{Arch, CortexM, CpuId, dwt, fpb};
+use crate::cortex_m::{Arch, CortexM, CpuId, VectorCatch, dwt, fpb};
 use crate::memory::MemoryAccess;
 use crate::{Error, Probe, Result};
 
@@ -161,6 +161,9 @@ pub struct Target<P> {
 /// How long to wait for the debug power domain.
 const POWER_UP_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long to leave a chip after releasing its reset line before talking to it again.
+const RESET_SETTLE: Duration = Duration::from_millis(10);
+
 impl<P: Probe> Target<P> {
     /// Connects through `probe`, finds the cores and identifies the chip.
     pub fn attach(mut probe: P, options: &AttachOptions) -> Result<Self> {
@@ -192,7 +195,7 @@ impl<P: Probe> Target<P> {
             target.description.cores.push(core);
         }
         if options.connect_under_reset {
-            target.dp.probe().set_reset(false)?;
+            target.release_reset_halted()?;
         }
         let identity = chips::identify(&mut target, options.chip.as_deref())?;
         target.description.name = identity.name;
@@ -333,5 +336,102 @@ impl<P: Probe> Target<P> {
     /// Reads a word through the first core's access port.
     pub fn read_u32(&mut self, address: u64) -> Result<u32> {
         self.memory()?.read_u32(address)
+    }
+
+    /// Releases a reset held during attach with every core halted on its first
+    /// instruction, so that no firmware runs before the debugger is in control. Firmware
+    /// that turns off the debug pins or sleeps right after reset is the reason to connect
+    /// under reset, and letting it run even briefly would cut the connection again.
+    ///
+    /// The cores are armed while reset is still held. A core whose debug registers do not
+    /// answer during reset gets a plain halt request as soon as reset is released instead.
+    fn release_reset_halted(&mut self) -> Result<()> {
+        let mut saved = Vec::with_capacity(self.description.cores.len());
+        for index in 0..self.description.cores.len() {
+            let armed = self.core(index).and_then(|mut core| core.arm_reset_catch());
+            if armed.is_err() {
+                self.dp.clear_sticky_errors()?;
+            }
+            saved.push(armed.ok());
+        }
+        self.dp.probe().set_reset(false)?;
+        // Accesses made while the chip comes out of reset can fault on some parts.
+        std::thread::sleep(RESET_SETTLE);
+        self.dp.clear_sticky_errors()?;
+        for (index, demcr) in saved.into_iter().enumerate() {
+            let mut core = self.core(index)?;
+            match demcr {
+                Some(demcr) => {
+                    if core.wait_for_halt().is_err() {
+                        core.halt()?;
+                    }
+                    core.disarm_reset_catch(demcr)?;
+                }
+                None => core.halt()?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands the target back to its firmware before the probe lets go: clears every
+    /// breakpoint and watchpoint comparator, turns off the FPB and vector catch, lets
+    /// halted cores run (unless `leave_halted`), turns halting debug off on the cores that
+    /// run, and withdraws the debug power requests. Without this a later fault or `BKPT`
+    /// in the firmware halts a core with no debugger attached, and the board looks frozen
+    /// until it is power-cycled.
+    ///
+    /// With `leave_halted`, a halted core stays halted with halting debug enabled, and the
+    /// debug ports stay powered so that the halt holds for the next debugger.
+    ///
+    /// Every core is attempted even if one fails; the first error is returned.
+    pub fn detach(&mut self, leave_halted: bool) -> Result<()> {
+        let mut first_error = None;
+        let mut any_left_halted = false;
+        for index in 0..self.description.cores.len() {
+            match self.detach_core(index, leave_halted) {
+                Ok(left_halted) => any_left_halted |= left_halted,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if !any_left_halted {
+            let mut ports: Vec<Option<u32>> = self
+                .description
+                .cores
+                .iter()
+                .map(|c| c.access.targetsel)
+                .collect();
+            ports.dedup();
+            if ports.is_empty() {
+                ports.push(None);
+            }
+            for port in ports {
+                if let Err(e) = self.select(port).and_then(|()| self.dp.power_down()) {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Detaches one core; see [`detach`](Self::detach). Returns whether it was left halted.
+    fn detach_core(&mut self, index: usize, leave_halted: bool) -> Result<bool> {
+        let watchpoints = self.description.cores[index].watchpoints;
+        let mut core = self.core(index)?;
+        let info = fpb::info(core.memory())?;
+        for slot in 0..info.code_comparators {
+            fpb::clear_comparator(core.memory(), &info, slot)?;
+        }
+        fpb::set_enabled(core.memory(), false)?;
+        for slot in 0..watchpoints {
+            dwt::clear_watchpoint(core.memory(), slot)?;
+        }
+        core.set_vector_catch(VectorCatch::default())?;
+        if leave_halted && core.status()?.halted {
+            return Ok(true);
+        }
+        core.disable_debug()?;
+        Ok(false)
     }
 }

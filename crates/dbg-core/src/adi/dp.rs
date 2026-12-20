@@ -303,6 +303,13 @@ impl<P: Probe> DebugPort<P> {
         }
     }
 
+    /// Withdraws the debug and system power requests, so that the chip may turn its debug
+    /// domain off again (an nRF52 otherwise keeps it on and draws extra current). Access-port
+    /// transfers fail until [`power_up`](Self::power_up) is called again.
+    pub fn power_down(&mut self) -> Result<()> {
+        self.write_dp(DpRegister::CTRL_STAT, 0)
+    }
+
     /// Clears the sticky error flags, which make every access-port transfer fail once set.
     pub fn clear_sticky_errors(&mut self) -> Result<()> {
         self.write_dp(DpRegister::ABORT, ABORT_CLEAR_STICKY)
