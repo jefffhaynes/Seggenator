@@ -108,6 +108,11 @@ if [ "$os" = Linux ]; then
             echo "The udev rules in $rules are up to date."
         else
             echo "Installing udev rules for debug probes in $rules (needs root)"
+            # The rules give probes to the plugdev group, for SSH and headless use; some
+            # distributions (Fedora, Arch) don't have that group.
+            if ! getent group plugdev >/dev/null 2>&1 && command -v groupadd >/dev/null 2>&1; then
+                as_root groupadd --system plugdev || true
+            fi
             as_root install -m 644 "$here/60-dbg.rules" "$rules"
             if command -v udevadm >/dev/null 2>&1; then
                 as_root udevadm control --reload-rules || true

@@ -161,7 +161,9 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 The rules give the person logged in at the computer access to probes. To use a probe over
 SSH, or on a computer without a desktop, add yourself to the `plugdev` group
-(`sudo usermod -aG plugdev $USER`, then log in again).
+(`sudo usermod -aG plugdev $USER`, then log in again). The packages and `install.sh` make
+that group where the distribution has none; with the rules copied by hand, run
+`sudo groupadd --system plugdev` first on Fedora, Arch and others without it.
 
 Unplug the probe and plug it in again after installing a driver or rules. Then list the
 probes dbg can see:

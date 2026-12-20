@@ -2,9 +2,9 @@
 #
 # TAG+="uaccess" gives the person logged in at the computer access to the device, on any
 # distribution with systemd-logind. For SSH sessions and headless machines, members of the
-# plugdev group get access too (Debian, Ubuntu and Raspberry Pi OS have that group; elsewhere,
-# create it or rely on uaccess). The file sorts before 73-seat-late.rules, which applies
-# the uaccess tag, as it must for the tag to work.
+# plugdev group get access too. Debian, Ubuntu and Raspberry Pi OS have that group; the
+# dbg packages and install.sh make it where it is missing. The file sorts before
+# 73-seat-late.rules, which applies the uaccess tag, as it must for the tag to work.
 #
 # Installed by the dbg packages into /usr/lib/udev/rules.d, or by `install.sh` from the
 # release archive into /etc/udev/rules.d. After installing it by hand:

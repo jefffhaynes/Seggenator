@@ -75,6 +75,10 @@ deb:
     Bugs: https://github.com/jefffhaynes/Seggenator/issues
 
 rpm:
+  # The postinstall script makes the plugdev group with groupadd.
+  requires:
+    post:
+      - /usr/sbin/groupadd
   summary: Open debug probe tools for microcontrollers
   group: Development/Debuggers
   compression: zstd
