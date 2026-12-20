@@ -21,6 +21,7 @@ The project has five layers. Each one talks only to the layer next to it.
 | 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
 | 4. Host core library | Probe abstraction, ADIv5/ADIv6 debug and access ports, memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, flash algorithms, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
+| 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 5. AI-first surface | A CLI with machine-readable output, and an MCP server so that agents can run debug sessions. | [`crates/dbg-cli`](crates/dbg-cli), [`crates/dbg-mcp`](crates/dbg-mcp) |
 
 ### Design notes
@@ -45,6 +46,7 @@ crates/
   dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
   dbg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
   dbg-engine/  the engine: probes, shared sessions, events, safety guard
+  dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
   dbg-cli/     the `dbg` command line tool
   dbg-mcp/     MCP server (placeholder)
@@ -72,6 +74,25 @@ cargo run -p dbg-cli -- list
 cargo run -p dbg-cli -- list --probes --json
 ```
 
+### RTT
+
+`dbg rtt` shows every RTT channel live, timestamped by the host, and records everything
+to a JSON Lines file. `--sim` runs it against a simulated board, so it works without
+hardware:
+
+```
+cargo run -p dbg-cli -- rtt --sim                       # every channel, live and recorded
+cargo run -p dbg-cli -- rtt --sim --halt-on /HardFault/ # halt the core on a match
+cargo run -p dbg-cli -- rtt query 'around:/HardFault/,2s'
+cargo run -p dbg-cli -- rtt summary                     # rates, step changes, top problems
+cargo run -p dbg-cli -- rtt plot -s rpm,temp            # numbers from name=value lines
+```
+
+On a real target it attaches through the engine (`--elf app.elf` finds the control block
+by symbol and decodes defmt). Typed lines go to down channel 0; `--telnet` serves channel 0
+on J-Link's port 19021 so existing scripts keep working; `--until` and `--fail-on` turn it
+into a CI step with an exit status. `dbg rtt --help` lists the rest.
+
 Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 `crates/dbg-capi/examples/list_devices.c` shows the C API in use.
 
@@ -80,7 +101,7 @@ Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 Early. The protocol types, the debug-port, access-port, memory, Cortex-M and flash-loader
 layers exist and are tested against the simulator; none of it has run against probe
 firmware yet, because the firmware does not exist yet. `dbg list` enumerates real USB
-devices.
+devices. RTT runs end to end against the engine's simulator.
 
 ## License
 

@@ -12,8 +12,13 @@ name = "dbg"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap.workspace = true
+ctrlc = "3"
 dbg-core.workspace = true
+dbg-engine.workspace = true
+dbg-rtt.workspace = true
+regex = "1"
 serde_json.workspace = true
 
 [lints]
