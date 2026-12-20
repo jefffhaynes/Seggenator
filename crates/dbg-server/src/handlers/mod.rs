@@ -176,7 +176,10 @@ impl Hooks<Shared> for Policy {
                     .get("session")
                     .and_then(|s| serde_json::from_value::<SessionHandle>(s.clone()).ok())
             });
+            // A long poll can finish after its client disconnected; listing the client then
+            // would keep it on the session for good.
             if outcome.is_ok()
+                && !shared.is_gone(call.ctx.client.id)
                 && let Some(ses) = session.and_then(|h| shared.find_session(h))
             {
                 ses.touch_client(&call.ctx.client);
