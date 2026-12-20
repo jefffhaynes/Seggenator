@@ -364,6 +364,28 @@ impl Session {
         }
     }
 
+    /// Closes the session and waits until its worker has let go of the probe, so that
+    /// another program can open the probe. A job already running (such as flashing)
+    /// finishes first.
+    pub async fn close_and_wait(&self, timeout: Duration) -> Result<()> {
+        self.close();
+        let Some(engine) = self.inner.engine.upgrade() else {
+            return Ok(());
+        };
+        let deadline = tokio::time::Instant::now() + timeout;
+        while engine.holds(self.inner.id, &self.inner.probe.id) {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Error::Timeout(format!(
+                    "session {} to let go of the probe after {} ms",
+                    self.inner.id,
+                    timeout.as_millis()
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
+    }
+
     /// Whether the session is still open and its probe answering.
     pub fn is_open(&self) -> bool {
         self.inner

@@ -21,6 +21,7 @@ The project has five layers. Each one talks only to the layer next to it.
 | 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
 | 4. Host core library | Probe abstraction, CMSIS-DAP v2 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
+| 4c. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
 | 5. AI-first surface | A CLI with machine-readable output, and an MCP server so that agents can run debug sessions. | [`crates/dbg-cli`](crates/dbg-cli), [`crates/dbg-mcp`](crates/dbg-mcp) |
 
 ### Design notes
@@ -46,7 +47,9 @@ The project has five layers. Each one talks only to the layer next to it.
 crates/
   dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
   dbg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
-  dbg-engine/  the engine: probes, shared sessions, events, safety guard
+  dbg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
+  dbg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
+               and replays the recordings as tests
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
   dbg-cli/     the `dbg` command line tool
   dbg-mcp/     MCP server (placeholder)
