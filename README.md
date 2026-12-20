@@ -55,9 +55,9 @@ crates/
   dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
   dbg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
   dbg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
-  dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
   dbg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
                and replays the recordings as tests
+  dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
   dbg-sym/     ELF and DWARF: symbols, source lines, unwinding, variables, expressions
   dbg-api/     the public API: method types, JSON schema (schema/), JSON-RPC transport
   dbg-server/  the debug server: the API on the engine, with leases, journal and events
