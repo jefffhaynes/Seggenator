@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+mod app;
 mod rtt;
 mod server;
 
@@ -39,6 +40,8 @@ enum Command {
     Schema(server::SchemaArgs),
     /// Serve MCP on stdin and stdout for an AI agent, through the debug server.
     Mcp(server::McpArgs),
+    /// Open the debugger's app: console, debug views and probes in a window.
+    App(Box<app::AppArgs>),
 }
 
 fn main() -> ExitCode {
@@ -54,6 +57,7 @@ fn main() -> ExitCode {
         Command::Confirm(args) => server::confirm(args),
         Command::Schema(args) => server::schema(args),
         Command::Mcp(args) => server::mcp(args),
+        Command::App(args) => app::run(*args),
     };
     match result {
         Ok(code) => code,

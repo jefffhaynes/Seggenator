@@ -1,0 +1,421 @@
+.form-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr);
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.form-grid label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.form-grid .input {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.flash-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.flash-progress progress {
+  width: 200px;
+  accent-color: var(--accent);
+}
+
+.err {
+  color: var(--error);
+}
+
+.activity-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.lease-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.journal td.summary {
+  white-space: normal;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.journal tr[data-outcome="event"] td {
+  background: var(--panel-2);
+}
+
+.journal code {
+  margin-right: 6px;
+}
+
+.actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.danger-card {
+  border-color: color-mix(in srgb, var(--error) 40%, transparent);
+  background: var(--error-bg);
+}
+
+.confirm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-top: 10px;
+}
+
+.confirm-row > div:first-child {
+  flex: 1;
+}
+
+.confirm-row p {
+  margin: 6px 0 0;
+}
+
+/* Flash view */
+.flash-page {
+  max-width: 880px;
+}
+
+.target-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.target-line .btn {
+  margin-left: 4px;
+}
+
+.btn.large {
+  height: 36px;
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.btn.primary kbd {
+  color: inherit;
+  background: transparent;
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.dropzone {
+  display: grid;
+  gap: 14px;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.dropzone[data-empty="true"] {
+  border-style: dashed;
+  border-width: 1.5px;
+}
+
+.dropzone[data-over="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.drop-empty {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 4px;
+}
+
+.drop-empty > div {
+  flex: 1;
+}
+
+.drop-empty .meta,
+.file-row .meta {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.file-row .file-icon {
+  color: var(--accent);
+  flex: none;
+}
+
+.file-row .file-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.file-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.file-row .meta .mono {
+  overflow-wrap: anywhere;
+}
+
+.path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.path-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.flash-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+  margin: 18px 0;
+}
+
+.flash-options .option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.option-label {
+  color: var(--muted);
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.check:has(input:disabled) {
+  color: var(--faint);
+  cursor: default;
+}
+
+.flash-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.flash-run {
+  margin-top: 18px;
+}
+
+.flash-run h3 {
+  font-size: 15px;
+}
+
+.flash-run h3 .when {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.flash-run[data-tone="success"] h3 svg {
+  color: var(--info);
+}
+
+.flash-run[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--error) 40%, transparent);
+  background: var(--error-bg);
+}
+
+.flash-run[data-tone="error"] h3 svg {
+  color: var(--error);
+}
+
+.flash-run p {
+  margin: 8px 0 0;
+}
+
+.run-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.run-head .stage {
+  font-weight: 600;
+}
+
+.run-head .stage::first-letter {
+  text-transform: uppercase;
+}
+
+.run-head .pct {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.flash-run progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0 0;
+}
+
+.stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stats dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats dd .faint {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.recents {
+  margin-top: 28px;
+}
+
+.recents h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.recents ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+.recents li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+}
+
+.recents li + li {
+  border-top: 1px solid var(--border);
+}
+
+.recents .recent {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr) max-content;
+  align-items: baseline;
+  gap: 14px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recents .recent:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.recents .recent:disabled {
+  cursor: default;
+}
+
+.recents li[data-current="true"] .name::after {
+  content: "chosen";
+  margin-left: 8px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.recents .name {
+  font-weight: 600;
+}
+
+.recents .where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.topbar .flash-again[data-running="true"] {
+  color: var(--accent);
+}
+
+.flash-again .pct {
+  font: 600 10px/1 var(--mono);
+}
+
+.flash-actions .spacer {
+  flex: 1;
+}
+
+.erase-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--error);
+  font-weight: 500;
+}
+
+.flash-options label.option {
+  flex-wrap: wrap;
+}

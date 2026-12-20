@@ -71,6 +71,24 @@ async fn stm32f4_flashes_with_progress_and_resets() {
 }
 
 #[tokio::test]
+async fn flashing_an_unchanged_image_again_skips_and_still_verifies() {
+    let engine = engine();
+    let (_sim, session) = open(&engine, SimChip::Stm32F4(Stm32F4Sim::stm32f407())).await;
+    let image = || FlashImage::from_bin(0x0800_0000, pattern(20_000));
+    session
+        .flash(image(), FlashOptions::default(), None)
+        .await
+        .unwrap();
+    let again = session
+        .flash(image(), FlashOptions::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(again.bytes_programmed, 0);
+    assert!(again.sectors_skipped > 0);
+    assert!(again.verified, "skipped sectors matched when compared");
+}
+
+#[tokio::test]
 async fn flashing_without_reset_leaves_the_core_halted() {
     let engine = engine();
     let (sim, session) = open(&engine, SimChip::Rp2040(Rp2040Sim::new())).await;
