@@ -1,7 +1,7 @@
 //! State shared by every call: the engine, open sessions, the journal, events, jobs and
 //! pending confirmations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,9 @@ pub(crate) struct Inner {
     pub jobs: Jobs,
     pub confirms: Confirmations,
     next_breakpoint: AtomicU32,
+    /// Clients whose connection has closed. Their long polls can still finish afterwards,
+    /// and must not list them as users of a session again.
+    gone: Mutex<HashSet<u64>>,
 }
 
 /// The server's shared state; cheap to clone.
@@ -53,6 +56,7 @@ impl Inner {
             events: EventLog::new(),
             jobs: Jobs::new(),
             next_breakpoint: AtomicU32::new(1),
+            gone: Mutex::new(HashSet::new()),
         }
     }
 
@@ -119,6 +123,10 @@ impl Inner {
 
     /// Releases every lease a client holds and forgets it as a user of sessions.
     pub fn release_leases_of(&self, client: u64) {
+        self.gone
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(client);
         for ses in self.sessions() {
             ses.forget_client(client);
             if ses.release(client) {
@@ -133,6 +141,14 @@ impl Inner {
                 );
             }
         }
+    }
+
+    /// Whether the client's connection has closed.
+    pub fn is_gone(&self, client: u64) -> bool {
+        self.gone
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&client)
     }
 
     /// Closes every session, resuming halted cores first.
