@@ -9,6 +9,7 @@ mod meta;
 mod rtt;
 mod session;
 mod sym;
+mod watchpoint;
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use dbg_api::methods::events::EventKind;
 use dbg_api::methods::{
     api as m_api, breakpoint as m_bp, chip, confirm, core as m_core, events, fault,
     flash as m_flash, job, lease, mem as m_mem, probe, record, resource, rtt as m_rtt,
-    session as m_session, sym as m_sym, var,
+    session as m_session, sym as m_sym, var, watchpoint as m_wp,
 };
 use dbg_api::tier::Tier;
 use dbg_sym::ResolvedLocation;
@@ -54,6 +55,9 @@ pub(crate) fn router(shared: Shared) -> Router<Shared> {
         .route::<m_bp::BreakpointSet, _, _>(breakpoint::set)
         .route::<m_bp::BreakpointClear, _, _>(breakpoint::clear)
         .route::<m_bp::BreakpointList, _, _>(breakpoint::list)
+        .route::<m_wp::WatchpointSet, _, _>(watchpoint::set)
+        .route::<m_wp::WatchpointClear, _, _>(watchpoint::clear)
+        .route::<m_wp::WatchpointList, _, _>(watchpoint::list)
         .route::<m_mem::MemRead, _, _>(mem::read)
         .route::<m_mem::MemWrite, _, _>(mem::write)
         .route::<var::VarInspect, _, _>(sym::inspect)
@@ -110,6 +114,8 @@ const QUIET: &[&str] = &[
     "sym.source",
     "chip.info",
     "chip.search",
+    "breakpoint.list",
+    "watchpoint.list",
     "mem.read",
     "var.inspect",
     "core.registers",

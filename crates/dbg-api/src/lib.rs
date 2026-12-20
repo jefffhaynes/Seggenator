@@ -7,7 +7,8 @@
 //! The rules it follows:
 //!
 //! - **Methods in namespaces.** `probe`, `session`, `chip`, `core`, `fault`, `breakpoint`,
-//!   `mem`, `var`, `sym`, `flash`, `rtt`, `events`, `job`, `record`, `lease`, `confirm`.
+//!   `watchpoint`, `mem`, `var`, `sym`, `flash`, `rtt`, `events`, `job`, `record`, `lease`,
+//!   `confirm`.
 //!   [`registry::METHODS`] lists them; [`schema::document`] describes them all.
 //! - **Handles, not state.** Everything has a server-minted [`handle`] passed explicitly.
 //! - **Symbols, not addresses.** Calls take `g_motor.state` or `pid.c:88`, and answers name
@@ -51,4 +52,4 @@ pub use values::{Addr, Word};
 
 /// Version of the API schema. Bumped on every change to a method, type or error kind:
 /// minor for additions, major for anything a client could notice.
-pub const API_VERSION: &str = "0.1.0";
+pub const API_VERSION: &str = "0.2.0";

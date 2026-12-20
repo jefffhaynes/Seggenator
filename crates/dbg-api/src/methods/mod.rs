@@ -22,6 +22,7 @@ pub mod rtt;
 pub mod session;
 pub mod sym;
 pub mod var;
+pub mod watchpoint;
 
 pub(crate) fn is_false(b: &bool) -> bool {
     !*b

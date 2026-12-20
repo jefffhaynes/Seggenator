@@ -24,8 +24,8 @@ The project is built in layers. Each one talks only to the layers next to it.
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
 | 4e. Symbols | ELF and DWARF: functions, inlined frames, source lines, CFI unwinding, local and global variables, and C expressions over them. | [`crates/dbg-sym`](crates/dbg-sym) |
-| 5. The API | One typed, versioned API for every client: 45 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
-| 6. Clients | An MCP server for AI agents, and a command line tool that people and scripts use the same way. | [`crates/dbg-mcp`](crates/dbg-mcp), [`crates/dbg-cli`](crates/dbg-cli) |
+| 5. The API | One typed, versioned API for every client: 48 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
+| 6. Clients | An MCP server for AI agents, a GDB server for GDB and the IDEs that drive it, and a command line tool that people and scripts use the same way. | [`crates/dbg-mcp`](crates/dbg-mcp), [`crates/dbg-gdb`](crates/dbg-gdb), [`crates/dbg-cli`](crates/dbg-cli) |
 | 7. App | A desktop app for people: a lightweight RTT viewer and flasher, debug views, probes and an activity log of what agents did. A client of the API like any other, served on localhost by `dbg app`. | [`app/`](app/), [`crates/dbg-web`](crates/dbg-web) |
 
 ### Design notes
@@ -65,9 +65,10 @@ crates/
   dbg-api/     the public API: method types, JSON schema (schema/), JSON-RPC transport
   dbg-server/  the debug server: the API on the engine, with leases, journal and events
   dbg-mcp/     MCP server over the API
+  dbg-gdb/     GDB server over the API: the GDB remote protocol on TCP, for GDB and IDEs
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
   dbg-web/     serves the app, and the API over a WebSocket, on localhost
-  dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp` and `dbg app`
+  dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp`, `dbg gdb` and `dbg app`
 app/           the desktop app's front end (TypeScript, React)
 bench/         hardware bench runs on boards: stm32n6/ runs dbg on an STM32N6570-DK through
                its on-board ST-LINK
@@ -186,6 +187,55 @@ resets) aren't run, the only writes guarded are those to the option bytes and OT
 pack names, and an FLM built with Thumb-2 instructions runs on real chips but not in the
 simulator, which interprets ARMv6-M.
 
+### GDB and IDEs
+
+`dbg gdb` serves the GDB remote protocol on a TCP port, 3333 by default, for GDB and the
+IDEs that drive it: VS Code with Cortex-Debug, Eclipse-based IDEs such as STM32CubeIDE,
+and CLion. Like `dbg mcp` it is a client of the debug server, so GDB shares the target with
+agents and the app. It opens a session on the one probe plugged in (`--probe`, `--chip`
+and `--image` choose), or serves one that is already open (`--session ses:1`):
+
+```
+cargo run -p dbg-cli -- daemon --sim &
+cargo run -p dbg-cli -- gdb
+arm-none-eabi-gdb firmware.elf -ex "target extended-remote localhost:3333"
+```
+
+GDB gets the core, system and floating-point registers, memory, and a memory map, so
+`load` programs flash through `flash.program`: only the sectors the image touches are
+erased, and the result is verified. `break` and `hbreak` use the core's breakpoint
+comparators; `watch`, `rwatch` and `awatch` use its data watchpoint comparators. Continue,
+Ctrl-C, stepping and `run` (reset and start again) work as usual. The memory map holds
+only the memory the chip's model lists, plus the Cortex-M peripheral and system windows,
+so GDB refuses other addresses and its stack unwinder's stray reads never reach the target; on an STM32N6, one read of an SRAM bank
+that is not powered yet stalls the bus until a power cycle. `set mem
+inaccessible-by-default off` in GDB lifts that. A fault stops with
+SIGSEGV and the debug server's diagnosis (the fault, its cause and the faulting line) is
+printed in GDB's console. `monitor help` lists the monitor commands: `reset [halt|run]`,
+`halt`, `go`, `fault`, `status`, and `call`, which makes any API call, as in
+`monitor call rtt.read {"max_lines": 5}`.
+
+For VS Code, Cortex-Debug connects to a running `dbg gdb` as an external server:
+
+```json
+{
+  "type": "cortex-debug",
+  "request": "launch",
+  "name": "dbg",
+  "servertype": "external",
+  "gdbTarget": "localhost:3333",
+  "executable": "build/firmware.elf",
+  "runToEntryPoint": "main"
+}
+```
+
+GDB's calls are a person's when `dbg gdb` runs at a terminal, and an app's otherwise
+(`--as`). While GDB holds control, agents can still read memory, variables and RTT, but
+their run-control calls are refused; a person in the app can take control from an app's
+GDB at any time, and GDB says so in its console. Detaching, or closing GDB, takes GDB's
+breakpoints and watchpoints off the target and releases control. One GDB connects at a
+time, to core 0 of the session.
+
 ### The app
 
 `dbg app` opens the debugger's app in a window of its own. At its simplest it is a
@@ -233,8 +283,8 @@ Early. The protocol types, the debug-port, access-port, memory, Cortex-M, chip a
 layers and the engine exist and are tested against the simulator. The CMSIS-DAP v2 path
 is written for off-the-shelf probes but has not yet been run against real hardware, and
 our own probe firmware builds on branch `claude/probe-hs-firmware-spike` but has not run
-on a board yet. `dbg list` enumerates real USB devices. RTT, the debug server, `dbg call`
-and `dbg mcp` run end to end against the engine's simulator, including flashing, faults,
+on a board yet. `dbg list` enumerates real USB devices. RTT, the debug server, `dbg call`,
+`dbg mcp` and `dbg gdb` run end to end against the engine's simulator, including flashing, faults,
 backtraces and variables on a simulated STM32F4 with real firmware symbols.
 
 ## Support matrix

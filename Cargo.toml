@@ -14,6 +14,7 @@ members = [
     "crates/dbg-rtt",
     "crates/dbg-server",
     "crates/dbg-web",
+    "crates/dbg-gdb",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ dbg-core = { path = "crates/dbg-core", version = "0.1.0" }
 dbg-pack = { path = "crates/dbg-pack", version = "0.1.0" }
 dbg-api = { path = "crates/dbg-api", version = "0.1.0" }
 dbg-engine = { path = "crates/dbg-engine", version = "0.1.0" }
+dbg-gdb = { path = "crates/dbg-gdb", version = "0.1.0" }
 dbg-mcp = { path = "crates/dbg-mcp", version = "0.1.0" }
 dbg-rtt = { path = "crates/dbg-rtt", version = "0.1.0" }
 dbg-sym = { path = "crates/dbg-sym", version = "0.1.0" }
