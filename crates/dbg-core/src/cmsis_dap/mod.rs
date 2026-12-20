@@ -341,7 +341,7 @@ impl<T: DapTransport> CmsisDap<T> {
         let mut packet = Vec::with_capacity(3 + 5 * ops.len());
         packet.extend_from_slice(&[id::TRANSFER, 0, ops.len() as u8]);
         for op in ops {
-            let mut request = (op.address & 0x0C) as u8;
+            let mut request = op.address & 0x0C;
             if op.port == Port::Ap {
                 request |= REQ_APNDP;
             }

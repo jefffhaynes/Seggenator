@@ -80,6 +80,9 @@ pub enum Error {
     /// Programming flash failed.
     #[error("flash: {0}")]
     Flash(String),
+    /// USB access failed: listing devices, or opening or claiming a probe.
+    #[error("USB: {0}")]
+    Usb(String),
     /// A lower-level error from the chip layer.
     #[error(transparent)]
     Core(dbg_core::Error),
@@ -105,6 +108,7 @@ impl Error {
             Error::Timeout(_) => "timeout",
             Error::Image(_) => "image",
             Error::Flash(_) => "flash",
+            Error::Usb(_) => "usb",
             Error::Core(_) => "internal",
         }
     }
@@ -136,6 +140,7 @@ impl Error {
             Error::NoFreeComparator { what, .. } => {
                 format!("Clear a {what} first, or use fewer at once.")
             }
+            Error::Usb(_) => "Check that the probe is plugged in and not open in another program, and that this user may open it (udev rules on Linux, the WinUSB driver on Windows).".into(),
             Error::Timeout(_) => "The target may be running with interrupts masked, held in reset, or in a deep sleep state; try halting or resetting it.".into(),
             Error::Unsupported(_)
             | Error::InvalidArgument(_)
@@ -149,7 +154,9 @@ impl Error {
 impl From<dbg_core::Error> for Error {
     fn from(e: dbg_core::Error) -> Self {
         match e {
-            dbg_core::Error::Transport(m) | dbg_core::Error::Usb(m) => Error::ProbeLost(m),
+            dbg_core::Error::Transport(m) => Error::ProbeLost(m),
+            dbg_core::Error::Usb(m) => Error::Usb(m),
+            dbg_core::Error::Flash(m) => Error::Flash(m),
             dbg_core::Error::NoTarget(m) => Error::NoTarget(m.into()),
             dbg_core::Error::Unsupported(m) => Error::Unsupported(m.into()),
             dbg_core::Error::InvalidArgument(m) => Error::InvalidArgument(m.into()),
