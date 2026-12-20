@@ -8,7 +8,7 @@
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dbg_core::Probe;
 use dbg_core::cortex_m::{
@@ -21,6 +21,7 @@ use dbg_core::target::Target;
 use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
+use crate::image::FlashImage;
 use crate::types::*;
 
 /// A probe the worker owns.
@@ -227,7 +228,10 @@ impl Context {
         e
     }
 
+    /// Sends an event. The shared state is published first, so a client that reads the
+    /// state on seeing the event finds the change the event reports.
     fn emit(&self, kind: EventKind) {
+        self.publish();
         let _ = self.events.send(Event {
             at_us: now_us(),
             session: Some(self.session),
@@ -813,6 +817,101 @@ impl Context {
             )),
             Err(e) => Err(self.fail(e, address, 4 * words.len() as u64)),
         }
+    }
+
+    // Flash.
+
+    /// Programs `image`: checks it against the guarded ranges, halts every core, runs the
+    /// chip's flash driver and resets as asked.
+    pub fn flash(
+        &mut self,
+        image: &FlashImage,
+        options: &FlashOptions,
+        progress: Option<&tokio::sync::mpsc::UnboundedSender<FlashProgress>>,
+    ) -> Result<FlashReport> {
+        let started = Instant::now();
+        self.check_alive()?;
+        let mut segments = Vec::with_capacity(image.segments.len());
+        for segment in &image.segments {
+            let len = segment.data.len() as u64;
+            for range in &self.info.guarded {
+                let overlaps = len > 0
+                    && segment.address < range.start.saturating_add(range.size)
+                    && range.start < segment.address.saturating_add(len);
+                if overlaps && !options.allow_guarded.contains(range) {
+                    return Err(Error::Guarded {
+                        range: range.clone(),
+                    });
+                }
+            }
+            let address = u32::try_from(segment.address)
+                .ok()
+                .filter(|a| a.checked_add(len as u32).is_some() || len == 0)
+                .ok_or_else(|| {
+                    Error::Image(format!(
+                        "the segment at {:#x} lies beyond the 32-bit address space",
+                        segment.address
+                    ))
+                })?;
+            segments.push((address, segment.data.as_slice()));
+        }
+        let description = self.target.description().clone();
+        let mut driver = dbg_core::chips::flash_driver(&description).ok_or_else(|| {
+            Error::Unsupported(format!(
+                "flash programming for {}: no flash driver for this chip",
+                description.name
+            ))
+        })?;
+        // Nothing may run from flash while it changes.
+        for index in 0..self.cores.len() {
+            self.halt(CoreId(index as u8))?;
+        }
+        let program_options = dbg_core::flash::ProgramOptions {
+            verify: options.verify,
+            skip_unchanged: options.skip_unchanged,
+            erase_all: options.erase_all,
+        };
+        let mut report_progress = |p: dbg_core::flash::Progress| {
+            if let Some(tx) = progress {
+                let phase = match p.phase {
+                    dbg_core::flash::Phase::Compare => FlashPhase::Compare,
+                    dbg_core::flash::Phase::Erase => FlashPhase::Erase,
+                    dbg_core::flash::Phase::Program => FlashPhase::Program,
+                    dbg_core::flash::Phase::Verify => FlashPhase::Verify,
+                };
+                let _ = tx.send(FlashProgress {
+                    phase,
+                    done: p.done,
+                    total: p.total,
+                });
+            }
+        };
+        let result = self.target.memory().and_then(|mut mem| {
+            dbg_core::flash::program(
+                &mut mem,
+                driver.as_mut(),
+                &description.memory,
+                &segments,
+                &program_options,
+                &mut report_progress,
+            )
+        });
+        // The flash routines changed registers and left the core halted at a breakpoint
+        // in RAM; record it as halted on request.
+        let observed = self.on_halted(0, Some(HaltReason::Request), false);
+        self.publish();
+        let outcome = result.map_err(|e| self.convert(e))?;
+        observed?;
+        if let Some(kind) = options.reset_after {
+            self.reset(kind)?;
+        }
+        Ok(FlashReport {
+            bytes_programmed: outcome.bytes_programmed,
+            sectors_erased: outcome.sectors_erased,
+            sectors_skipped: outcome.sectors_skipped,
+            verified: outcome.verified,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
     }
 
     // Faults.

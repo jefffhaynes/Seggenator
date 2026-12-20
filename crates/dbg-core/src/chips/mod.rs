@@ -1,12 +1,31 @@
-//! Chip knowledge: connecting, finding cores and identifying the chip.
+//! Chip knowledge: connecting, finding cores, identifying the chip and programming its
+//! flash.
 //!
 //! Each family module recognises its chips from ID registers and supplies their memory
-//! map and the address ranges whose writes cannot be undone. A chip no family recognises
-//! gets the architectural Cortex-M memory map.
+//! map, the address ranges whose writes cannot be undone, and a flash driver:
+//!
+//! - [`stm32f4`]: STM32F4 lines, from `DBGMCU_IDCODE`.
+//! - [`nrf52`]: nRF52805 to nRF52840, from `FICR.INFO.PART`.
+//! - [`rp2040`]: RP2040, from `CHIP_ID`, with both cores on the multi-drop bus.
+//!
+//! A chip no family recognises gets the architectural Cortex-M memory map and no flash
+//! driver.
+
+pub mod nrf52;
+pub mod rp2040;
+pub mod stm32f4;
+
+use dbg_proto::Ack;
 
 use crate::adi::{ApAddress, DebugPort, DpIdr};
-use crate::target::{CoreAccess, GuardedRange, MemoryKind, MemoryRegion, Target};
+use crate::flash::{FlashDriver, Workspace};
+use crate::target::{
+    CoreAccess, GuardedRange, MemoryKind, MemoryRegion, Target, TargetDescription,
+};
 use crate::{Error, Probe, Result};
+
+/// Chip families, by the key [`Identity::family`] uses.
+pub const FAMILIES: &[&str] = &["stm32f4", "nrf52", "rp2040"];
 
 /// What identification found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,29 +81,125 @@ pub fn connect<P: Probe>(dp: &mut DebugPort<P>) -> Result<(DpIdr, Option<u32>)> 
 }
 
 /// `TARGETSEL` values tried on multi-drop buses, in order.
-const MULTIDROP_TARGETS: &[u32] = &[
-    // RP2040 core 0.
-    0x0100_2927,
-];
+const MULTIDROP_TARGETS: &[u32] = &[rp2040::TARGETSEL_CORE0];
 
-/// The cores of the connected chip and how each is reached.
+/// The cores of the connected chip and how each is reached: the core behind access port
+/// 0 of the connected debug port, plus the RP2040's second core when it answers.
 pub fn core_layout<P: Probe>(
     target: &mut Target<P>,
     chip: Option<&str>,
 ) -> Result<Vec<CoreAccess>> {
     let _ = chip;
-    let selected = target.description().dpidr;
-    let _ = selected;
-    Ok(vec![CoreAccess {
+    let selected = target.multidrop_target();
+    let mut cores = vec![CoreAccess {
         ap: ApAddress::V1(0),
-        targetsel: None,
-    }])
+        targetsel: selected,
+    }];
+    if selected == Some(rp2040::TARGETSEL_CORE0)
+        && target.probe_multidrop(rp2040::TARGETSEL_CORE1)?
+    {
+        cores.push(CoreAccess {
+            ap: ApAddress::V1(0),
+            targetsel: Some(rp2040::TARGETSEL_CORE1),
+        });
+    }
+    Ok(cores)
 }
 
 /// Identifies the chip, or falls back to the generic Cortex-M description.
+///
+/// `chip` names the chip to expect instead of searching every family: a name starting
+/// with a family key (`STM32F407`, `nRF52840`, `RP2040`, in any case), or `generic` for
+/// the generic description. The chip must still answer its family's identification.
 pub fn identify<P: Probe>(target: &mut Target<P>, chip: Option<&str>) -> Result<Identity> {
-    let _ = chip;
+    if let Some(name) = chip {
+        let lower = name.to_ascii_lowercase();
+        if lower == "generic" || lower == "cortex-m" {
+            return Ok(generic(target));
+        }
+        let family = FAMILIES
+            .iter()
+            .find(|f| lower.starts_with(*f))
+            .ok_or_else(|| {
+                Error::Target(format!(
+                    "no support for chip {name}; known families: STM32F4, nRF52, RP2040 \
+                     (or \"generic\")"
+                ))
+            })?;
+        return identify_family(target, family)?.ok_or_else(|| {
+            Error::Target(format!(
+                "chip {name} was requested, but the target does not answer as one"
+            ))
+        });
+    }
+    let multidrop = target.multidrop_target().is_some();
+    let order: &[&str] = if multidrop || target.description().dpidr.0 == rp2040::DPIDR {
+        &["rp2040", "stm32f4", "nrf52"]
+    } else {
+        // STM32 first: on other chips its ID register faults or reads as zero, while
+        // the nRF52 FICR address is ordinary RAM on some STM32s.
+        &["stm32f4", "nrf52", "rp2040"]
+    };
+    for family in order {
+        if let Some(identity) = identify_family(target, family)? {
+            return Ok(identity);
+        }
+    }
     Ok(generic(target))
+}
+
+fn identify_family<P: Probe>(target: &mut Target<P>, family: &str) -> Result<Option<Identity>> {
+    match family {
+        "stm32f4" => stm32f4::identify(target),
+        "nrf52" => nrf52::identify(target),
+        "rp2040" => rp2040::identify(target),
+        _ => Ok(None),
+    }
+}
+
+/// Reads a word, treating a bus fault as "nothing there": the sticky error is cleared
+/// and the result is `None`.
+pub(crate) fn try_read<P: Probe>(target: &mut Target<P>, address: u32) -> Result<Option<u32>> {
+    match target.read_u32(u64::from(address)) {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::Ack {
+            ack: Ack::Fault, ..
+        }) => {
+            target.debug_port().clear_sticky_errors()?;
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A flash driver for the described chip, if its family has one. Drivers use the first
+/// 8 KiB of RAM at `0x2000_0000` (see [`Workspace`]).
+pub fn flash_driver(description: &TargetDescription) -> Option<Box<dyn FlashDriver>> {
+    let ram = description.memory.iter().find(|r| {
+        r.kind == MemoryKind::Ram && r.start == 0x2000_0000 && r.size >= u64::from(Workspace::SIZE)
+    })?;
+    let workspace = Workspace::at(ram.start as u32);
+    let flash_size = |start: u64, end: u64| -> u32 {
+        description
+            .memory
+            .iter()
+            .filter(|r| r.kind == MemoryKind::Flash && r.erase_size.is_some())
+            .filter(|r| r.start >= start && r.start < end)
+            .map(|r| r.size as u32)
+            .sum()
+    };
+    match description.family.as_deref()? {
+        "stm32f4" => Some(Box::new(stm32f4::Stm32F4Flash::new(
+            workspace,
+            flash_size(0x0800_0000, 0x0820_0000),
+        ))),
+        "nrf52" => Some(Box::new(nrf52::Nrf52Flash::new(
+            workspace,
+            flash_size(0, 0x1000_0000),
+        ))),
+        "rp2040" => Some(Box::new(rp2040::Rp2040Flash::new(workspace))),
+        _ => None,
+    }
 }
 
 /// The architectural Cortex-M memory map, for chips no family recognises.

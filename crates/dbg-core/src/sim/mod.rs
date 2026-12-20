@@ -18,6 +18,14 @@
 //! - `DFSR` records why the core halted, FPB and DWT registers report six code
 //!   comparators and four watchpoint comparators, and `MVFR0` reports an FPU, as a
 //!   Cortex-M4F would.
+//! - Some code does run, natively: resuming the core at an entry point of the flash copy
+//!   routine in [`crate::flash::stub`] (when that routine is in simulated RAM) carries out
+//!   the copy, and resuming it at a boot ROM function of the chip model runs that
+//!   function. Both then return to LR and halt, whatever the [`RunMode`].
+//!
+//! [`SimTarget::with_chip`] adds a chip model from [`chips`]: identification registers,
+//! a flash controller and, for the RP2040, a multi-drop debug port that answers only after
+//! a `TARGETSEL` write selects it.
 //!
 //! [`SharedSim`] puts a simulator behind a mutex, so that a test can change target memory
 //! (as firmware would) while the host is reading it through a probe.
@@ -34,8 +42,14 @@ use dbg_proto::{
 };
 
 use crate::cortex_m::{self, dfsr, fpb, regs as scs};
+use crate::flash::stub;
 use crate::probe::{Probe, Transport};
 use crate::{Error, Result};
+
+pub mod chips;
+
+use chips::CoreConfig;
+pub use chips::{Nrf52Sim, Rp2040Sim, SimChip, SimFlash, Stm32F4Sim, XipState};
 
 /// DPIDR reported by the simulated debug port: an Arm SW-DP, DPv1.
 pub const SIM_DPIDR: u32 = 0x2BA0_1477;
@@ -77,6 +91,22 @@ pub enum RunMode {
     FreeRun,
 }
 
+/// How natively run code ended.
+#[derive(Clone, Copy, Debug)]
+enum Outcome {
+    /// It returned this R0.
+    Returned(u32),
+    /// It never returns: the core keeps running.
+    Hung,
+}
+
+/// Status condition the flash copy routine waits on.
+#[derive(Clone, Copy, Debug)]
+enum Wait {
+    Bit0Set,
+    Bit16Clear,
+}
+
 /// Registers of one simulated call, captured when the core was resumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimCall {
@@ -99,6 +129,10 @@ pub struct SimTarget {
     memory: BTreeMap<u32, u32>,
     core: SimCore,
     fpb_enabled: bool,
+    chip: SimChip,
+    config: CoreConfig,
+    /// On a multi-drop bus, whether the debug port is selected.
+    dp_selected: bool,
     /// Raw bit sequences sent with [`Probe::swj_sequence`], in order.
     pub sequences: Vec<(u16, Vec<u8>)>,
     /// Calls simulated by resuming the core, in order.
@@ -147,6 +181,9 @@ impl SimTarget {
             memory: BTreeMap::new(),
             core: SimCore::default(),
             fpb_enabled: false,
+            chip: SimChip::Generic,
+            config: chips::CORTEX_M4F,
+            dp_selected: false,
             sequences: Vec::new(),
             calls: Vec::new(),
             call_result: 0,
@@ -161,6 +198,25 @@ impl SimTarget {
             run_mode: RunMode::FreeRun,
             ..Self::new()
         }
+    }
+
+    /// A powered-down target modelling `chip`, with a free-running core.
+    pub fn with_chip(chip: SimChip) -> Self {
+        Self {
+            config: chip.core_config(),
+            chip,
+            ..Self::free_running()
+        }
+    }
+
+    /// The chip model.
+    pub fn chip(&self) -> &SimChip {
+        &self.chip
+    }
+
+    /// The chip model, for changing its state.
+    pub fn chip_mut(&mut self) -> &mut SimChip {
+        &mut self.chip
     }
 
     /// Reads a word of simulated memory directly, bypassing the debug port.
@@ -243,7 +299,7 @@ impl SimTarget {
         if !self.fpb_enabled {
             return false;
         }
-        let info = fpb::FpbInfo::from_ctrl(SIM_FP_CTRL);
+        let info = fpb::FpbInfo::from_ctrl(self.config.fp_ctrl);
         (0..u32::from(info.code_comparators)).any(|slot| {
             let value = self.peek(fpb::FP_COMP0 + 4 * slot);
             info.decode_comparator(value) == Some(u64::from(pc))
@@ -304,7 +360,7 @@ impl SimTarget {
 
     fn dp_read(&mut self, address: u8, last_ap_read: u32) -> u32 {
         match address {
-            0x0 => SIM_DPIDR,
+            0x0 => self.config.dpidr,
             0x4 => {
                 // Mirror each power-up request into its acknowledge, one bit above it.
                 let acks = (self.ctrl_stat & (CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ)) << 1;
@@ -431,13 +487,16 @@ impl SimTarget {
             }
             scs::DCRDR => self.core.dcrdr,
             scs::DEMCR => self.core.demcr,
-            scs::CPUID => SIM_CPUID,
+            scs::CPUID => self.config.cpuid,
             scs::AIRCR => 0xFA05_0000,
             scs::DFSR => self.core.dfsr,
-            scs::MVFR0 => SIM_MVFR0,
-            fpb::FP_CTRL => SIM_FP_CTRL | u32::from(self.fpb_enabled),
-            crate::cortex_m::dwt::DWT_CTRL => SIM_DWT_CTRL,
-            _ => self.peek(address),
+            scs::MVFR0 => self.config.mvfr0,
+            fpb::FP_CTRL => self.config.fp_ctrl | u32::from(self.fpb_enabled),
+            crate::cortex_m::dwt::DWT_CTRL => self.config.dwt_ctrl,
+            _ => match self.chip.read(address) {
+                Some(value) => value,
+                None => self.peek(address),
+            },
         }
     }
 
@@ -481,7 +540,11 @@ impl SimTarget {
                     self.system_reset();
                 }
             }
-            _ => self.poke(address, value),
+            _ => {
+                if !self.chip.write(address, value) {
+                    self.poke(address, value);
+                }
+            }
         }
     }
 
@@ -504,23 +567,85 @@ impl SimTarget {
         } else if was_halted && step {
             self.core.regs[15] = self.core.regs[15].wrapping_add(2);
             self.core.dfsr |= dfsr::HALTED;
-        } else if was_halted && self.run_mode == RunMode::FreeRun {
-            self.core.halted = false;
         } else if was_halted {
+            let known = self.run_known_code();
+            if known.is_none() && self.run_mode == RunMode::FreeRun {
+                self.core.halted = false;
+                return;
+            }
             let mut regs = [0; 16];
             regs.copy_from_slice(&self.core.regs[..16]);
             self.calls.push(SimCall {
                 regs,
                 xpsr: self.core.regs[16],
             });
-            self.core.regs[0] = self.call_result;
-            self.core.regs[15] = self.core.regs[14] & !1;
-            self.core.dfsr |= dfsr::BKPT;
+            match known.unwrap_or(Outcome::Returned(self.call_result)) {
+                Outcome::Returned(r0) => {
+                    self.core.regs[0] = r0;
+                    self.core.regs[15] = self.core.regs[14] & !1;
+                    self.core.dfsr |= dfsr::BKPT;
+                }
+                Outcome::Hung => self.core.halted = false,
+            }
+        }
+    }
+
+    /// Runs the code at PC natively if the simulator knows it: an entry point of the
+    /// flash copy routine, or a boot ROM function of the chip model.
+    fn run_known_code(&mut self) -> Option<Outcome> {
+        let pc = self.core.regs[15] & !1;
+        let args = [
+            self.core.regs[0],
+            self.core.regs[1],
+            self.core.regs[2],
+            self.core.regs[3],
+        ];
+        for (offset, wait) in [
+            (stub::COPY_WAIT_SET, Wait::Bit0Set),
+            (stub::COPY_WAIT_CLEAR16, Wait::Bit16Clear),
+        ] {
+            let base = pc.wrapping_sub(offset);
+            let loaded = (0..stub::CODE.len() as u32)
+                .all(|i| self.peek(base.wrapping_add(4 * i)) == stub::CODE[i as usize]);
+            if loaded {
+                return Some(self.copy_words(args, wait));
+            }
+        }
+        self.chip
+            .call(pc, args, &self.memory)
+            .map(Outcome::Returned)
+    }
+
+    /// What the flash copy routine does with `[destination, source, bytes, status]`.
+    fn copy_words(&mut self, args: [u32; 4], wait: Wait) -> Outcome {
+        let [mut dst, mut src, mut len, status] = args;
+        if len % 4 != 0 {
+            // The routine would count down past zero and copy until it faulted.
+            return Outcome::Hung;
+        }
+        loop {
+            let value = self.mem_read(status);
+            let ready = match wait {
+                Wait::Bit0Set => value & 1 != 0,
+                Wait::Bit16Clear => value & (1 << 16) == 0,
+            };
+            if !ready {
+                return Outcome::Hung;
+            }
+            if len == 0 {
+                return Outcome::Returned(0);
+            }
+            let word = self.mem_read(src);
+            self.mem_write(dst, word);
+            dst = dst.wrapping_add(4);
+            src = src.wrapping_add(4);
+            len -= 4;
         }
     }
 
     fn system_reset(&mut self) {
         self.resets += 1;
+        self.chip.reset();
         self.core.regs = [0; 21];
         self.core.regs[13] = self.peek(0x0);
         self.core.regs[17] = self.peek(0x0);
@@ -576,6 +701,12 @@ impl Probe for SimTarget {
         if self.connected.is_none() {
             return Err(Error::ProbeStatus(Status::NotConnected));
         }
+        let line_reset = bit_count >= 50
+            && (0..usize::from(bit_count))
+                .all(|i| bits.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1));
+        if line_reset {
+            self.dp_selected = false;
+        }
         self.sequences.push((bit_count, bits.to_vec()));
         Ok(())
     }
@@ -586,6 +717,18 @@ impl Probe for SimTarget {
         }
         let mut last_ap_read = 0;
         for (i, op) in ops.iter().enumerate() {
+            if let Some(targetsel) = self.config.targetsel.filter(|_| !self.dp_selected) {
+                // A deselected multi-drop port only listens for its TARGETSEL, and never
+                // drives an acknowledge.
+                if (op.port, op.address, op.access) == (Port::Dp, 0xC, Access::Write(targetsel)) {
+                    self.dp_selected = true;
+                }
+                return Err(Error::Ack {
+                    ack: Ack::NoResponse,
+                    completed: i,
+                    requested: ops.len(),
+                });
+            }
             let value = match (op.port, op.access) {
                 (Port::Dp, Access::Read) => Ok(self.dp_read(op.address, last_ap_read)),
                 (Port::Dp, Access::Write(v)) => {

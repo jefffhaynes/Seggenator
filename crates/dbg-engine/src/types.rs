@@ -500,17 +500,25 @@ pub struct Segment {
     pub data: Vec<u8>,
 }
 
-/// Options for [`Session::flash`](crate::Session::flash).
+/// Options for [`Session::flash`](crate::Session::flash). Fields missing from JSON take
+/// their default values.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FlashOptions {
     /// Read back and compare after programming.
     pub verify: bool,
-    /// Erase the whole flash first instead of only the sectors the image touches.
+    /// Erase the whole flash first instead of only the sectors the image touches. Bytes
+    /// outside the image are lost.
     pub erase_all: bool,
     /// Skip sectors whose contents already match the image.
     pub skip_unchanged: bool,
-    /// Reset afterwards; `None` leaves the core halted.
+    /// Reset afterwards; `None` leaves the cores halted, with registers changed by the
+    /// flash routines.
     pub reset_after: Option<ResetKind>,
+    /// Guarded ranges a person has confirmed the image may write. An image that touches
+    /// any other guarded range is refused with [`Error::Guarded`](crate::Error::Guarded)
+    /// before anything is erased.
+    pub allow_guarded: Vec<GuardedRange>,
 }
 
 impl Default for FlashOptions {
@@ -520,6 +528,7 @@ impl Default for FlashOptions {
             erase_all: false,
             skip_unchanged: true,
             reset_after: Some(ResetKind::Run),
+            allow_guarded: Vec::new(),
         }
     }
 }

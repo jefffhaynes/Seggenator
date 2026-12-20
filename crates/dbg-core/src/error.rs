@@ -66,6 +66,9 @@ pub enum Error {
     /// The target or probe replied with something that contradicts the protocol.
     #[error("target: {0}")]
     Target(String),
+    /// Programming flash failed.
+    #[error("flash: {0}")]
+    Flash(String),
 }
 
 /// Result type of the debug core.

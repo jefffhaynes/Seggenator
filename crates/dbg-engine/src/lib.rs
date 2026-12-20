@@ -71,5 +71,7 @@ pub use types::*;
 
 /// The simulator, for tests and for developing clients without hardware.
 pub mod sim {
-    pub use dbg_core::sim::{RunMode, SharedSim, SimTarget};
+    pub use dbg_core::sim::{
+        Nrf52Sim, Rp2040Sim, RunMode, SharedSim, SimChip, SimFlash, SimTarget, Stm32F4Sim, XipState,
+    };
 }
