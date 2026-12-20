@@ -319,6 +319,11 @@ try {
         "$text; after a step pc=$after"
     } | Out-Null
 
+    # RTT lines from here on come from the firmware loaded next. Lines read earlier, from
+    # whatever program was running before (such as an earlier run's bench firmware), stay
+    # behind this cursor.
+    $cursor = (Invoke-Dbg 'rtt.read' @{ max_lines = 1 }).next_cursor
+
     $loaded = Test-Step 'The bench firmware loads into SRAM and starts' {
         $answer = Invoke-Dbg 'flash.program' @{ image = $elf; then = 'run'; verify = $true; wait_ms = 60000 }
         Assert ([string]$answer.summary -match 'into RAM') "not loaded into RAM: $($answer.summary)"
@@ -338,9 +343,9 @@ try {
             "BENCH_COUNTER went from $first to $second in 300 ms"
         } | Out-Null
 
-        $cursor = $null
         Test-Step 'RTT lines arrive' {
-            $start = Wait-RttLine 'n6-rtt-bench started|tick=\d+' 15000 ([ref]$cursor)
+            # Only the freshly loaded firmware prints these: it has echoed nothing yet.
+            $start = Wait-RttLine 'n6-rtt-bench started|tick=\d+ counter=\d+ echoed=0' 15000 ([ref]$cursor)
             $tick = Wait-RttLine 'tick=\d+' 15000 ([ref]$cursor)
             "'$start' then '$tick'"
         } | Out-Null

@@ -255,6 +255,27 @@ fn triggers_halt_mark_and_stop() {
 }
 
 #[test]
+fn a_stop_trigger_fires_once_when_many_records_match_at_once() {
+    let mut b = Bench::new(Scenario::Demo, scan());
+    while !b.session.is_attached() {
+        b.run(2_000, 2_000);
+    }
+    b.session.add_trigger(Trigger::new(
+        Query::parse("kind:text").unwrap(),
+        Action::Stop { success: true },
+    ));
+    // Half a second of output arrives between two polls, as when a viewer starts.
+    b.t += 500_000;
+    b.clock.set(T0 + b.t);
+    b.fw.run_until(&mut b.ram, b.t);
+    let report = b.session.poll(&mut b.ram);
+    assert!(report.records.end - report.records.start > 1);
+    assert_eq!(report.stop(), Some(true));
+    assert_eq!(report.fired.len(), 1);
+    assert_eq!(b.query("kind:trigger").len(), 1);
+}
+
+#[test]
 fn summaries_explain_what_changed() {
     let mut b = Bench::new(Scenario::Demo, scan());
     b.run(10_500_000, 5_000);

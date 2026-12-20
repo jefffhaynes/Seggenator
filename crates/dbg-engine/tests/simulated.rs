@@ -557,7 +557,12 @@ async fn closing_without_a_runtime_returns_after_the_detach() {
     assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
     assert!(!sim.debug_power_requested());
     drop(sim);
-    assert!(engine.open(&session.probe().id, Default::default()).await.is_ok());
+    assert!(
+        engine
+            .open(&session.probe().id, Default::default())
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]

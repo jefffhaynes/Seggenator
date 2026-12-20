@@ -94,12 +94,15 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    /// A trigger that fires on every matching record.
+    /// A trigger that fires on every matching record, except that a
+    /// [`Stop`](Action::Stop) trigger fires only on the first: the caller stops then, and
+    /// a batch of records read at once would otherwise fire it once per matching record.
     pub fn new(query: Query, action: Action) -> Self {
+        let once = matches!(action, Action::Stop { .. });
         Self {
             query,
             action,
-            once: false,
+            once,
             fired: 0,
         }
     }
