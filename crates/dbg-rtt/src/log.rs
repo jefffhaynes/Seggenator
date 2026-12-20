@@ -277,10 +277,10 @@ impl RttLog {
             s.records.pop_front();
         }
         let end = s.next_seq;
-        if let Some(rec) = s.recorder.as_mut() {
-            if rec.last_flush.elapsed() >= Duration::from_millis(200) {
-                rec.flush();
-            }
+        if let Some(rec) = s.recorder.as_mut()
+            && rec.last_flush.elapsed() >= Duration::from_millis(200)
+        {
+            rec.flush();
         }
         drop(s);
         self.shared.changed.notify_all();
@@ -458,13 +458,12 @@ impl Recording {
             if line.trim().is_empty() {
                 continue;
             }
-            if i == 0 {
-                if let Ok(h) = serde_json::from_str::<Header>(&line) {
-                    if h.dbg_rtt_recording > 0 {
-                        rec.header = Some(h);
-                        continue;
-                    }
-                }
+            if i == 0
+                && let Ok(h) = serde_json::from_str::<Header>(&line)
+                && h.dbg_rtt_recording > 0
+            {
+                rec.header = Some(h);
+                continue;
             }
             match serde_json::from_str::<Record>(&line) {
                 Ok(r) => rec.records.push(r),

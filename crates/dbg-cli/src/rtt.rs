@@ -818,15 +818,15 @@ fn watch(args: WatchArgs) -> Result<ExitCode, String> {
                 server.broadcast(&bytes);
             }
             let typed = server.service();
-            if !typed.is_empty() && status.attached {
-                if let Err(e) =
+            if !typed.is_empty()
+                && status.attached
+                && let Err(e) =
                     service.send(server.down_channel, &typed, Duration::from_millis(200))
-                {
-                    note.warn(&format!(
-                        "telnet input to down channel {}: {e}",
-                        server.down_channel
-                    ));
-                }
+            {
+                note.warn(&format!(
+                    "telnet input to down channel {}: {e}",
+                    server.down_channel
+                ));
             }
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -900,9 +900,9 @@ fn describe_channels(channels: &[ChannelStatus]) -> String {
 }
 
 fn human_size(bytes: u64) -> String {
-    if bytes >= 1 << 20 && bytes % (1 << 20) == 0 {
+    if bytes >= 1 << 20 && bytes.is_multiple_of(1 << 20) {
         format!("{} MiB", bytes >> 20)
-    } else if bytes >= 1 << 10 && bytes % (1 << 10) == 0 {
+    } else if bytes >= 1 << 10 && bytes.is_multiple_of(1 << 10) {
         format!("{} KiB", bytes >> 10)
     } else {
         format!("{bytes} B")

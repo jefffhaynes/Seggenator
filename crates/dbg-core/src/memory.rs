@@ -68,7 +68,7 @@ pub trait MemoryAccess {
         if !body_out.is_empty() {
             let mut words = vec![0u32; body_out.len() / 4];
             self.read_block_u32(address + head as u64, &mut words)?;
-            for (chunk, word) in body_out.chunks_exact_mut(4).zip(&words) {
+            for (chunk, word) in body_out.as_chunks_mut::<4>().0.iter_mut().zip(&words) {
                 chunk.copy_from_slice(&word.to_le_bytes());
             }
         }
@@ -92,7 +92,9 @@ pub trait MemoryAccess {
         }
         if body > 0 {
             let words: Vec<u32> = data[head..head + body]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .collect();
             self.write_block_u32(address + head as u64, &words)?;

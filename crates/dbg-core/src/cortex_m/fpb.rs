@@ -59,7 +59,7 @@ impl FpbInfo {
 
     /// The comparator value that breaks at `address`, or an error if this FPB cannot.
     pub fn comparator_value(&self, address: u64) -> Result<u32> {
-        if address % 2 != 0 {
+        if !address.is_multiple_of(2) {
             return Err(Error::Unaligned { address, align: 2 });
         }
         if self.revision == 1 {

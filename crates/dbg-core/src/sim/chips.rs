@@ -433,7 +433,7 @@ impl Nrf52Sim {
         match address {
             Self::CONFIG => self.config = value & 0x3,
             Self::ERASEPAGE if erase_enabled => {
-                if self.flash.contains(value) && value % Self::PAGE == 0 {
+                if self.flash.contains(value) && value.is_multiple_of(Self::PAGE) {
                     self.flash.erase(value, Self::PAGE);
                 }
             }

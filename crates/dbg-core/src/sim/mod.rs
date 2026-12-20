@@ -458,7 +458,7 @@ impl SimTarget {
             _ => return self.fault(),
         };
         let address = self.tar;
-        if address % unit != 0 {
+        if !address.is_multiple_of(unit) {
             return self.fault();
         }
         let word = address & !3;

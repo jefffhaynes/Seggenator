@@ -188,7 +188,9 @@ fn lookup(mem: &mut dyn MemoryAccess) -> Result<RomFunctions> {
     let mut bytes = vec![0u8; 256];
     mem.read_bytes(table, &mut bytes)?;
     let entries: Vec<(u16, u16)> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|e| {
             (
                 u16::from_le_bytes([e[0], e[1]]),

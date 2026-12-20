@@ -239,10 +239,10 @@ fn parse_time(s: &str) -> Result<TimeSpec, QueryError> {
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%dT%H:%M",
     ] {
-        if let Ok(t) = NaiveDateTime::parse_from_str(s, f) {
-            if let Some(local) = Local.from_local_datetime(&t).earliest() {
-                return Ok(TimeSpec::At(local.timestamp_micros().max(0) as u64));
-            }
+        if let Ok(t) = NaiveDateTime::parse_from_str(s, f)
+            && let Some(local) = Local.from_local_datetime(&t).earliest()
+        {
+            return Ok(TimeSpec::At(local.timestamp_micros().max(0) as u64));
         }
     }
     for f in ["%H:%M:%S%.f", "%H:%M"] {
@@ -536,21 +536,21 @@ impl Query {
                 Some(rest) if !rest.is_empty() => (true, rest.to_owned()),
                 _ => (false, token.clone()),
             };
-            if let Some((key, value)) = body.split_once(':') {
-                if matches!(key, "limit" | "head" | "tail") {
-                    let n = value
-                        .parse()
-                        .map_err(|_| err(format!("'{value}' is not a count")))?;
-                    if or_next {
-                        return Err(err(format!("'{key}:' cannot be part of an 'or'")));
-                    }
-                    if key == "tail" {
-                        q.tail = Some(n);
-                    } else {
-                        q.limit = Some(n);
-                    }
-                    continue;
+            if let Some((key, value)) = body.split_once(':')
+                && matches!(key, "limit" | "head" | "tail")
+            {
+                let n = value
+                    .parse()
+                    .map_err(|_| err(format!("'{value}' is not a count")))?;
+                if or_next {
+                    return Err(err(format!("'{key}:' cannot be part of an 'or'")));
                 }
+                if key == "tail" {
+                    q.tail = Some(n);
+                } else {
+                    q.limit = Some(n);
+                }
+                continue;
             }
             let terms: Vec<Term> = parse_term(&body)?.into_iter().collect();
             for t in terms {
