@@ -49,10 +49,13 @@
   <!--
     Files in a per-user folder can't be a component's key path, so each component is keyed
     by a value under HKCU, and the folders this package creates are removed on uninstall.
+    WiX can't generate the GUID of a component that holds files but is keyed by a registry
+    value, so those components have fixed GUIDs. Keep each one as long as its component
+    installs the same files to the same place, so upgrades and uninstalls find them.
   -->
   <Fragment>
     <ComponentGroup Id="Programs" Directory="INSTALLFOLDER">
-      <Component Id="Dbg">
+      <Component Id="Dbg" Guid="7DDDC200-88B9-4B4C-954F-3F7430A502C1">
         <File Id="dbg.exe" Source="$(var.BinDir)\dbg.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="dbg.exe"
                        Type="integer" Value="1" KeyPath="yes" />
@@ -61,12 +64,12 @@
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
       </Component>
-      <Component Id="Launcher">
+      <Component Id="Launcher" Guid="3200FDE6-E36B-4F37-8207-C316B96F4637">
         <File Id="dbg_app.exe" Source="$(var.BinDir)\dbg-app.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="dbg-app.exe"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="Licenses">
+      <Component Id="Licenses" Guid="7F20CB45-6F91-439D-80DF-BB5642B3178B">
         <File Id="LICENSE_MIT" Source="$(var.RepoDir)\LICENSE-MIT" Name="LICENSE-MIT.txt" KeyPath="no" />
         <File Id="LICENSE_APACHE" Source="$(var.RepoDir)\LICENSE-APACHE" Name="LICENSE-APACHE.txt" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="Licenses"

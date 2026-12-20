@@ -89,7 +89,8 @@ Then `python3 packaging/smoke_test.py <path to dbg>` checks a build or an instal
 ## Things to keep
 
 - The `.msi`'s `UpgradeCode` in `windows/dbg.wxs` must never change: it is how a new
-  version finds and replaces the old one. Its `Scope="perUser"` must not change either,
+  version finds and replaces the old one. The fixed component GUIDs there stay the same
+  too, as long as each component installs the same files to the same place. Its `Scope="perUser"` must not change either,
   since Windows Installer can't upgrade a per-user install to a per-machine one.
 - The bundle identifier `io.github.jefffhaynes.dbg` names the macOS package; changing it
   makes macOS treat the next version as a different program.
