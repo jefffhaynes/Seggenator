@@ -68,6 +68,7 @@ crates/
   dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp` and `dbg app`
 app/           the desktop app's front end (TypeScript, React)
 firmware/      probe firmware (to come)
+docs/          the support matrix in full
 hardware/      Waffle EDA projects: probe boards (probe-lite, probe-hs), target-adapter
 ```
 
@@ -201,10 +202,103 @@ Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 Early. The protocol types, the debug-port, access-port, memory, Cortex-M, chip and flash
 layers and the engine exist and are tested against the simulator. The CMSIS-DAP v2 path
 is written for off-the-shelf probes but has not yet been run against real hardware, and
-our own probe firmware does not exist yet. `dbg list` enumerates real USB devices. RTT,
-the debug server, `dbg call` and `dbg mcp` run end to end against the engine's simulator,
-including flashing, faults, backtraces and variables on a simulated STM32F4 with real
-firmware symbols.
+our own probe firmware builds on branch `claude/probe-hs-firmware-spike` but has not run
+on a board yet. `dbg list` enumerates real USB devices. RTT, the debug server, `dbg call`
+and `dbg mcp` run end to end against the engine's simulator, including flashing, faults,
+backtraces and variables on a simulated STM32F4 with real firmware symbols.
+
+## Support matrix
+
+What the project covers, as of 20 December 2026, for 46 reasons people reach for a debug probe. The hardware, probe-hs Rev A with the [target adapter](hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 28, 8 fully and 20 in part, with 3 more planned, but only against the simulator: no board has run it yet, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run. [docs/support-matrix.md](docs/support-matrix.md) says what each row takes.
+
+- **Hardware.** Yes: the board has the signals and parts. Partly: it works with the limit the row names. No: it needs new hardware.
+- **Software.** Exists: written; host code is tested against the simulator, and probe firmware builds but hasn't run on a board. Partly: some of the row is written. Planned: on the roadmap but not written. Gap: not planned yet.
+
+### Everyday Arm Cortex-M work
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| Flash and step from VS Code, Eclipse or GDB | Yes | Partly |
+| Breakpoints and watchpoints | Yes | Partly |
+| FPU, Helium and TrustZone registers (M33, M55, M85) | Yes | Partly |
+| Logging over RTT (SEGGER RTT, defmt, Zephyr) | Yes | Exists |
+| printf and PC sampling over SWO | Yes | Partly |
+| Serial console from the target's UART (VCOM) | Partly | Partly |
+| Watch and plot variables while running | Yes | Partly |
+| Peripheral registers by name (SVD) | Yes | Planned |
+| Semihosting | Yes | Gap |
+| Attach without resetting, including sleeping parts | Yes | Partly |
+| Targets from 1.2 V to 5 V | Yes | Partly |
+| Downloads near J-Link BASE's 1 MB/s | Yes | Partly |
+
+### Stuck or locked chips
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| Connect under reset | Yes | Exists |
+| Mass erase and unlock read-protected chips | Yes | Partly |
+| Power a bare board, or power-cycle a hung one | Partly | Partly |
+
+### Chip families with quirks
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| STM32N6 (external XSPI flash, hot attach) | Yes | Gap |
+| External QSPI or OSPI flash | Yes | Partly |
+| Multi-core chips | Yes | Partly |
+| Raspberry Pi RP2040 and RP2350 | Yes | Partly |
+| Infineon PSoC 4, 5LP and 6 | Yes | Gap |
+| TI CC13xx and CC26xx (cJTAG) | Yes | Gap |
+
+### Other architectures and raw JTAG
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| RISC-V and Espressif over JTAG | Yes | Planned |
+| Arm over JTAG with several TAPs in the chain | Yes | Partly |
+| Cortex-A and Cortex-R | Yes | Gap |
+| FPGA configuration and boundary scan (SVF) | Yes | Gap |
+| Legacy ARM7 and ARM9 (adaptive clocking) | No | Gap |
+
+### Tools people already use
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| Keil MDK and IAR Embedded Workbench | Yes | Exists |
+| OpenOCD, pyOCD, probe-rs, Zephyr west, PlatformIO, MCUXpresso | Yes | Exists |
+| Vendor tools tied to J-Link (nrfutil, Simplicity Commander, Ozone) | Yes | Gap |
+| Scripting from Python, C# or C | Yes | Partly |
+
+### Production, CI and labs
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| Production programming with serial numbers and a log | Partly | Partly |
+| Several probes on one PC | Yes | Exists |
+| Linux, Raspberry Pi, macOS and Windows hosts | Yes | Partly |
+| Remote debugging over the network | Partly | Planned |
+| Hardware-in-the-loop tests in CI | Partly | Partly |
+
+### Measurement and safety
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| Measure target current and energy | No | Gap |
+| Isolated targets (mains or motor control) | No | Gap |
+| Survive wiring and power mistakes | Partly | Exists |
+
+### Beyond what J-Link does
+
+| Scenario | Hardware | Software |
+|---|---|---|
+| WCH's RISC-V chips (CH32V) | Yes | Gap |
+| TI MSP430 over Spy-Bi-Wire | Yes | Gap |
+| Microchip AVR over UPDI | Partly | Gap |
+| SPI flash in circuit | Yes | Gap |
+| STM8 over SWIM | Partly | Gap |
+| Ask an AI agent why the board crashed | Yes | Exists |
+| Agent-driven hardware-in-the-loop work | Yes | Partly |
+| Change the probe itself | Yes | Exists |
 
 ## License
 
