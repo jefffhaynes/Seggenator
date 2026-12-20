@@ -14,3 +14,6 @@ How the STEP models in `../../models/` were made. Run from an empty scratch fold
    `probe-hs-outputs/models3d/`. Waffle stores the model as `models/<sha256>.step.gz`.
 
 The crystal's pads in `our_fps.json` predate its renumbering; `make_models.py` overrides them.
+
+The 10-pin header J2 (C56143520) has no model in JLCPCB's library. `box_header.py <out.step>` writes one from
+the maker's drawing, already in Waffle's frame for J2's footprint, and it is attached the same way (step 4).

@@ -293,12 +293,15 @@ out of routing: the SOT-363's pin-1 dot sits above pin 1 instead of beside it, w
 translator's decoupling capacitor, and the test pads' silkscreen ring is a little tighter (0.78 mm radius,
 0.15 mm line) so it clears the parts around the reset pad.
 
-**3D models.** Every footprint but the 10-pin header's and the test pads' has a STEP model, which Waffle keeps
-gzipped in `models/` and uses in its 3D view and STEP export (for the case). They are JLCPCB's own models, the ones
-its placement preview shows, from the EasyEDA/LCSC library for each part's LCSC number. Each was moved into our
-footprint's frame by fitting our pads onto the EasyEDA footprint's (`tools/models3d/`), so pin 1 and the body sit
-as JLCPCB will place them. The 10-pin header (C56143520) has no EasyEDA model, so Waffle draws its body as a
-block. The models are the EasyEDA library's, under its terms, not this folder's licence.
+**3D models.** Every footprint but the test pads' has a STEP model, which Waffle keeps gzipped in `models/` and
+uses in its 3D view and STEP export (for the case). Most are JLCPCB's own models, the ones its placement preview
+shows, from the EasyEDA/LCSC library for each part's LCSC number. Each was moved into our footprint's frame by
+fitting our pads onto the EasyEDA footprint's (`tools/models3d/`), so pin 1 and the body sit as JLCPCB will place
+them. Those models are the EasyEDA library's, under its terms, not this folder's licence. The 10-pin header J2
+(C56143520) has no model in that library, so `tools/models3d/box_header.py` draws one from Hong Cheng's drawing:
+a 12.65 × 5.8 mm base, a 5.0 mm wide shroud 4.9 mm tall with 0.8 mm walls, the 2.45 mm key slot on the odd-pin
+side, 0.4 mm square contacts and SMD tails 6.5 mm tip to tip. The drawing doesn't number the pins, so the slot's
+side follows the footprint (and the 2.54 mm box headers).
 
 **Placement.** USB-C at the left edge with the ESD array beside it and the LDO above. The MCU sits in the
 middle-left, turned so the pins that feed the translators face right, with its crystal below-left and its
