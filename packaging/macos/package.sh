@@ -5,7 +5,9 @@
 #   packaging/macos/package.sh VERSION OUT_DIR
 #
 # dbg and dbg-app must be built for both aarch64-apple-darwin and x86_64-apple-darwin, in
-# target/<target>/release. Run it from the repository root, on macOS.
+# target/<target>/release, and the third-party notices written by
+# packaging/notices/generate.sh to target/notices/THIRD-PARTY-NOTICES.txt. Run it from the
+# repository root, on macOS.
 #
 # The .pkg installs dbg.app in /Applications, holding dbg and dbg-app, and links
 # /usr/local/bin/dbg to the dbg inside it. Neither is signed with a Developer ID or
@@ -16,6 +18,11 @@ set -eu
 
 version=${1:?usage: package.sh VERSION OUT_DIR}
 out=${2:?usage: package.sh VERSION OUT_DIR}
+notices=target/notices/THIRD-PARTY-NOTICES.txt
+[ -f "$notices" ] || {
+    echo "package.sh: $notices is missing; run packaging/notices/generate.sh $notices" >&2
+    exit 1
+}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -36,7 +43,7 @@ name="dbg-$version-macos-universal"
 mkdir "$work/$name"
 cp "$work/bin/dbg" "$work/bin/dbg-app" packaging/install.sh "$work/$name/"
 cp packaging/archive-README.md "$work/$name/README.md"
-cp LICENSE-MIT LICENSE-APACHE "$work/$name/"
+cp LICENSE-MIT LICENSE-APACHE "$notices" "$work/$name/"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 echo "Wrote $out/$name.tar.gz"
 
@@ -46,7 +53,7 @@ app="$root/Applications/dbg.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$root/usr/local/bin"
 cp "$work/bin/dbg" "$work/bin/dbg-app" "$app/Contents/MacOS/"
 cp packaging/icons/dbg.icns "$app/Contents/Resources/dbg.icns"
-cp LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
+cp LICENSE-MIT LICENSE-APACHE "$notices" "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"

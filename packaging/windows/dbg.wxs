@@ -75,6 +75,12 @@
         <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="Licenses"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <Component Id="Notices" Guid="B64AC145-A297-4B1F-BCDD-DE5E8CF5D5FA">
+        <File Id="THIRD_PARTY_NOTICES" Source="$(var.RepoDir)\target\notices\THIRD-PARTY-NOTICES.txt"
+              Name="THIRD-PARTY-NOTICES.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="Notices"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
 
     <StandardDirectory Id="ProgramMenuFolder">

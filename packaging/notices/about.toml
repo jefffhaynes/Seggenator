@@ -1,0 +1,32 @@
+# cargo-about configuration for THIRD-PARTY-NOTICES.txt, the licences of the crates the
+# released dbg and dbg-app binaries are built from. generate.sh runs it; see its header.
+
+# The licences dbg's dependencies may use. A crate under any other licence fails the
+# generation, so that a new one is looked at before it ships. For a crate offered under a
+# choice of licences, the first of its licences listed here is the one quoted.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+
+# The platforms dbg is released for: their platform-specific dependencies are included.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# Only what ends up in the binaries: not build scripts' or tests' dependencies, and not
+# this workspace's own crates, which are under dbg's own licence.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }

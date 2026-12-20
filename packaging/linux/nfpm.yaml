@@ -52,8 +52,17 @@ contents:
     dst: /usr/share/licenses/dbg/LICENSE-APACHE
     type: license
     packager: rpm
+  - src: target/notices/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/licenses/dbg/THIRD-PARTY-NOTICES.txt
+    type: license
+    packager: rpm
   - src: packaging/linux/copyright
     dst: /usr/share/doc/dbg/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: target/notices/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/dbg/THIRD-PARTY-NOTICES.txt
     packager: deb
     file_info:
       mode: 0644

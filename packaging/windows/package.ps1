@@ -2,8 +2,10 @@
 #
 #   packaging\windows\package.ps1 -Version 0.1.0 -Target x86_64-pc-windows-msvc -OutDir dist
 #
-# The binaries come from target\<Target>\release. Run it from the repository root, with
-# WiX Toolset v5 installed as a .NET tool along with its UI extension:
+# The binaries come from target\<Target>\release, and the third-party notices from
+# target\notices\THIRD-PARTY-NOTICES.txt, written by packaging/notices/generate.sh. Run it
+# from the repository root, with WiX Toolset v5 installed as a .NET tool along with its UI
+# extension:
 #   dotnet tool install --global wix --version 5.0.2
 #   wix extension add --global WixToolset.UI.wixext/5.0.2
 
@@ -27,6 +29,10 @@ $binDir = Join-Path $repo "target\$Target\release"
 foreach ($exe in 'dbg.exe', 'dbg-app.exe') {
     if (-not (Test-Path (Join-Path $binDir $exe))) { throw "package.ps1: $binDir\$exe is not built" }
 }
+$notices = Join-Path $repo 'target\notices\THIRD-PARTY-NOTICES.txt'
+if (-not (Test-Path $notices)) {
+    throw "package.ps1: $notices is missing; run packaging/notices/generate.sh on Linux or macOS, or take it from a release run"
+}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $out = (Resolve-Path $OutDir).Path
 
@@ -39,6 +45,7 @@ Copy-Item (Join-Path $binDir 'dbg.exe'), (Join-Path $binDir 'dbg-app.exe') $dir
 Copy-Item packaging\archive-README.md (Join-Path $dir 'README.md')
 Copy-Item LICENSE-MIT (Join-Path $dir 'LICENSE-MIT.txt')
 Copy-Item LICENSE-APACHE (Join-Path $dir 'LICENSE-APACHE.txt')
+Copy-Item $notices $dir
 $zip = Join-Path $out "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path $dir -DestinationPath $zip
