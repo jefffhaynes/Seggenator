@@ -17,7 +17,10 @@ use super::session::ImageInfo;
 /// job.wait). Calling again with the same idempotency key returns the same job instead of
 /// flashing twice. An ELF also becomes the session's image for symbols; other formats
 /// leave the session's image as it is. Before anything is erased, the chip is reset and
-/// halted on its first instruction, so no firmware runs while flash changes. On a chip
+/// halted on its first instruction, so no firmware runs while flash changes. On the
+/// RP2040, whose reset leaves DMA and the watchdog running, those are stopped too, and a
+/// running nRF52 watchdog, which cannot be stopped, is kept reloaded. A chip that a reset
+/// would lock out (the STM32N6) is halted instead, and left halted afterwards. On a chip
 /// with no flash driver (such as the STM32N6, which has no internal flash), an image that
 /// lies entirely in RAM is loaded there instead and started from its vector table
 /// without a reset.

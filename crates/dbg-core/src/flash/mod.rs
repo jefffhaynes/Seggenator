@@ -68,6 +68,13 @@ pub trait FlashDriver: Send {
 
     /// Locks the controller again and leaves flash readable.
     fn end(&mut self, mem: &mut dyn MemoryAccess) -> Result<()>;
+
+    /// Called between the sector reads of the compare and verify phases, which can take
+    /// a while in all, for drivers that must keep something alive meanwhile, such as a
+    /// watchdog the firmware left running that cannot be stopped.
+    fn keep_alive(&mut self, _mem: &mut dyn MemoryAccess) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// What [`program`] should do besides writing the image.
@@ -253,6 +260,7 @@ fn run(
         for start in to_read {
             let sector = sectors.get_mut(&start).expect("planned sector");
             let mut current = vec![0; sector.desired.len()];
+            driver.keep_alive(mem)?;
             mem.read_bytes(u64::from(start), &mut current)?;
             if !options.erase_all {
                 // Keep what the image does not cover.
@@ -378,6 +386,7 @@ fn run(
         for start in &work {
             let sector = &sectors[start];
             let mut actual = vec![0; sector.desired.len()];
+            driver.keep_alive(mem)?;
             mem.read_bytes(u64::from(sector.start), &mut actual)?;
             if let Some(i) = (0..actual.len()).find(|&i| actual[i] != sector.desired[i]) {
                 return Err(Error::Flash(format!(

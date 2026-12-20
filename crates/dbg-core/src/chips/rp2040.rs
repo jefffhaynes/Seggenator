@@ -22,6 +22,14 @@
 //!
 //! After programming, flash is left readable through XIP with plain read commands; the
 //! second-stage boot loader sets up fast reads again on the next reset.
+//!
+//! A system reset (`AIRCR.SYSRESETREQ`) resets only the processor cores of the RP2040, so
+//! DMA channels and the watchdog that the firmware started keep running through the reset
+//! before flashing. Before calling the boot ROM, the driver stops every DMA channel (DMA at
+//! `0x5000_0000`: each channel's `AL1_CTRL` at `0x40 * n + 0x10`, `CHAN_ABORT` at
+//! `+0x444`), so that none writes over its code and buffer in RAM, and turns the
+//! watchdog off (`CTRL` at `0x4005_8000`, `ENABLE` in bit 30), so that it does not reset
+//! the chip part way through an erase.
 
 use std::time::Duration;
 
@@ -39,6 +47,18 @@ pub const TARGETSEL_CORE1: u32 = 0x1100_2927;
 pub const DPIDR: u32 = 0x0BC1_2477;
 
 const CHIP_ID: u32 = 0x4000_0000;
+const WATCHDOG_CTRL: u32 = 0x4005_8000;
+const WATCHDOG_CTRL_ENABLE: u32 = 1 << 30;
+const WATCHDOG_CTRL_TRIGGER: u32 = 1 << 31;
+const DMA_BASE: u32 = 0x5000_0000;
+const DMA_CHANNELS: u32 = 12;
+/// Spacing of the DMA channels' register blocks.
+const DMA_CHANNEL_STRIDE: u32 = 0x40;
+/// A channel's control register through its first alias, whose writes do not start a
+/// transfer.
+const DMA_AL1_CTRL: u32 = 0x10;
+const DMA_CTRL_EN: u32 = 1;
+const DMA_CHAN_ABORT: u32 = 0x5000_0444;
 const XIP_BASE: u32 = 0x1000_0000;
 const XIP_WINDOW: u32 = 0x0100_0000;
 const ROM_FUNC_TABLE: u64 = 0x14;
@@ -182,6 +202,40 @@ impl Rp2040Flash {
     }
 }
 
+/// Turns the watchdog off and stops every DMA channel. See the [module docs](self).
+fn stop_watchdog_and_dma(mem: &mut dyn MemoryAccess) -> Result<()> {
+    let ctrl = mem.read_u32(u64::from(WATCHDOG_CTRL))?;
+    if ctrl & WATCHDOG_CTRL_ENABLE != 0 {
+        mem.write_u32(
+            u64::from(WATCHDOG_CTRL),
+            ctrl & !(WATCHDOG_CTRL_ENABLE | WATCHDOG_CTRL_TRIGGER),
+        )?;
+    }
+    // Each channel is disabled before the abort, so that neither it nor a channel chained
+    // to it can be triggered again (the RP2350's erratum RP2350-E5 calls for this, and it
+    // does no harm on the RP2040). By the RP2040's erratum RP2040-E13, CHAN_ABORT can read as
+    // clear while writes already under way still complete; they finish within a few
+    // cycles, long before the next debug access. A completion interrupt the abort may
+    // raise is not taken: the boot ROM functions run with PRIMASK set.
+    for channel in 0..DMA_CHANNELS {
+        let address = u64::from(DMA_BASE + channel * DMA_CHANNEL_STRIDE + DMA_AL1_CTRL);
+        let ctrl = mem.read_u32(address)?;
+        if ctrl & DMA_CTRL_EN != 0 {
+            mem.write_u32(address, ctrl & !DMA_CTRL_EN)?;
+        }
+    }
+    let all = (1 << DMA_CHANNELS) - 1;
+    mem.write_u32(u64::from(DMA_CHAN_ABORT), all)?;
+    flash::poll(
+        mem,
+        DMA_CHAN_ABORT,
+        SHORT_TIMEOUT,
+        "the DMA channels to stop",
+        |pending| pending & all == 0,
+    )
+    .map(drop)
+}
+
 /// Reads the boot ROM function table.
 fn lookup(mem: &mut dyn MemoryAccess) -> Result<RomFunctions> {
     let mut pointer = [0u8; 2];
@@ -235,6 +289,7 @@ impl FlashDriver for Rp2040Flash {
 
     fn begin(&mut self, mem: &mut dyn MemoryAccess) -> Result<()> {
         flash::halt(mem)?;
+        stop_watchdog_and_dma(mem)?;
         // Only the breakpoint word is needed: ROM functions return to it.
         mem.write_block_u32(u64::from(self.workspace.code), &stub::CODE[..1])?;
         self.functions = Some(lookup(mem)?);

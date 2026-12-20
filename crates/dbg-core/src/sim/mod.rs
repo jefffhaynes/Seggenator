@@ -55,7 +55,7 @@ pub mod chips;
 mod thumb;
 
 use chips::CoreConfig;
-pub use chips::{Nrf52Sim, Rp2040Sim, SimChip, SimFlash, Stm32F4Sim, XipState};
+pub use chips::{Nrf52Sim, Rp2040Sim, SimChip, SimFlash, SimWdt, Stm32F4Sim, XipState};
 
 /// DPIDR reported by the simulated debug port: an Arm SW-DP, DPv1.
 pub const SIM_DPIDR: u32 = 0x2BA0_1477;
