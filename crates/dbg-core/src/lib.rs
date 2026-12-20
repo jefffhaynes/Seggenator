@@ -10,6 +10,8 @@
 //!   ADIv6; [`MemAp`](adi::MemAp) gives memory access through a MEM-AP.
 //! - [`memory`]: the [`MemoryAccess`] trait used by everything above the ADI layer.
 //! - [`cortex_m`]: halt, resume, step, reset and core-register access for Cortex-M cores.
+//! - [`target`]: an attached target: [`Target::attach`](target::Target::attach) connects,
+//!   finds the cores and identifies the chip using [`chips`].
 //! - [`flash`]: runs flash algorithms (CMSIS-Pack calling convention) on the target.
 //! - [`discovery`] (feature `usb`): finds debug probes and other USB devices.
 //! - [`sim`]: a simulated target behind the [`Probe`] trait, for tests and for
@@ -18,6 +20,7 @@
 #![warn(missing_docs)]
 
 pub mod adi;
+pub mod chips;
 pub mod cortex_m;
 #[cfg(feature = "usb")]
 pub mod discovery;
@@ -26,6 +29,7 @@ pub mod flash;
 pub mod memory;
 pub mod probe;
 pub mod sim;
+pub mod target;
 
 pub use dbg_proto as proto;
 pub use error::{Error, Result};

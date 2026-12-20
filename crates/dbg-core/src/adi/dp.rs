@@ -155,6 +155,17 @@ const LINE_RESET_BITS: u16 = 51;
 /// The 16-bit JTAG-to-SWD select sequence `0xE79E`, least significant bit first.
 const JTAG_TO_SWD: [u8; 2] = [0x9E, 0xE7];
 
+/// The ADIv5.2 dormant-to-SWD sequence, least significant bit first: 8 cycles high, the
+/// 128-bit selection alert, 4 cycles low, the SWD activation code `0x1A`, then 12 cycles
+/// high. A line reset must follow.
+const DORMANT_TO_SWD: [u8; 20] = [
+    0xFF, 0x92, 0xF3, 0x09, 0x62, 0x95, 0x2D, 0x85, 0x86, 0xE9, 0xAF, 0xDD, 0xE3, 0xA2, 0x0E, 0xBC,
+    0x19, 0xA0, 0xF1, 0xFF,
+];
+
+/// `DP` address of `TARGETSEL` (write only, DPv2).
+const DP_TARGETSEL: u8 = 0xC;
+
 /// A debug port reached through a [`Probe`].
 ///
 /// The debug port caches `SELECT` and `SELECT1` so that consecutive accesses to the same
@@ -208,6 +219,45 @@ impl<P: Probe> DebugPort<P> {
         self.probe.swj_sequence(LINE_RESET_BITS, &LINE_RESET)?;
         self.probe.swj_sequence(8, &[0x00])?;
         // The first transfer after a line reset must read DPIDR.
+        let mut reads = Vec::with_capacity(1);
+        self.probe
+            .transfer(&[TransferOp::dp_read(0x0)], &mut reads)?;
+        let idr = DpIdr(first(&reads)?);
+        self.write_dp(DpRegister::ABORT, ABORT_CLEAR_STICKY)?;
+        self.set_select(0)?;
+        self.idr = Some(idr);
+        Ok(idr)
+    }
+
+    /// Sends the dormant-to-SWD wake-up sequence, for debug ports that start in, or were
+    /// left in, the dormant state (SWJ-DPv2, such as the RP2040's), then a line reset.
+    /// `DPIDR` must be read (or `TARGETSEL` written) next.
+    pub fn wake_from_dormant(&mut self) -> Result<()> {
+        self.select = None;
+        self.select1 = None;
+        self.probe.connect(Wire::Swd)?;
+        self.probe
+            .swj_sequence(8 * DORMANT_TO_SWD.len() as u16, &DORMANT_TO_SWD)?;
+        self.probe.swj_sequence(LINE_RESET_BITS, &LINE_RESET)?;
+        self.probe.swj_sequence(8, &[0x00])
+    }
+
+    /// Selects one debug port on a multi-drop SWD bus (DPv2): a line reset, a write of
+    /// `targetsel` to `TARGETSEL`, then the `DPIDR` read the protocol requires. The write is
+    /// never acknowledged, by design, so its acknowledge is ignored. Clears the sticky
+    /// error flags of the selected port.
+    pub fn select_multidrop(&mut self, targetsel: u32) -> Result<DpIdr> {
+        self.select = None;
+        self.select1 = None;
+        self.probe.swj_sequence(LINE_RESET_BITS, &LINE_RESET)?;
+        self.probe.swj_sequence(8, &[0x00])?;
+        match self.probe.transfer(
+            &[TransferOp::dp_write(DP_TARGETSEL, targetsel)],
+            &mut Vec::new(),
+        ) {
+            Ok(()) | Err(Error::Ack { .. }) => {}
+            Err(e) => return Err(e),
+        }
         let mut reads = Vec::with_capacity(1);
         self.probe
             .transfer(&[TransferOp::dp_read(0x0)], &mut reads)?;

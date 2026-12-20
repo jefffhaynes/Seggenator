@@ -25,9 +25,11 @@ pub mod mem_ap_regs {
     pub const APV2_OFFSET: u16 = 0xD00;
 }
 
-use mem_ap_regs::{APV2_OFFSET, CSW, DRW, IDR, TAR};
+use mem_ap_regs::{APV2_OFFSET, BASE, CSW, DRW, IDR, TAR};
 
-/// `CSW.Size` for 32-bit accesses.
+/// `CSW.Size` values.
+const CSW_SIZE_BYTE: u32 = 0b000;
+const CSW_SIZE_HALFWORD: u32 = 0b001;
 const CSW_SIZE_WORD: u32 = 0b010;
 /// `CSW.AddrInc` for single auto-increment.
 const CSW_ADDRINC_SINGLE: u32 = 0b01 << 4;
@@ -86,41 +88,51 @@ impl<'dp, P: Probe> MemAp<'dp, P> {
         self.dp.read_ap(self.ap, self.regs + IDR)
     }
 
-    /// Splits a word range into runs that stay within one auto-increment block, calling
-    /// `run(address, first_index, count)` for each.
+    /// Reads the access port's `BASE` register: the debug base address (the ROM table).
+    pub fn base(&mut self) -> Result<u32> {
+        self.dp.read_ap(self.ap, self.regs + BASE)
+    }
+
+    /// Splits `count` accesses of `unit` bytes starting at `address` into runs that stay
+    /// within one auto-increment block, calling `run(ap, address, first_index, count)` for
+    /// each.
     fn for_each_run(
         &mut self,
         address: u64,
-        words: usize,
+        count: usize,
+        unit: u32,
         mut run: impl FnMut(&mut Self, u32, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        if address % 4 != 0 {
-            return Err(Error::Unaligned { address, align: 4 });
+        if address % u64::from(unit) != 0 {
+            return Err(Error::Unaligned {
+                address,
+                align: unit,
+            });
         }
-        if words == 0 {
+        if count == 0 {
             return Ok(());
         }
-        let last = (words as u64 - 1)
-            .checked_mul(4)
+        let last = (count as u64 - 1)
+            .checked_mul(u64::from(unit))
             .and_then(|offset| address.checked_add(offset))
             .ok_or(Error::AddressOutOfRange(address))?;
         if last > u64::from(u32::MAX) {
             return Err(Error::AddressOutOfRange(last));
         }
         let mut index = 0;
-        while index < words {
-            let at = address + 4 * index as u64;
-            let room = ((AUTOINC_BLOCK - at % AUTOINC_BLOCK) / 4) as usize;
-            let count = room.min(words - index);
-            run(self, at as u32, index, count)?;
-            index += count;
+        while index < count {
+            let at = address + u64::from(unit) * index as u64;
+            let room = ((AUTOINC_BLOCK - at % AUTOINC_BLOCK) / u64::from(unit)) as usize;
+            let n = room.min(count - index);
+            run(self, at as u32, index, n)?;
+            index += n;
         }
         Ok(())
     }
 
     /// Builds the batch for one run: `CSW` if it changed, `TAR`, then the data operations.
-    fn batch(&self, tar: u32, data: impl Iterator<Item = ApOp>) -> (Vec<ApOp>, u32) {
-        let csw = self.csw_prot | CSW_ADDRINC_SINGLE | CSW_SIZE_WORD;
+    fn batch(&self, size: u32, tar: u32, data: impl Iterator<Item = ApOp>) -> (Vec<ApOp>, u32) {
+        let csw = self.csw_prot | CSW_ADDRINC_SINGLE | size;
         let mut ops = Vec::with_capacity(2 + data.size_hint().0);
         if self.csw != Some(csw) {
             ops.push(ApOp::write(self.regs + CSW, csw));
@@ -136,33 +148,84 @@ impl<'dp, P: Probe> MemAp<'dp, P> {
         self.csw = Some(csw);
         Ok(())
     }
-}
 
-impl<P: Probe> MemoryAccess for MemAp<'_, P> {
-    fn read_block_u32(&mut self, address: u64, out: &mut [u32]) -> Result<()> {
-        let mut reads = Vec::with_capacity(out.len());
+    /// Reads `count` units of `size` (a `CSW.Size` value) and returns the raw `DRW` values.
+    fn read_units(&mut self, address: u64, count: usize, size: u32) -> Result<Vec<u32>> {
+        let unit = 1u32 << size;
+        let mut reads = Vec::with_capacity(count);
         let drw = self.regs + DRW;
-        self.for_each_run(address, out.len(), |ap, tar, _, count| {
-            let (ops, csw) = ap.batch(tar, std::iter::repeat_n(ApOp::read(drw), count));
+        self.for_each_run(address, count, unit, |ap, tar, _, n| {
+            let (ops, csw) = ap.batch(size, tar, std::iter::repeat_n(ApOp::read(drw), n));
             ap.run_batch(&ops, csw, &mut reads)
         })?;
-        if reads.len() != out.len() {
+        if reads.len() != count {
             return Err(Error::UnexpectedResponse {
                 what: "a block read with the wrong length",
             });
         }
+        Ok(reads)
+    }
+
+    /// Writes units of `size` (a `CSW.Size` value); `value(i)` gives the `DRW` value of the
+    /// unit at index `i`, already placed on its byte lanes.
+    fn write_units(
+        &mut self,
+        address: u64,
+        count: usize,
+        size: u32,
+        value: impl Fn(usize) -> u32,
+    ) -> Result<()> {
+        let unit = 1u32 << size;
+        let drw = self.regs + DRW;
+        self.for_each_run(address, count, unit, |ap, tar, index, n| {
+            let data = (index..index + n).map(|i| ApOp::write(drw, value(i)));
+            let (ops, csw) = ap.batch(size, tar, data);
+            ap.run_batch(&ops, csw, &mut Vec::new())
+        })
+    }
+}
+
+/// Bit offset of the byte lane that carries `address` in a 32-bit `DRW` value.
+fn lane(address: u64) -> u32 {
+    8 * (address as u32 & 3)
+}
+
+impl<P: Probe> MemoryAccess for MemAp<'_, P> {
+    fn read_block_u32(&mut self, address: u64, out: &mut [u32]) -> Result<()> {
+        let reads = self.read_units(address, out.len(), CSW_SIZE_WORD)?;
         out.copy_from_slice(&reads);
         Ok(())
     }
 
     fn write_block_u32(&mut self, address: u64, data: &[u32]) -> Result<()> {
-        let drw = self.regs + DRW;
-        self.for_each_run(address, data.len(), |ap, tar, index, count| {
-            let words = data[index..index + count]
-                .iter()
-                .map(|&v| ApOp::write(drw, v));
-            let (ops, csw) = ap.batch(tar, words);
-            ap.run_batch(&ops, csw, &mut Vec::new())
+        self.write_units(address, data.len(), CSW_SIZE_WORD, |i| data[i])
+    }
+
+    fn read_block_u16(&mut self, address: u64, out: &mut [u16]) -> Result<()> {
+        let reads = self.read_units(address, out.len(), CSW_SIZE_HALFWORD)?;
+        for (i, (slot, raw)) in out.iter_mut().zip(reads).enumerate() {
+            *slot = (raw >> lane(address + 2 * i as u64)) as u16;
+        }
+        Ok(())
+    }
+
+    fn write_block_u16(&mut self, address: u64, data: &[u16]) -> Result<()> {
+        self.write_units(address, data.len(), CSW_SIZE_HALFWORD, |i| {
+            u32::from(data[i]) << lane(address + 2 * i as u64)
+        })
+    }
+
+    fn read_block_u8(&mut self, address: u64, out: &mut [u8]) -> Result<()> {
+        let reads = self.read_units(address, out.len(), CSW_SIZE_BYTE)?;
+        for (i, (slot, raw)) in out.iter_mut().zip(reads).enumerate() {
+            *slot = (raw >> lane(address + i as u64)) as u8;
+        }
+        Ok(())
+    }
+
+    fn write_block_u8(&mut self, address: u64, data: &[u8]) -> Result<()> {
+        self.write_units(address, data.len(), CSW_SIZE_BYTE, |i| {
+            u32::from(data[i]) << lane(address + i as u64)
         })
     }
 }
@@ -219,6 +282,40 @@ mod tests {
         let mut bytes = [0u8; 5];
         mem.read_bytes(0x2000_0011, &mut bytes).unwrap();
         assert_eq!(bytes, [0x22, 0x33, 0x44, 0x55, 0x66]);
+    }
+
+    #[test]
+    fn byte_and_halfword_accesses_use_their_lanes() {
+        let mut dp = connected();
+        let mut mem = MemAp::new(&mut dp, ApAddress::V1(0));
+        mem.write_u32(0x2000_0020, 0x4433_2211).unwrap();
+        mem.write_block_u8(0x2000_0021, &[0xAA, 0xBB]).unwrap();
+        assert_eq!(mem.read_u32(0x2000_0020).unwrap(), 0x44BB_AA11);
+        mem.write_block_u16(0x2000_0022, &[0xCCDD]).unwrap();
+        assert_eq!(mem.read_u32(0x2000_0020).unwrap(), 0xCCDD_AA11);
+        let mut half = [0u16; 2];
+        mem.read_block_u16(0x2000_0020, &mut half).unwrap();
+        assert_eq!(half, [0xAA11, 0xCCDD]);
+        let mut bytes = [0u8; 3];
+        mem.read_block_u8(0x2000_0021, &mut bytes).unwrap();
+        assert_eq!(bytes, [0xAA, 0xDD, 0xCC]);
+    }
+
+    #[test]
+    fn unaligned_byte_ranges_split_into_head_body_and_tail() {
+        let mut dp = connected();
+        let mut mem = MemAp::new(&mut dp, ApAddress::V1(0));
+        let data: Vec<u8> = (0..23).collect();
+        mem.write_bytes(0x2000_0101, &data).unwrap();
+        let mut back = vec![0; 23];
+        mem.read_bytes(0x2000_0101, &mut back).unwrap();
+        assert_eq!(back, data);
+        assert_eq!(mem.read_u32(0x2000_0104).unwrap(), 0x0605_0403);
+        assert_eq!(
+            mem.read_u32(0x2000_0100).unwrap() & 0xFF,
+            0,
+            "byte before untouched"
+        );
     }
 
     #[test]
