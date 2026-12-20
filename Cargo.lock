@@ -468,6 +468,7 @@ dependencies = [
  "dbg-api",
  "dbg-core",
  "dbg-engine",
+ "dbg-gdb",
  "dbg-mcp",
  "dbg-rtt",
  "dbg-server",
@@ -496,6 +497,18 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "dbg-gdb"
+version = "0.1.0"
+dependencies = [
+ "dbg-api",
+ "dbg-engine",
+ "dbg-server",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

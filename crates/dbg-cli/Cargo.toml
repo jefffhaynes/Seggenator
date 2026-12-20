@@ -18,6 +18,7 @@ ctrlc = "3"
 dbg-api.workspace = true
 dbg-core.workspace = true
 dbg-engine.workspace = true
+dbg-gdb.workspace = true
 dbg-mcp.workspace = true
 dbg-rtt.workspace = true
 dbg-server.workspace = true

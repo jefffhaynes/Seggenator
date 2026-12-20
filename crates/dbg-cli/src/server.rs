@@ -26,7 +26,7 @@ pub struct Connect {
 }
 
 impl Connect {
-    fn endpoint(&self) -> Endpoint {
+    pub(crate) fn endpoint(&self) -> Endpoint {
         self.endpoint
             .as_deref()
             .map_or_else(Endpoint::default_for_user, Endpoint::parse)
@@ -134,7 +134,7 @@ pub struct McpArgs {
     connect: Connect,
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -205,7 +205,7 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
 
 /// Waits for Ctrl-C, or on Unix also for SIGTERM, so the daemon closes its sessions and
 /// removes its socket either way.
-async fn stop_signal() {
+pub(crate) async fn stop_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -221,7 +221,7 @@ async fn stop_signal() {
 }
 
 /// Connects to the daemon, starting one in the background if none answers.
-async fn connect(c: &Connect) -> Result<RpcClient, String> {
+pub(crate) async fn connect(c: &Connect) -> Result<RpcClient, String> {
     let endpoint = c.endpoint();
     if let Ok(client) = endpoint.connect().await {
         return Ok(client);
@@ -279,12 +279,16 @@ pub(crate) fn start_daemon(endpoint: &Endpoint) -> Result<(), String> {
         .map_err(|e| format!("cannot start `dbg daemon`: {e}"))
 }
 
-fn interactive() -> bool {
+pub(crate) fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// Says who this connection is.
-async fn identify(client: &RpcClient, kind: ClientKind, name: &str) -> Result<(), String> {
+pub(crate) async fn identify(
+    client: &RpcClient,
+    kind: ClientKind,
+    name: &str,
+) -> Result<(), String> {
     client
         .hello(name, kind)
         .await
