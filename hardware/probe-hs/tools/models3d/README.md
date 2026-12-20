@@ -1,19 +1,22 @@
-# 3D models from JLCPCB's library
+# 3D models
 
-How the STEP models in `../../models/` were made. Run from an empty scratch folder with this folder on the path
-(the scripts cache downloads in the working folder):
+`models.py <out folder>` writes the STEP model of every probe-hs footprint, one file per footprint, and checks
+each one first. Nothing comes from another model library: each model is drawn from the package's nominal sizes
+(the `BUILDERS` table, with the drawing or outline each size comes from) on the footprint's own pads
+(`footprints.json`), so the files are covered by `hardware/LICENSE` like the rest of the design.
 
-1. `fetch.py` downloads, for each footprint definition in `PARTS`, the EasyEDA footprint and the STEP model that
-   JLCPCB uses for that LCSC part.
-2. `align.py` fits our pads (`our_fps.json`, read from Waffle) onto the EasyEDA footprint's, by pad number, or by pin
-   name for the LEDs and transistors, and gives the turn and offset between the two footprints.
-3. `make_models.py <out folder>` places each model the way EasyEDA does (its `c_rotation`, its outline on the
-   footprint and its `z`), turns and moves it into our footprint's frame (x, -y, with z = 0 at the board's top), and
-   writes one ASCII STEP per footprint.
-4. Each file is attached in Waffle with `butter.drop.attach-model` (MCP), one board part per definition, from
-   `probe-hs-outputs/models3d/`. Waffle stores the model as `models/<sha256>.step.gz`.
+- Models are in Waffle's frame for the footprint: x, -y, with z = 0 at the board's top, in mm.
+- Every solid is a straight extrusion of a flat outline (most are boxes), written as a plain AP214 B-rep with one
+  colour per solid.
+- Before writing, the script checks that every solid is closed and faces out, that every SMD pad has a metal foot
+  on it and no foot touches two pads, and that every through-hole pad has a pin inside its copper. It prints one
+  line per part and exits with 1 if a check fails.
 
-The crystal's pads in `our_fps.json` predate its renumbering; `make_models.py` overrides them.
+To change a model, edit its row in `BUILDERS` (or its builder), then:
 
-The 10-pin header J2 (C56143520) has no model in JLCPCB's library. `box_header.py <out.step>` writes one from
-the maker's drawing, already in Waffle's frame for J2's footprint, and it is attached the same way (step 4).
+1. If a footprint changed, read its pads again from the board with Waffle's `inspect_component` and update
+   `footprints.json` (keyed by definition id; `ref` is one part that uses it).
+2. Run `python models.py ../../probe-hs-outputs/models3d/own` from this folder.
+3. Attach each changed file in Waffle with `butter.drop.attach-model` (MCP), on one board part per definition, from
+   `probe-hs-outputs/models3d/own/`. Waffle stores the model as `models/<sha256>.step.gz`; remove the file it
+   replaced from `models/`, since Waffle leaves it there.
