@@ -195,8 +195,9 @@ impl Nrf52Flash {
 
     fn erase_page(&self, mem: &mut dyn MemoryAccess, page: u32) -> Result<()> {
         if page == UICR {
-            mem.write_u32(u64::from(NVMC_ERASEUICR), 1)?;
-        } else if page < self.size {
+            return self.erase_uicr(mem);
+        }
+        if page < self.size {
             mem.write_u32(u64::from(NVMC_ERASEPAGE), page)?;
         } else {
             return Err(Error::Flash(format!(
@@ -204,6 +205,28 @@ impl Nrf52Flash {
             )));
         }
         self.wait_ready(mem, &format!("erase of the page at {page:#010x}"))
+    }
+
+    /// Erases the UICR and writes `APPROTECT` back at once, before anything else. An
+    /// erased `APPROTECT` protects the access port on nRF52 revisions with hardware
+    /// protection, so if the connection were lost between the erase and the rewrite of
+    /// the rest of the UICR, the next reset would lock the chip; this shrinks that window
+    /// to one word write. The caller writes the rest of the UICR, `APPROTECT` included,
+    /// afterwards; the second write of the same value is within the two writes a word
+    /// allows between erases. Called, and returns, in erase mode.
+    fn erase_uicr(&self, mem: &mut dyn MemoryAccess) -> Result<()> {
+        let approtect = mem.read_u32(u64::from(UICR_APPROTECT))?;
+        mem.write_u32(u64::from(NVMC_ERASEUICR), 1)?;
+        self.wait_ready(mem, "erase of the UICR")?;
+        if approtect == u32::MAX {
+            return Ok(());
+        }
+        self.config(mem, CONFIG_WRITE)?;
+        let written = mem
+            .write_u32(u64::from(UICR_APPROTECT), approtect)
+            .and_then(|()| self.wait_ready(mem, "the write of UICR.APPROTECT"));
+        self.config(mem, CONFIG_ERASE)?;
+        written
     }
 }
 

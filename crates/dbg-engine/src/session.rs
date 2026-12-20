@@ -330,7 +330,9 @@ impl Session {
 
     /// Programs an image into flash, sending progress to `progress` if given.
     ///
-    /// Every core is halted first. Only the sectors the image touches are erased (unless
+    /// The chip is reset first, with core 0 halted on its first instruction so that no
+    /// firmware runs, and every other core is halted. Only the sectors the image touches
+    /// are erased (unless
     /// [`FlashOptions::erase_all`]), and bytes of those sectors outside the image are
     /// kept. The chip's flash driver uses the first 8 KiB of RAM at `0x2000_0000`, so RAM
     /// contents there are lost.

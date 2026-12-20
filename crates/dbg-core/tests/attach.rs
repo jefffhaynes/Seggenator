@@ -98,3 +98,37 @@ fn detaching_a_running_core_turns_halting_debug_off() {
     assert_eq!(sim.bus_read(DHCSR) & DHCSR_C_DEBUGEN, 0);
     assert!(!sim.debug_power_requested());
 }
+
+#[test]
+fn a_failed_attach_under_reset_releases_the_reset() {
+    let sim = sim();
+    // Access-port transfers fault, so finding the core fails while reset is held.
+    sim.lock().debug_closed = true;
+    let options = AttachOptions {
+        connect_under_reset: true,
+        ..Default::default()
+    };
+    assert!(Target::attach(sim.clone(), &options).is_err());
+    let sim = sim.lock();
+    assert!(!sim.reset_asserted(), "the board is not left held in reset");
+    assert!(!sim.debug_power_requested());
+    assert!(!sim.is_connected(), "the probe lets go of the debug port");
+}
+
+#[test]
+fn a_failed_identification_hands_the_core_back() {
+    let sim = sim();
+    // The core is found and halted out of reset, then identification fails.
+    let options = AttachOptions {
+        connect_under_reset: true,
+        chip: Some("nRF52840".into()),
+        ..Default::default()
+    };
+    assert!(Target::attach(sim.clone(), &options).is_err());
+    let mut sim = sim.lock();
+    assert!(!sim.reset_asserted());
+    assert!(!sim.is_halted(), "the core is let run");
+    assert_eq!(sim.bus_read(DHCSR) & DHCSR_C_DEBUGEN, 0);
+    assert_eq!(sim.bus_read(DEMCR) & 0xFF1, 0, "no vector catch left");
+    assert!(!sim.debug_power_requested());
+}

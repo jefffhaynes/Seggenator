@@ -66,8 +66,33 @@ async fn stm32f4_flashes_with_progress_and_resets() {
         }
         _ => unreachable!(),
     }
-    assert_eq!(sim.sim.lock().resets, 1);
+    // One reset before flashing, one after.
+    assert_eq!(sim.sim.lock().resets, 2);
     assert_eq!(session.state().cores[0].run, RunState::Running);
+}
+
+#[tokio::test]
+async fn flashing_starts_from_a_reset_with_the_watchdogs_frozen() {
+    let engine = engine();
+    let (sim, session) = open(&engine, SimChip::Stm32F4(Stm32F4Sim::stm32f407())).await;
+    assert_eq!(sim.sim.lock().resets, 0);
+    let options = FlashOptions {
+        reset_after: None,
+        ..FlashOptions::default()
+    };
+    session
+        .flash(
+            FlashImage::from_bin(0x0800_0000, pattern(1000)),
+            options,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut sim = sim.sim.lock();
+    assert_eq!(sim.resets, 1, "the chip is reset before anything is erased");
+    // DBGMCU_APB1_FZ: DBG_WWDG_STOP and DBG_IWDG_STOP.
+    let frozen = (1 << 11) | (1 << 12);
+    assert_eq!(sim.bus_read(0xE004_2008) & frozen, frozen);
 }
 
 #[tokio::test]

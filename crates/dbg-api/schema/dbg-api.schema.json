@@ -2012,7 +2012,7 @@
     },
     "FlashErase": {
       "additionalProperties": false,
-      "description": "Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program. The cores stay halted afterwards, since the firmware may be gone.",
+      "description": "Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program, and resets the chip first as it does. The cores stay halted afterwards, since the firmware may be gone.",
       "properties": {
         "address": {
           "anyOf": [
@@ -2173,7 +2173,7 @@
     },
     "FlashProgram": {
       "additionalProperties": false,
-      "description": "Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset.",
+      "description": "Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. Before anything is erased, the chip is reset and halted on its first instruction, so no firmware runs while flash changes. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset.",
       "properties": {
         "base_address": {
           "anyOf": [
@@ -7127,7 +7127,7 @@
       "tier": "observe"
     },
     {
-      "description": "Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset.",
+      "description": "Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. Before anything is erased, the chip is reset and halted on its first instruction, so no firmware runs while flash changes. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset.",
       "idempotent": false,
       "name": "flash.program",
       "params": {
@@ -7140,7 +7140,7 @@
       "tier": "write"
     },
     {
-      "description": "Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program. The cores stay halted afterwards, since the firmware may be gone.",
+      "description": "Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program, and resets the chip first as it does. The cores stay halted afterwards, since the firmware may be gone.",
       "idempotent": false,
       "name": "flash.erase",
       "params": {
