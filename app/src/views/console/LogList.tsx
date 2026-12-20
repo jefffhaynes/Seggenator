@@ -5,6 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, CircleAlert, CirclePause, Flag, RotateCcw, Unplug, Zap } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { formatTime, type TimeMode } from "../../lib/format";
+import { indexOfSorted } from "../../lib/sorted";
 import type { RttLine } from "../../api/generated";
 import { buffer, type Row } from "../../store/rtt";
 
@@ -15,6 +16,11 @@ const LEVEL_LABEL: Record<string, string> = {
   warn: "WARN",
   error: "ERROR",
 };
+
+/** Height of an unwrapped row, in pixels; console.css sets the same. */
+const ROW_HEIGHT = 22;
+/** Rows drawn beyond each edge of the view. */
+const OVERSCAN = 20;
 
 export function channelColor(ch: number) {
   return ch < 0 ? "var(--faint)" : `var(--ch${ch % 8})`;
@@ -117,6 +123,7 @@ const LogRow = memo(function LogRow(p: RowProps) {
     <div
       className="lrow"
       data-level={level}
+      data-kind={row.kind === "sent" ? "sent" : undefined}
       data-hit={p.hit || undefined}
       data-current={p.currentHit || undefined}
       aria-selected={p.selected}
@@ -129,7 +136,7 @@ const LogRow = memo(function LogRow(p: RowProps) {
           {row.terminal ? `·${row.terminal}` : ""}
         </span>
       )}
-      <span className="lvl">{level ? (LEVEL_LABEL[level] ?? level.toUpperCase()) : ""}</span>
+      <span className="lvl">{row.kind === "sent" ? "SENT" : level ? (LEVEL_LABEL[level] ?? level.toUpperCase()) : ""}</span>
       {row.module ? <span className="mod">{row.module}</span> : null}
       <span className="msg">{highlight(row.text, p.highlights, p.currentHit)}</span>
     </div>
@@ -173,15 +180,13 @@ export function LogList({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const programmatic = useRef(false);
-  const hitSet = useRef(new Set<number>());
-  hitSet.current = new Set(hits);
   const currentHitPos = hits[hitIndex];
 
   const v = useVirtualizer({
     count: visible.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 22,
-    overscan: 20,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: OVERSCAN,
     measureElement: wrap ? (el) => el.getBoundingClientRect().height : undefined,
   });
 
@@ -190,14 +195,22 @@ export function LogList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wrap]);
 
-  // Keep the newest line in view while following.
+  // Keep the newest line in view while following. With rows of one height, this sets the
+  // scroll position itself, before the browser paints, because the virtualizer learns of a
+  // scroll only from the scroll event a frame later: on a stream that adds more rows per
+  // frame than fit on screen, its idea of what is in view would always be stale and the
+  // list would show nothing. While following, the rows drawn are then the last ones (see
+  // `tail` below). Wrapped rows have measured heights, which the virtualizer corrects the
+  // scroll position for as it measures them, so it does the scrolling itself.
   useLayoutEffect(() => {
-    if (!follow || visible.length === 0) return;
+    const el = scrollRef.current;
+    if (!follow || visible.length === 0 || !el) return;
     programmatic.current = true;
-    v.scrollToIndex(visible.length - 1, { align: "end" });
+    if (wrap) v.scrollToIndex(visible.length - 1, { align: "end" });
+    else el.scrollTop = el.scrollHeight;
     requestAnimationFrame(() => (programmatic.current = false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [follow, visible.length, version]);
+  }, [follow, visible.length, version, wrap]);
 
   // Bring the current search hit into view.
   useEffect(() => {
@@ -209,7 +222,7 @@ export function LogList({
 
   useEffect(() => {
     if (!reveal) return;
-    const pos = visible.indexOf(reveal.abs);
+    const pos = indexOfSorted(visible, reveal.abs);
     if (pos >= 0) v.scrollToIndex(pos, { align: "center" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal?.n]);
@@ -221,7 +234,18 @@ export function LogList({
     if (atBottom !== follow) onFollowChange(atBottom);
   };
 
-  const selectedPos = selected === undefined ? -1 : visible.indexOf(selected);
+  // While lines arrive on every frame, the list scrolls itself on every frame too, so a
+  // person's scroll cannot be told apart from the list's own by the scroll position. Moving
+  // up with the wheel, or grabbing the scroll bar, says they want to look back.
+  const onWheel = (e: React.WheelEvent) => {
+    if (follow && e.deltaY < 0) onFollowChange(false);
+  };
+  const onPointerDown = (e: React.PointerEvent) => {
+    const el = scrollRef.current;
+    if (follow && el && e.nativeEvent.offsetX >= el.clientWidth) onFollowChange(false);
+  };
+
+  const selectedPos = selected === undefined ? -1 : indexOfSorted(visible, selected);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -240,10 +264,19 @@ export function LogList({
       e.preventDefault();
       onFollowChange(false);
       v.scrollToIndex(0);
+    } else if (e.key === "PageUp") {
+      onFollowChange(false);
     }
   };
 
-  const items = v.getVirtualItems();
+  // While following unwrapped rows, draw the last ones: the scroll position is at the end
+  // (set above), whatever offset the virtualizer last heard of.
+  const drawTail = follow && !wrap && visible.length > 0;
+  const tail = drawTail ? Math.ceil((scrollRef.current?.clientHeight ?? 1200) / ROW_HEIGHT) + OVERSCAN : 0;
+  // getTotalSize builds the virtualizer's measurements for the current row count, which
+  // measurementsCache then holds.
+  const totalSize = v.getTotalSize();
+  const items = drawTail ? v.measurementsCache.slice(-tail) : v.getVirtualItems();
   if (visible.length === 0 && empty) return <div className="loglist-wrap">{empty}</div>;
   return (
     <div className="loglist-wrap">
@@ -251,6 +284,8 @@ export function LogList({
         ref={scrollRef}
         className={`loglist${wrap ? " wrap" : ""}${showChannel ? "" : " no-ch"}`}
         onScroll={onScroll}
+        onWheel={onWheel}
+        onPointerDown={onPointerDown}
         tabIndex={0}
         role="log"
         aria-label="RTT output"
@@ -262,7 +297,7 @@ export function LogList({
           onSelect(abs === selected ? undefined : abs);
         }}
       >
-        <div style={{ height: v.getTotalSize(), position: "relative" }}>
+        <div style={{ height: totalSize, position: "relative" }}>
           {items.map((item) => {
             const abs = visible[item.index];
             const row = buffer.at(abs);
@@ -279,7 +314,7 @@ export function LogList({
                   left: 0,
                   right: 0,
                   transform: `translateY(${item.start}px)`,
-                  height: wrap ? undefined : 22,
+                  height: wrap ? undefined : ROW_HEIGHT,
                 }}
               >
                 <LogRow
@@ -289,7 +324,7 @@ export function LogList({
                   timeMode={timeMode}
                   originUs={buffer.originUs}
                   selected={abs === selected}
-                  hit={hitSet.current.has(item.index)}
+                  hit={indexOfSorted(hits, item.index) >= 0}
                   currentHit={item.index === currentHitPos}
                   highlights={highlights}
                   channelName={channelNames[row.channel]}
