@@ -104,10 +104,23 @@ enum Answer {
     Done(ApiResult<Value>),
 }
 
+/// Who an idempotency key belongs to: the client's name and kind, not its connection, so
+/// that a client which reconnects after losing an answer (the usual way answers are
+/// lost) still gets the first call's answer instead of running the call again.
+type KeyOwner = (String, dbg_api::ClientKind, String);
+
+/// A call made with an idempotency key, as remembered for repeats.
+struct First {
+    at: Instant,
+    method: String,
+    params: Value,
+    answer: Answer,
+}
+
 /// Answers kept for repeated calls, by client and idempotency key.
 #[derive(Default)]
 struct Remembered {
-    answers: HashMap<(u64, String), (Instant, String, Answer)>,
+    answers: HashMap<KeyOwner, First>,
 }
 
 /// The debug server. Cheap to clone; clones share everything.
@@ -208,28 +221,40 @@ impl Server {
         let Some(key) = call.meta.idempotency_key.clone() else {
             return self.router.call(call);
         };
-        let id = (call.client.id, key);
+        let id: KeyOwner = (call.client.name.clone(), call.client.kind, key);
         let method = call.method.clone();
+        let params = call.params.clone();
         Box::pin(async move {
             let (tx, rx) = tokio::sync::watch::channel(None);
             let earlier = {
                 let mut remembered = self.remembered.lock().unwrap_or_else(|p| p.into_inner());
                 remembered
                     .answers
-                    .retain(|_, (at, _, _)| at.elapsed() < IDEMPOTENCY_TTL);
+                    .retain(|_, first| first.at.elapsed() < IDEMPOTENCY_TTL);
                 match remembered.answers.get(&id) {
-                    Some((_, first, _)) if *first != method => {
+                    Some(first) if first.method != method || first.params != params => {
                         return Err(dbg_api::ApiError::invalid_params(format!(
-                            "idempotency key {:?} was already used for {first}; use a new key for each distinct call",
-                            id.1
+                            "idempotency key {:?} was already used for a different call ({}); use a new key for each distinct call",
+                            id.2, first.method
                         )));
                     }
-                    Some((_, _, Answer::Done(answer))) => return answer.clone(),
-                    Some((_, _, Answer::Running(rx))) => Some(rx.clone()),
+                    Some(First {
+                        answer: Answer::Done(answer),
+                        ..
+                    }) => return answer.clone(),
+                    Some(First {
+                        answer: Answer::Running(rx),
+                        ..
+                    }) => Some(rx.clone()),
                     None => {
                         remembered.answers.insert(
                             id.clone(),
-                            (Instant::now(), method.clone(), Answer::Running(rx)),
+                            First {
+                                at: Instant::now(),
+                                method: method.clone(),
+                                params: params.clone(),
+                                answer: Answer::Running(rx),
+                            },
                         );
                         None
                     }
@@ -256,9 +281,15 @@ impl Server {
             {
                 let mut remembered = self.remembered.lock().unwrap_or_else(|p| p.into_inner());
                 if keep {
-                    remembered
-                        .answers
-                        .insert(id, (Instant::now(), method, Answer::Done(answer.clone())));
+                    remembered.answers.insert(
+                        id,
+                        First {
+                            at: Instant::now(),
+                            method,
+                            params,
+                            answer: Answer::Done(answer.clone()),
+                        },
+                    );
                 } else {
                     remembered.answers.remove(&id);
                 }

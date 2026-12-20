@@ -24,7 +24,8 @@ pub struct LeaseInfo {
     pub holder_kind: Option<ClientKind>,
     /// Whether the caller holds it.
     pub yours: bool,
-    /// Seconds since the holder's last control call.
+    /// Seconds since the holder's last control call ended. Absent while one of its calls
+    /// is still running, such as a long core.run_until: the holder is busy, not idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_s: Option<f64>,
 }

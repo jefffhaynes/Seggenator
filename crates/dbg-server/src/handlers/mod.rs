@@ -130,7 +130,7 @@ impl Hooks<Shared> for Policy {
             let Some(ses) = shared.session_of_params(call.params) else {
                 return Ok(());
             };
-            if let Some(change) = ses.claim(&call.ctx.client, shared.config.lease_idle)? {
+            if let Some(change) = ses.claim(&call.ctx.client, shared.config.lease_idle, true)? {
                 shared.events.push(
                     Some(ses.handle),
                     EventKind::Lease,
@@ -158,6 +158,13 @@ impl Hooks<Shared> for Policy {
         outcome: &'a ApiResult<Value>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // The control call `before` counted on the lease has finished.
+            if call.tier >= Tier::Control
+                && !LEASE_EXEMPT.contains(&call.method)
+                && let Some(ses) = shared.session_of_params(call.params)
+            {
+                ses.end_call(call.ctx.client.id);
+            }
             let session = match outcome {
                 Ok(v) => v
                     .pointer("/state/session")

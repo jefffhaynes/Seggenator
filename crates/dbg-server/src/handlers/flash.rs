@@ -247,7 +247,12 @@ pub(crate) async fn program(
         })
         .cloned()
         .collect();
-    let params = serde_json::to_value(&p).unwrap_or_default();
+    // A confirmation covers this exact image, not whatever the path holds when the call is
+    // repeated: a rebuild between the person's grant and the retry needs a new grant.
+    let mut params = serde_json::to_value(&p).unwrap_or_default();
+    if let serde_json::Value::Object(o) = &mut params {
+        o.insert("image_hash".into(), json!(image.hash));
+    }
     if !guarded.is_empty() {
         let what: Vec<String> = guarded
             .iter()
@@ -260,8 +265,9 @@ pub(crate) async fn program(
             Some(ses.handle),
             &params,
             format!(
-                "flash {} including {}",
+                "flash {} (image {}) including {}",
                 image.path.display(),
+                image.hash,
                 what.join("; ")
             ),
         )?;
@@ -272,22 +278,39 @@ pub(crate) async fn program(
             Tier::Write,
             Some(ses.handle),
             &params,
-            format!("flash {} to {}", image.path.display(), ses.chip().name),
+            format!(
+                "flash {} (image {}) to {}",
+                image.path.display(),
+                image.hash,
+                ses.chip().name
+            ),
         )?;
     }
     let job = shared.jobs.create("flash", Some(ses.handle));
-    shared.jobs.run(
-        &job,
-        flash(
-            shared.clone(),
-            ses.clone(),
-            image,
-            p.verify,
-            p.then,
-            guarded,
-            job.clone(),
-        ),
+    let work = flash(
+        shared.clone(),
+        ses.clone(),
+        image,
+        p.verify,
+        p.then,
+        guarded,
+        job.clone(),
     );
+    let (events, failed_job, session) = (shared.clone(), job.clone(), ses.handle);
+    shared.jobs.run(&job, async move {
+        let outcome = work.await;
+        // Success announces itself; a failure must too, or a client waiting on job
+        // events would wait for its whole timeout.
+        if let Err(e) = &outcome {
+            events.events.push(
+                Some(session),
+                EventKind::Job,
+                format!("{} (flash) failed: {}", failed_job.handle, e.message),
+                json!({"job": failed_job.handle, "error": e.kind}),
+            );
+        }
+        outcome
+    });
     let info = job
         .wait(Duration::from_millis(u64::from(p.wait_ms.min(MAX_WAIT_MS))))
         .await;
