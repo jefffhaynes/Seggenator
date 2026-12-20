@@ -157,6 +157,7 @@ impl Context {
         let polling = poll_interval.is_some();
         let poll_interval = poll_interval.unwrap_or(Duration::from_secs(3600));
         let idle_interval = poll_interval.max(Duration::from_millis(100)) * 5;
+        let mut last_poll = Instant::now();
         loop {
             let waiting = if self.lost.is_some() || !polling {
                 Duration::from_secs(3600)
@@ -165,14 +166,17 @@ impl Context {
             } else {
                 idle_interval
             };
-            match jobs.recv_timeout(waiting) {
+            // Poll on time even while jobs keep arriving (RTT reads the target
+            // continuously), so halts are noticed whatever else the session is doing.
+            let due = waiting.saturating_sub(last_poll.elapsed());
+            match jobs.recv_timeout(due) {
                 Ok(job) => job(&mut self),
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.lost.is_none() {
-                        let _ = self.poll();
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if polling && self.lost.is_none() && last_poll.elapsed() >= waiting {
+                let _ = self.poll();
+                last_poll = Instant::now();
             }
         }
         if self.lost.is_none() {

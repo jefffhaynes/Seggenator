@@ -31,6 +31,7 @@ pub static METHODS: &[MethodInfo] = &[
     MethodInfo::of::<var::VarInspect>(),
     MethodInfo::of::<var::VarSet>(),
     MethodInfo::of::<sym::SymLookup>(),
+    MethodInfo::of::<sym::SymSource>(),
     MethodInfo::of::<flash::FlashProgram>(),
     MethodInfo::of::<rtt::RttRead>(),
     MethodInfo::of::<rtt::RttQuery>(),

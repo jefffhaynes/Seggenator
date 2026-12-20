@@ -56,3 +56,45 @@ pub struct SymbolInfo {
 }
 
 method!(SymLookup => "sym.lookup", Observe, Reply<Symbols>, "Find symbols by name, pattern, file:line or address.", idempotent = true);
+
+/// Read lines of one of the firmware's source files, for showing code around a location.
+/// Name the file as locations do ("main.c", or a longer path suffix such as "src/main.c");
+/// the server finds it through the image's debug information and reads it from disk.
+/// At most 200 lines per call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SymSource {
+    /// The session. May be left out when exactly one session is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionHandle>,
+    /// The file, as named in a location: a file name or a path suffix.
+    pub file: String,
+    /// First line to return, counted from 1.
+    #[serde(default = "first_line")]
+    pub from_line: u32,
+    /// Last line to return. Left out, 50 lines are returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_line: Option<u32>,
+}
+
+fn first_line() -> u32 {
+    1
+}
+
+/// Lines of a source file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceLines {
+    /// The path the server read.
+    pub path: String,
+    /// Line number of the first entry of `lines`.
+    pub from_line: u32,
+    /// The lines' text, without line endings.
+    pub lines: Vec<String>,
+    /// Lines in the whole file.
+    pub total_lines: u32,
+    /// Whether the file goes on after the last line returned.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub more: bool,
+}
+
+method!(SymSource => "sym.source", Observe, Reply<SourceLines>, "Read lines of a firmware source file.", idempotent = true);

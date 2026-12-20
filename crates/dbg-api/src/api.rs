@@ -205,7 +205,8 @@ pub trait Hooks<S>: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
-    /// Runs after the handler with its outcome.
+    /// Runs after the handler with its outcome, and also after a refusal by
+    /// [`before`](Self::before), with that error as the outcome.
     fn after<'a>(
         &'a self,
         state: &'a S,
@@ -287,7 +288,11 @@ impl<S: Clone + Send + Sync + 'static> Router<S> {
                         ctx: &ctx,
                         params: &params,
                     };
-                    hooks.before(&state, &info).await?;
+                    if let Err(refusal) = hooks.before(&state, &info).await {
+                        let outcome = Err(refusal);
+                        hooks.after(&state, &info, &outcome).await;
+                        return outcome;
+                    }
                     let outcome = match handler(state.clone(), ctx.clone(), typed).await {
                         Ok(output) => serde_json::to_value(output).map_err(|e| {
                             ApiError::internal(format!(

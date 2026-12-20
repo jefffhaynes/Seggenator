@@ -5001,6 +5001,68 @@
       ],
       "type": "object"
     },
+    "SourceLinesReply": {
+      "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
+      "properties": {
+        "from_line": {
+          "description": "Line number of the first entry of `lines`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "The lines' text, without line endings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "Whether the file goes on after the last line returned.",
+          "type": "boolean"
+        },
+        "next": {
+          "description": "Calls that would likely help next, most useful first. Callers may ignore them.",
+          "items": {
+            "$ref": "#/$defs/Next"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The path the server read.",
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking."
+        },
+        "summary": {
+          "description": "One or two plain sentences saying what happened, for people and agents alike.",
+          "type": "string"
+        },
+        "total_lines": {
+          "description": "Lines in the whole file.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "summary",
+        "path",
+        "from_line",
+        "lines",
+        "total_lines"
+      ],
+      "type": "object"
+    },
     "State": {
       "description": "Where a session's target is now. Small by design: a few hundred bytes at most.",
       "properties": {
@@ -5359,6 +5421,47 @@
       },
       "required": [
         "query"
+      ],
+      "type": "object"
+    },
+    "SymSource": {
+      "additionalProperties": false,
+      "description": "Read lines of one of the firmware's source files, for showing code around a location. Name the file as locations do (\"main.c\", or a longer path suffix such as \"src/main.c\"); the server finds it through the image's debug information and reads it from disk. At most 200 lines per call.",
+      "properties": {
+        "file": {
+          "description": "The file, as named in a location: a file name or a path suffix.",
+          "type": "string"
+        },
+        "from_line": {
+          "default": 1,
+          "description": "First line to return, counted from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionHandle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session. May be left out when exactly one session is open."
+        },
+        "to_line": {
+          "description": "Last line to return. Left out, 50 lines are returned.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file"
       ],
       "type": "object"
     },
@@ -6295,6 +6398,19 @@
         "$ref": "#/$defs/SymbolsReply"
       },
       "summary": "Find symbols by name, pattern, file:line or address.",
+      "tier": "observe"
+    },
+    {
+      "description": "Read lines of one of the firmware's source files, for showing code around a location. Name the file as locations do (\"main.c\", or a longer path suffix such as \"src/main.c\"); the server finds it through the image's debug information and reads it from disk. At most 200 lines per call.",
+      "idempotent": true,
+      "name": "sym.source",
+      "params": {
+        "$ref": "#/$defs/SymSource"
+      },
+      "result": {
+        "$ref": "#/$defs/SourceLinesReply"
+      },
+      "summary": "Read lines of a firmware source file.",
       "tier": "observe"
     },
     {
