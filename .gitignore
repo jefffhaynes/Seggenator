@@ -22,3 +22,4 @@ hardware/**/gerbers/
 
 # Release packages built by packaging/*/package.*
 /dist/
+__pycache__/

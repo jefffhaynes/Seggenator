@@ -98,9 +98,31 @@ def stop_daemons_on(endpoint):
 
 
 def run(dbg, *args, env=None):
-    return subprocess.run(
-        [dbg, *args], capture_output=True, text=True, timeout=TIMEOUT, env=env
+    """Runs dbg to the end of its output and returns the result.
+
+    Fails rather than waits when the output stays open: subprocess.run would wait forever on
+    Windows after a timeout, for the end of output that a program dbg started still holds.
+    """
+    process = subprocess.Popen(
+        [dbg, *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
     )
+    try:
+        stdout, stderr = process.communicate(timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        exited = process.poll() is not None
+        process.kill()
+        if exited:
+            fail(
+                f"dbg {' '.join(args)} exited, but its output was still open {TIMEOUT:.0f} s"
+                " later: a program it started holds on to it"
+            )
+        fail(f"dbg {' '.join(args)} did not finish in {TIMEOUT:.0f} s")
+    return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
 def check_version(dbg):

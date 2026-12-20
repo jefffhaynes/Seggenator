@@ -106,6 +106,8 @@ jobs:
             nfpm_arch: arm64
             nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
     runs-on: ${{ matrix.runner }}
+    # A hung step otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -130,6 +132,7 @@ jobs:
       - name: Package
         run: packaging/linux/package.sh "$VERSION" ${{ matrix.target }} dist
       - name: Test the .deb, installed
+        timeout-minutes: 15
         run: |
           sudo apt-get install -y "./dist/dbg_${VERSION}_${{ matrix.deb_arch }}.deb" desktop-file-utils
           test -f /usr/lib/udev/rules.d/60-dbg.rules
@@ -138,6 +141,7 @@ jobs:
           sudo apt-get remove -y dbg
           test ! -e /usr/bin/dbg
       - name: Test the .rpm, installed on Fedora
+        timeout-minutes: 15
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src fedora:latest sh -euc '
             dnf install -y -q /usr/bin/udevadm /usr/bin/pkill python3 /src/dist/dbg-*.rpm
@@ -145,6 +149,7 @@ jobs:
             python3 -I packaging/smoke_test.py /usr/bin/dbg
           '
       - name: Test the archive's install.sh
+        timeout-minutes: 15
         run: |
           mkdir -p "$RUNNER_TEMP/archive"
           tar -xzf "dist/dbg-$VERSION-${{ matrix.arch }}-linux.tar.gz" -C "$RUNNER_TEMP/archive"
@@ -161,6 +166,8 @@ jobs:
     name: macOS universal
     needs: [version, app]
     runs-on: macos-latest
+    # A hung step otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -181,6 +188,7 @@ jobs:
       - name: Package
         run: packaging/macos/package.sh "$VERSION" dist
       - name: Test the .pkg, installed
+        timeout-minutes: 15
         run: |
           sudo installer -pkg "dist/dbg-$VERSION-macos-universal.pkg" -target /
           test "$(readlink /usr/local/bin/dbg)" = /Applications/dbg.app/Contents/MacOS/dbg
@@ -190,6 +198,7 @@ jobs:
           plutil -lint /Applications/dbg.app/Contents/Info.plist
           python3 -I packaging/smoke_test.py /usr/local/bin/dbg
       - name: Test the Intel half under Rosetta
+        timeout-minutes: 15
         run: |
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
             arch -x86_64 /usr/local/bin/dbg --version
@@ -206,6 +215,8 @@ jobs:
     name: Windows x86_64
     needs: [version, app]
     runs-on: windows-latest
+    # A hung step otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # Link the C runtime statically, so dbg runs on machines without the Visual C++
@@ -229,6 +240,7 @@ jobs:
       - name: Package
         run: packaging\windows\package.ps1 -Version $env:VERSION -Target x86_64-pc-windows-msvc -OutDir dist
       - name: Test the .msi, installed and uninstalled
+        timeout-minutes: 15
         run: |
           $msi = (Resolve-Path "dist\dbg-$env:VERSION-x86_64-windows.msi").Path
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /l*v install.log"
