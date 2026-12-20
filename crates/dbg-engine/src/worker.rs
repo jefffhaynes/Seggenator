@@ -473,6 +473,7 @@ impl Context {
         track.run = RunState::Halted;
         track.reason = Some(reason);
         track.pc = Some(u64::from(pc));
+        self.rearm_restored_soft_breakpoints();
         if notify {
             self.emit(EventKind::Halted {
                 core: CoreId(index as u8),
@@ -947,12 +948,52 @@ impl Context {
         }
     }
 
+    /// Checks software breakpoints after the firmware ran, which may have written over
+    /// their `BKPT`s: start-up code copies functions that run from RAM into place after
+    /// every reset. A breakpoint whose original instruction was written back is armed
+    /// again. One whose halfword now holds anything else is forgotten, since it no longer
+    /// marks the instruction it was set on, and writing a `BKPT` there could corrupt
+    /// data. Best effort: memory that cannot be read or written is left alone.
+    fn rearm_restored_soft_breakpoints(&mut self) {
+        let breakpoints: Vec<(u64, u16)> = self
+            .soft_breakpoints
+            .iter()
+            .map(|(&a, &o)| (a, o))
+            .collect();
+        for (address, original) in breakpoints {
+            let Ok(mut memory) = self.target.memory() else {
+                return;
+            };
+            let mut now = [0u8; 2];
+            if memory.read_bytes(address, &mut now).is_err() {
+                continue;
+            }
+            let now = u16::from_le_bytes(now);
+            if now == BKPT {
+                continue;
+            }
+            if now == original {
+                let _ = memory.write_bytes(address, &BKPT.to_le_bytes());
+            } else {
+                self.soft_breakpoints.remove(&address);
+            }
+        }
+    }
+
     /// Shows the original instructions in place of software breakpoints in `data`, read
-    /// from `address`.
+    /// from `address`. A halfword read whole that no longer holds a `BKPT` (the firmware
+    /// wrote over it while running) is shown as it is.
     fn hide_soft_breakpoints(&self, address: u64, data: &mut [u8]) {
         let len = data.len() as u64;
         let first = address.saturating_sub(1);
         for (&at, &original) in self.soft_breakpoints.range(first..address + len) {
+            let whole = at >= address && at + 2 <= address + len;
+            if whole {
+                let offset = (at - address) as usize;
+                if u16::from_le_bytes([data[offset], data[offset + 1]]) != BKPT {
+                    continue;
+                }
+            }
             let bytes = original.to_le_bytes();
             for (offset, i) in halfword_overlap(address, len, at) {
                 data[offset] = bytes[i];

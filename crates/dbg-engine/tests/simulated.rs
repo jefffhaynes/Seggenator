@@ -225,6 +225,40 @@ async fn ram_breakpoints_beyond_the_fpb_are_software_and_hidden_from_reads() {
     assert!(session.breakpoints(CORE).await.unwrap().is_empty());
 }
 
+/// Start-up code copies functions that run from RAM into place after every reset, over
+/// any software breakpoint in them. The engine arms such a breakpoint again at the next
+/// halt when the same instruction was copied back, and forgets it when anything else was.
+#[tokio::test]
+async fn ram_breakpoints_overwritten_by_the_firmware_are_rearmed_or_forgotten() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let at = 0x2000_0100u64;
+    let other = 0x2000_0180u64;
+    {
+        let mut sim = sim.sim.lock();
+        // `nop; bx lr` at both.
+        sim.poke(at as u32, 0x4770_BF00);
+        sim.poke(other as u32, 0x4770_BF00);
+    }
+    let bp = session.set_breakpoint(CORE, at).await.unwrap();
+    session.set_breakpoint(CORE, other).await.unwrap();
+    session.resume(CORE).await.unwrap();
+    {
+        // While it runs, the firmware copies the same code over the first breakpoint and
+        // puts data over the second.
+        let mut sim = sim.sim.lock();
+        sim.poke(at as u32, 0x4770_BF00);
+        sim.poke(other as u32, 0x1234_5678);
+    }
+    // Reads while it runs show what is there.
+    assert_eq!(session.read_words(other, 1).await.unwrap(), [0x1234_5678]);
+    session.halt(CORE).await.unwrap();
+    assert_eq!(sim.sim.lock().peek(at as u32), 0x4770_BE00, "armed again");
+    assert_eq!(sim.sim.lock().peek(other as u32), 0x1234_5678, "data kept");
+    assert_eq!(session.breakpoints(CORE).await.unwrap(), [bp]);
+    assert_eq!(session.read_words(at, 1).await.unwrap(), [0x4770_BF00]);
+}
+
 #[tokio::test]
 async fn closing_the_session_removes_software_breakpoints() {
     let engine = engine();
