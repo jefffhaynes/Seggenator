@@ -5,9 +5,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, CircleAlert, CirclePause, Flag, RotateCcw, Unplug, Zap } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { formatTime, type TimeMode } from "../../lib/format";
-import { indexOfSorted } from "../../lib/sorted";
+import { countBelow, indexOfSorted } from "../../lib/sorted";
 import type { RttLine } from "../../api/generated";
-import { buffer, type Row } from "../../store/rtt";
+import { buffer, toRow, type Row } from "../../store/rtt";
 
 const LEVEL_LABEL: Record<string, string> = {
   trace: "TRACE",
@@ -130,15 +130,18 @@ const LogRow = memo(function LogRow(p: RowProps) {
       data-abs={p.abs}
     >
       <span className="t">{time}</span>
-      {p.showChannel && (
-        <span className="ch" style={{ "--ch": channelColor(row.channel) } as React.CSSProperties} title={p.channelName}>
-          {row.channel}
-          {row.terminal ? `·${row.terminal}` : ""}
-        </span>
-      )}
+      {p.showChannel &&
+        (row.channel >= 0 ? (
+          <span className="ch" style={{ "--ch": channelColor(row.channel) } as React.CSSProperties} title={p.channelName}>
+            {row.channel}
+            {row.terminal ? `·${row.terminal}` : ""}
+          </span>
+        ) : (
+          <span className="ch none" aria-hidden="true" />
+        ))}
       <span className="lvl">{row.kind === "sent" ? "SENT" : level ? (LEVEL_LABEL[level] ?? level.toUpperCase()) : ""}</span>
       {row.module ? <span className="mod">{row.module}</span> : null}
-      <span className="msg">{highlight(row.text, p.highlights, p.currentHit)}</span>
+      <span className="msg">{highlight(row.message ?? row.text, p.highlights, p.currentHit)}</span>
     </div>
   );
 });
@@ -211,6 +214,23 @@ export function LogList({
     requestAnimationFrame(() => (programmatic.current = false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [follow, visible.length, version, wrap]);
+
+  // When the buffer drops its oldest rows to stay within its limit, the rows above the view
+  // go and everything below moves up; move the scroll position up as much, so a person
+  // reading back keeps their place.
+  const shown = useRef({ base: buffer.base, visible });
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = { base: buffer.base, visible };
+    const el = scrollRef.current;
+    if (!el || follow || buffer.base === before.base) return;
+    const removed = countBelow(before.visible, buffer.base);
+    if (removed > 0) {
+      programmatic.current = true;
+      el.scrollTop = Math.max(0, el.scrollTop - removed * ROW_HEIGHT);
+      requestAnimationFrame(() => (programmatic.current = false));
+    }
+  }, [visible, follow]);
 
   // Bring the current search hit into view.
   useEffect(() => {
@@ -359,7 +379,7 @@ export function ResultRow({
   return (
     <div onClick={onClick} className="result">
       <LogRow
-        row={{ ...line, channel: line.channel ?? -1 }}
+        row={toRow(line)}
         abs={-1}
         timeMode={timeMode === "delta" ? "clock" : timeMode}
         originUs={buffer.originUs}

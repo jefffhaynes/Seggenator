@@ -17,3 +17,15 @@ export function indexOfSorted(sorted: readonly number[], value: number): number 
   }
   return -1;
 }
+
+/** How many entries of `sorted`, an ascending array, are less than `value`. */
+export function countBelow(sorted: readonly number[], value: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}

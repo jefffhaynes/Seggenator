@@ -22,12 +22,15 @@ import {
   X,
   ArrowDownToLine,
   Hand,
+  LoaderCircle,
+  Zap,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ResetMode, StepMode } from "./api/generated";
 import { RpcError } from "./api/rpc";
 import { hex32, location, plural } from "./lib/format";
 import { api, refreshProbes, selectSession, useApp, type View } from "./store/app";
+import { flash, useFlash } from "./store/flash";
 import { useTheme } from "./theme";
 import { IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, useHotkey } from "./ui";
 
@@ -52,6 +55,7 @@ export function TopBar() {
       <span className="divider-v" />
       <StatePill />
       <RunControls />
+      <FlashAgain />
       <LeaseChip />
       <span className="spacer" />
       <IconButton
@@ -120,6 +124,12 @@ function haltText(state: NonNullable<ReturnType<typeof useApp.getState>["state"]
       return "reset vector";
     case "request":
       return "paused";
+    case "rtt_match":
+      return "RTT line matched";
+    case "condition":
+      return `${r.expression} met`;
+    case "timeout":
+      return "timed out";
     default:
       return r.kind.replace("_", " ");
   }
@@ -228,6 +238,37 @@ export function RunControls() {
   );
 }
 
+/** Flashes the file chosen in the Flash view again, from any view. */
+function FlashAgain() {
+  const source = useFlash((s) => s.source);
+  const run = useFlash((s) => s.run);
+  const session = useApp((s) => s.session);
+  const setView = useApp((s) => s.setView);
+  const running = run?.state === "running";
+  useHotkey(
+    "F8",
+    (e) => {
+      e.preventDefault();
+      if (!source) setView("flash");
+      else if (session && !running) void flash();
+    },
+    [source, session, running],
+  );
+  if (!source) return null;
+  return (
+    <IconButton
+      label={running ? `Flashing ${source.name}: ${run.stage}` : `Flash ${source.name}`}
+      shortcut="F8"
+      className="flash-again"
+      data-running={running}
+      disabled={!session}
+      onClick={() => (running ? setView("flash") : void flash())}
+    >
+      {running ? <LoaderCircle size={16} className="spin" /> : <Zap size={16} />}
+    </IconButton>
+  );
+}
+
 function LeaseChip() {
   // The server names a holder only when it is another client.
   const state = useApp((s) => s.state);
@@ -246,8 +287,9 @@ function LeaseChip() {
 const NAV: Array<{ view: View; label: string; icon: React.ReactNode; key: string }> = [
   { view: "console", label: "Console", icon: <TerminalSquare size={20} />, key: "1" },
   { view: "debug", label: "Debug", icon: <Bug size={20} />, key: "2" },
-  { view: "probes", label: "Probes", icon: <Cpu size={20} />, key: "3" },
-  { view: "activity", label: "Activity", icon: <Activity size={20} />, key: "4" },
+  { view: "flash", label: "Flash", icon: <Zap size={20} />, key: "3" },
+  { view: "probes", label: "Probes", icon: <Cpu size={20} />, key: "4" },
+  { view: "activity", label: "Activity", icon: <Activity size={20} />, key: "5" },
 ];
 
 export function NavRail() {

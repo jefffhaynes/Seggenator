@@ -398,7 +398,11 @@ export function useHotkey(key: string, fn: (e: globalThis.KeyboardEvent) => void
     const onKey = (e: globalThis.KeyboardEvent) => {
       const target = e.target as HTMLElement;
       const typing = target.closest("input, textarea, select, [contenteditable=true]");
-      const combo = [e.ctrlKey || e.metaKey ? "Mod" : "", e.shiftKey ? "Shift" : "", e.altKey ? "Alt" : "", e.key]
+      // A punctuation key such as "/" takes Shift on some layouts (Shift+7 on a German one),
+      // so Shift does not count for it.
+      const punctuation = e.key.length === 1 && !/[\p{L}\p{N}]/u.test(e.key);
+      const shift = e.shiftKey && !punctuation;
+      const combo = [e.ctrlKey || e.metaKey ? "Mod" : "", shift ? "Shift" : "", e.altKey ? "Alt" : "", e.key]
         .filter(Boolean)
         .join("+");
       if (combo !== key) return;

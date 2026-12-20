@@ -1,16 +1,14 @@
-// Probes and targets: what is plugged in, target voltage, and sessions. Opening, closing,
-// loading an image for symbols, and flashing.
+// Probes and targets: what is plugged in, target voltage, and sessions: opening and closing
+// them. Flashing and loading symbols are in the Flash view.
 
 import { Cable, Cpu, FileCode2, Plug, RefreshCw, Zap } from "lucide-react";
 import { useState } from "react";
-import type { JobState } from "../api/generated";
-import { RpcError } from "../api/rpc";
 import { plural } from "../lib/format";
-import { api, refreshProbes, refreshStatus, selectSession, sleep, useApp } from "../store/app";
+import { api, refreshProbes, selectSession, useApp } from "../store/app";
 import { Empty, IconButton } from "../ui";
 
 export function Probes() {
-  const { probes, probesLoaded, session, status, setView } = useApp();
+  const { probes, probesLoaded, session, setView } = useApp();
   const [chip, setChip] = useState("");
   const [image, setImage] = useState(() => localStorage.getItem("dbg-image") ?? "");
   const [busy, setBusy] = useState<string>();
@@ -158,79 +156,34 @@ export function Probes() {
         </div>
       )}
 
-      {session && <ImageCard key={session} currentPath={status?.image?.path} />}
+      {session && <FirmwareCard />}
     </div>
   );
 }
 
-function ImageCard({ currentPath }: { currentPath?: string }) {
-  const [path, setPath] = useState(currentPath ?? localStorage.getItem("dbg-image") ?? "");
-  const [flash, setFlash] = useState<{ state: JobState; fraction: number; stage: string; summary: string }>();
+/** The session's firmware image, with the way to the Flash view to change it. */
+function FirmwareCard() {
   const status = useApp((s) => s.status);
-
-  const load = async () => {
-    try {
-      const r = await api("session.load_image", { path });
-      localStorage.setItem("dbg-image", path);
-      useApp.getState().toast({ tone: "success", title: r.summary });
-      await refreshStatus();
-    } catch {
-      // Shown as a toast.
-    }
-  };
-
-  const program = async () => {
-    setFlash({ state: "running", fraction: 0, stage: "starting", summary: "Starting…" });
-    try {
-      let r = await api("flash.program", { image: path || null, then: "run", verify: true, wait_ms: 500 });
-      setFlash({ state: r.job_state, fraction: r.progress?.fraction ?? 0, stage: r.progress?.stage ?? "", summary: r.summary });
-      while (r.job_state === "running") {
-        await sleep(300);
-        const j = await api("job.status", { job: r.job });
-        setFlash({ state: j.job_state, fraction: j.progress?.fraction ?? 0, stage: j.progress?.stage ?? "", summary: j.summary });
-        if (j.job_state !== "running") break;
-      }
-      await refreshStatus();
-    } catch (e) {
-      setFlash({ state: "failed", fraction: 0, stage: "", summary: e instanceof RpcError ? e.message : String(e) });
-    }
-  };
-
+  const setView = useApp((s) => s.setView);
+  const image = status?.image;
   return (
     <article className="card" style={{ marginTop: 16 }}>
       <h3>
         <FileCode2 size={16} /> Firmware image
+        {image && (
+          <span className={`badge${image.status === "differs" ? " warn" : image.status === "matches" ? " accent" : ""}`}>
+            {image.status === "matches" ? "matches flash" : image.status === "differs" ? "differs from flash" : image.status}
+          </span>
+        )}
       </h3>
-      <p className="meta">
-        {status?.image
-          ? `${status.image.path} · ${status.image.status === "matches" ? "matches flash" : status.image.status === "differs" ? "differs from flash" : status.image.status}`
-          : "No image loaded: answers carry addresses without names."}
+      <p className="meta mono" style={{ overflowWrap: "anywhere" }}>
+        {image ? image.path : <span style={{ fontFamily: "var(--font)" }}>No image loaded: answers carry addresses without names.</span>}
       </p>
-      <div className="row-form" style={{ padding: "10px 0 0" }}>
-        <input
-          className="input mono"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-          placeholder="/path/to/firmware.elf"
-          aria-label="Firmware ELF path"
-          style={{ flex: 1 }}
-        />
-        <button type="button" className="btn" disabled={!path} onClick={() => void load()}>
-          Load symbols
-        </button>
-        <button type="button" className="btn primary" disabled={!path || flash?.state === "running"} onClick={() => void program()}>
-          <Zap size={14} /> Flash and run
+      <div className="actions">
+        <button type="button" className="btn primary" onClick={() => setView("flash")}>
+          <Zap size={14} /> Flash or load symbols…
         </button>
       </div>
-      {flash && (
-        <div className="flash-progress">
-          <progress max={1} value={flash.state === "done" ? 1 : flash.fraction} />
-          <span className={flash.state === "failed" ? "err" : "faint"}>
-            {flash.stage && flash.state === "running" ? `${flash.stage} · ` : ""}
-            {flash.summary}
-          </span>
-        </div>
-      )}
     </article>
   );
 }

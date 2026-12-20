@@ -222,15 +222,33 @@ function fromRpcError(error: {
   });
 }
 
+let launch: URLSearchParams | undefined;
+
+/**
+ * What the URL that opened the app carried in its fragment: the token, and optionally the
+ * view to show first (`#token=…&view=flash`). Read once; the fragment is then removed from
+ * the address bar, which keeps the token out of screenshots and copied links.
+ */
+export function launchParams(loc: Location = window.location): URLSearchParams {
+  if (!launch) {
+    launch = new URLSearchParams(loc.hash.replace(/^#/, ""));
+    const token = launch.get("token");
+    if (token) {
+      sessionStorage.setItem("dbg-token", token);
+      history.replaceState(null, "", loc.pathname + loc.search);
+    }
+  }
+  return launch;
+}
+
+/** The launch token, which the server requires on the API socket and on file uploads. */
+export function appToken(): string {
+  return launchParams().get("token") ?? sessionStorage.getItem("dbg-token") ?? "";
+}
+
 /** The WebSocket URL for this page: the server that served it, with the launch token. */
 export function rpcUrlFromLocation(loc: Location = window.location): string {
-  const fromHash = new URLSearchParams(loc.hash.replace(/^#/, "")).get("token");
-  if (fromHash) {
-    sessionStorage.setItem("dbg-token", fromHash);
-    // Keep the token out of the address bar, screenshots and copied links.
-    history.replaceState(null, "", loc.pathname + loc.search);
-  }
-  const token = fromHash ?? sessionStorage.getItem("dbg-token") ?? "";
+  launchParams(loc);
   const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${loc.host}/rpc?token=${encodeURIComponent(token)}`;
+  return `${scheme}//${loc.host}/rpc?token=${encodeURIComponent(appToken())}`;
 }

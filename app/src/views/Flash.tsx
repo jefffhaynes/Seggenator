@@ -1,11 +1,13 @@
-// Flashing firmware, as a small stand-alone flasher: pick or drop an ELF (or type a path on
-// this computer), choose what happens after programming, and flash. The file is read again
-// on every flash, so "Flash again" (F8, also in the top bar) programs the latest build, and
-// with "Flash again when the file changes" each new build goes in by itself.
+// Flashing firmware, as a small stand-alone flasher: pick or drop an ELF, Intel HEX or raw
+// binary file (or type a path on this computer), choose what happens after programming, and
+// flash. The file is read again on every flash, so "Flash again" (F8, also in the top bar)
+// programs the latest build, and with "Flash again when the file changes" each new build
+// goes in by itself. The chip can also be erased.
 
 import {
   Bug,
   CircleAlert,
+  Eraser,
   CircleCheck,
   Cpu,
   FileCode2,
@@ -19,7 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import type { AfterFlash } from "../api/generated";
-import { canPickHandles, droppedFiles, FIRMWARE_EXTENSIONS, pickFirmware } from "../lib/files";
+import { canPickHandles, droppedFiles, FIRMWARE_EXTENSIONS, firmwareKind, pickFirmware } from "../lib/files";
 import { ago, byteSize } from "../lib/format";
 import { useApp } from "../store/app";
 import {
@@ -29,7 +31,9 @@ import {
   choosePath,
   chooseRecent,
   clearSource,
+  eraseChip,
   flash,
+  flashStart,
   forgetRecent,
   loadSymbols,
   useFlash,
@@ -37,6 +41,8 @@ import {
   type Source,
 } from "../store/flash";
 import { IconButton, Segmented } from "../ui";
+
+const KIND_LABEL = { elf: "ELF", hex: "Intel HEX", bin: "raw binary" } as const;
 
 const AFTER: Array<{ value: AfterFlash; label: string; title: string }> = [
   { value: "run", label: "Run", title: "Reset the target and let it run" },
@@ -59,6 +65,9 @@ export function Flash() {
   const { session, status, chip, state, setView } = useApp();
   const { source, run, recents } = useFlash();
   const running = run?.state === "running";
+  const [confirmErase, setConfirmErase] = useState(false);
+  const chipName = chip?.name ?? status?.chip?.name ?? "the target";
+  const kind = source ? firmwareKind(source.name) : undefined;
   const probe = useApp((s) => s.sessions.find((x) => x.session === s.session)?.probe);
 
   return (
@@ -68,7 +77,7 @@ export function Flash() {
         <p className="lede target-line">
           <Cpu size={14} />
           <span>
-            Programs <b>{chip?.name ?? status?.chip?.name ?? "the target"}</b>
+            Programs <b>{chipName}</b>
             {probe ? <> on {probe.replace(/^probe:/, "")}</> : null}
             {state?.vtref_v !== undefined && state?.vtref_v !== null ? (
               <>
@@ -109,15 +118,42 @@ export function Flash() {
         <button
           type="button"
           className="btn"
-          disabled={!source || !session || running}
+          disabled={!source || !session || running || kind !== "elf"}
           onClick={() => void loadSymbols()}
-          title="Use the file's symbols and source lines for a target that already runs it"
+          title={
+            kind === "elf"
+              ? "Use the file's symbols and source lines for a target that already runs it"
+              : "Only an ELF file carries symbols"
+          }
         >
           Load symbols only
         </button>
         {running && run?.job && (
           <button type="button" className="btn ghost" onClick={() => void cancelFlash()}>
             Cancel
+          </button>
+        )}
+        <span className="spacer" />
+        {confirmErase ? (
+          <span className="erase-confirm" role="group" aria-label="Confirm erasing">
+            Erase all flash on {chipName}?
+            <button
+              type="button"
+              className="btn danger"
+              onClick={() => {
+                setConfirmErase(false);
+                void eraseChip();
+              }}
+            >
+              Erase
+            </button>
+            <button type="button" className="btn ghost" onClick={() => setConfirmErase(false)}>
+              Keep it
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="btn ghost" disabled={!session || running} onClick={() => setConfirmErase(true)}>
+            <Eraser size={14} /> Erase chip…
           </button>
         )}
       </div>
@@ -160,9 +196,8 @@ function FilePicker({ source, disabled }: { source?: Source; disabled: boolean }
     droppedFiles(e.dataTransfer)
       .then(async ([first]) => {
         if (!first) return;
-        const name = first.name.toLowerCase();
-        if (!FIRMWARE_EXTENSIONS.some((x) => name.endsWith(x))) {
-          setProblem(`${first.name} is not an ELF file. The flasher takes ${FIRMWARE_EXTENSIONS.join(", ")} files built with the firmware.`);
+        if (!firmwareKind(first.name)) {
+          setProblem(`${first.name} is not a firmware image. The flasher takes ELF, Intel HEX and raw binary files (${FIRMWARE_EXTENSIONS.join(", ")}).`);
           return;
         }
         if (first instanceof File) await chooseFile(first);
@@ -208,10 +243,13 @@ function FilePicker({ source, disabled }: { source?: Source; disabled: boolean }
             </div>
             <div className="meta">
               {source.kind === "path" ? (
-                <span className="mono">{source.path}</span>
+                <>
+                  {KIND_LABEL[firmwareKind(source.name) ?? "elf"]} on this computer · <span className="mono">{source.path}</span>
+                </>
               ) : (
                 <>
-                  {facts ? `${byteSize(facts.size)} · built ${ago(facts.lastModified)}` : "Not read yet"}
+                  {KIND_LABEL[firmwareKind(source.name) ?? "elf"]} ·{" "}
+                  {facts ? `${byteSize(facts.size)} · built ${ago(facts.lastModified)}` : "not read yet"}
                   {source.kind === "file" && " · a copy taken when picked: choose it again after a rebuild"}
                 </>
               )}
@@ -228,8 +266,8 @@ function FilePicker({ source, disabled }: { source?: Source; disabled: boolean }
         <div className="drop-empty">
           <Upload size={26} className="faint" />
           <div>
-            <b>Drop a firmware ELF here</b>
-            <div className="meta">{FIRMWARE_EXTENSIONS.join(", ")} files, with debug information for source-level debugging</div>
+            <b>Drop a firmware file here</b>
+            <div className="meta">An ELF (with debug information, for source-level debugging), Intel HEX or raw binary file</div>
           </div>
           <button type="button" className="btn primary" onClick={() => void choose()}>
             <FolderOpen size={14} /> Choose file…
@@ -266,10 +304,30 @@ function FilePicker({ source, disabled }: { source?: Source; disabled: boolean }
 }
 
 function Options({ source }: { source?: Source }) {
-  const { then, verify, watch, set } = useFlash();
+  const { then, verify, watch, baseAddress, set } = useFlash();
+  // Subscribing to the chip draws the placeholder again once chip.info has answered.
+  const start = useApp((s) => (s.chip ? flashStart() : undefined));
   const canWatch = source?.kind === "handle";
+  const raw = source && firmwareKind(source.name) === "bin";
   return (
     <section className="flash-options" aria-label="Flash options">
+      {raw && (
+        <label className="option">
+          <span className="option-label">Load address</span>
+          <input
+            className="input mono"
+            style={{ width: 130 }}
+            value={baseAddress}
+            onChange={(e) => set({ baseAddress: e.target.value })}
+            placeholder={start ?? "0x08000000"}
+            spellCheck={false}
+            aria-describedby="base-help"
+          />
+          <span id="base-help" className="faint">
+            A raw binary has no addresses of its own.{start ? " Left empty, the start of flash." : ""}
+          </span>
+        </label>
+      )}
       <div className="option">
         <span className="option-label">After flashing</span>
         <Segmented label="After flashing" value={then} options={AFTER} onChange={(v) => set({ then: v })} />
@@ -300,6 +358,7 @@ function RunPanel({ run }: { run: FlashRun }) {
         </div>
         <progress max={1} value={run.fraction} aria-label={`Flashing ${run.name}: ${run.stage}, ${pct}%`} />
         {run.trigger === "file changed" && <p className="faint">Started because {run.name} changed on disk.</p>}
+        {run.action === "erase" && <p className="faint">Erasing all flash on {run.name}.</p>}
       </section>
     );
   }
@@ -308,22 +367,61 @@ function RunPanel({ run }: { run: FlashRun }) {
       <section className="card flash-run" data-tone="error" role="alert">
         <h3>
           <CircleAlert size={18} />
-          {run.state === "cancelled" ? `Cancelled flashing ${run.name}` : `Could not flash ${run.name}`}
+          {run.action === "erase"
+            ? run.state === "cancelled"
+              ? `Cancelled erasing ${run.name}`
+              : `Could not erase ${run.name}`
+            : run.state === "cancelled"
+              ? `Cancelled flashing ${run.name}`
+              : `Could not flash ${run.name}`}
         </h3>
-        <p>{run.state === "cancelled" ? "Flash may be partly programmed. Flash again before running the target." : run.error}</p>
+        <p>
+          {run.state === "cancelled"
+            ? run.action === "erase"
+              ? "Flash may be partly erased."
+              : "Flash may be partly programmed. Flash again before running the target."
+            : run.error}
+        </p>
         {run.hint && <p className="faint">{run.hint}</p>}
       </section>
     );
   }
   const r = run.result ?? {};
   const seconds = (r.duration_ms ?? (run.finishedAt ?? run.startedAt) - run.startedAt) / 1000;
+  if (run.action === "erase") {
+    return (
+      <section className="card flash-run" data-tone="success" aria-live="polite">
+        <h3>
+          <CircleCheck size={18} />
+          Erased {r.erased === "all" || !r.erased ? `all flash on ${run.name}` : r.erased}
+          <span className="faint when">{new Date(run.finishedAt ?? run.startedAt).toLocaleTimeString()}</span>
+        </h3>
+        <dl className="stats">
+          <div>
+            <dt>Sectors erased</dt>
+            <dd>{r.erased === "all" ? "All, at once" : (r.sectors_erased ?? "—")}</dd>
+          </div>
+          <div>
+            <dt>Time</dt>
+            <dd>{seconds.toFixed(1)} s</dd>
+          </div>
+        </dl>
+        <p className="faint then">The core is halted. Flash firmware before running it.</p>
+      </section>
+    );
+  }
   const speed = r.bytes && seconds > 0 ? r.bytes / seconds : undefined;
   const failedVerify = r.verified === false;
+  const unchanged = r.bytes === 0 && !r.sectors_erased && !!r.sectors_skipped;
   return (
     <section className="card flash-run" data-tone={failedVerify ? "error" : "success"} aria-live="polite">
       <h3>
         {failedVerify ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
-        {failedVerify ? `Flashed ${run.name}, but verification failed` : `Flashed ${run.name}`}
+        {failedVerify
+          ? `Flashed ${run.name}, but verification failed`
+          : unchanged
+            ? `${run.name} is already in flash: nothing to program`
+            : `Flashed ${run.name}`}
         <span className="faint when">{new Date(run.finishedAt ?? run.startedAt).toLocaleTimeString()}</span>
       </h3>
       <dl className="stats">

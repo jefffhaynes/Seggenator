@@ -7,9 +7,9 @@
 // path it answers to flash.program. A path typed by the person goes to the server as is.
 
 import { create } from "zustand";
-import type { AfterFlash, ConfirmationRequest, FlashOutcomeReply, FlashProgram, JobInfoReply, JobState } from "../api/generated";
+import type { AfterFlash, ConfirmationRequest, FlashOutcomeReply, JobInfoReply, JobState, MethodName, Methods } from "../api/generated";
 import { RpcError, appToken } from "../api/rpc";
-import { canRead } from "../lib/files";
+import { canRead, firmwareKind } from "../lib/files";
 import { kv } from "../lib/kv";
 import { api, refreshStatus, sleep, useApp } from "./app";
 
@@ -28,8 +28,10 @@ export interface FileFacts {
   lastModified: number;
 }
 
-/** A finished flash job's result, as the server reports it. */
+/** A finished flash or erase job's result, as the server reports it. */
 export interface FlashResult {
+  /** What an erase erased: "all", or a range such as "0x08004000..0x08008000". */
+  erased?: string;
   bytes?: number;
   sectors_erased?: number;
   sectors_skipped?: number;
@@ -39,6 +41,8 @@ export interface FlashResult {
 }
 
 export interface FlashRun {
+  action: "flash" | "erase";
+  /** The file flashed, or the chip for an erase. */
   name: string;
   state: JobState;
   /** What is happening now, such as "uploading", "erasing" or "programming". */
@@ -74,9 +78,11 @@ interface FlashStore {
   verify: boolean;
   /** Flash again whenever the picked file changes on disk. */
   watch: boolean;
+  /** Where a raw binary goes, as typed, such as "0x08000000". Empty means the start of flash. */
+  baseAddress: string;
   run?: FlashRun;
   recents: Recent[];
-  set(patch: Partial<Pick<FlashStore, "then" | "verify" | "watch">>): void;
+  set(patch: Partial<Pick<FlashStore, "then" | "verify" | "watch" | "baseAddress">>): void;
 }
 
 const RECENTS_KEY = "dbg-flash-recent";
@@ -92,12 +98,13 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-const savedOptions = loadJson(OPTIONS_KEY, { then: "run" as AfterFlash, verify: true, watch: false });
+const savedOptions = loadJson(OPTIONS_KEY, { then: "run" as AfterFlash, verify: true, watch: false, baseAddress: "" });
 
 export const useFlash = create<FlashStore>((set, get) => ({
   then: savedOptions.then,
   verify: savedOptions.verify,
   watch: savedOptions.watch,
+  baseAddress: savedOptions.baseAddress,
   recents: (() => {
     try {
       return JSON.parse(localStorage.getItem(RECENTS_KEY) ?? "[]") as Recent[];
@@ -107,8 +114,8 @@ export const useFlash = create<FlashStore>((set, get) => ({
   })(),
   set(patch) {
     set(patch);
-    const { then, verify, watch } = get();
-    localStorage.setItem(OPTIONS_KEY, JSON.stringify({ then, verify, watch }));
+    const { then, verify, watch, baseAddress } = get();
+    localStorage.setItem(OPTIONS_KEY, JSON.stringify({ then, verify, watch, baseAddress }));
   },
 }));
 
@@ -240,14 +247,22 @@ async function imagePath(source: Source, ask: boolean): Promise<string> {
   }
 }
 
+/** The start of the chip's first flash region, as the chip describes it. */
+export function flashStart(): string | undefined {
+  const region = useApp.getState().chip?.memory.find((m) => m.kind === "flash");
+  return region === undefined ? undefined : String(region.start);
+}
+
+type FlashMethod = Extract<MethodName, "flash.program" | "flash.erase">;
+
 /**
- * Calls flash.program. When the image covers memory the chip guards, such as option bytes,
- * the server asks a person first: the confirmation dialog shows the request, and the call is
- * repeated with the person's answer.
+ * Calls flash.program or flash.erase. When the work touches memory the chip guards, such as
+ * option bytes, the server asks a person first: the confirmation dialog shows the request,
+ * and the call is repeated with the person's answer.
  */
-async function program(params: FlashProgram): Promise<FlashOutcomeReply> {
+async function program<M extends FlashMethod>(method: M, params: Methods[M]["params"]): Promise<FlashOutcomeReply> {
   try {
-    return await api("flash.program", params, { quiet: true });
+    return await api(method, params, { quiet: true });
   } catch (e) {
     if (!(e instanceof RpcError) || e.kind !== "confirmation_required") throw e;
     const request = e.details as ConfirmationRequest;
@@ -258,8 +273,8 @@ async function program(params: FlashProgram): Promise<FlashOutcomeReply> {
       const { pending } = await api("confirm.list", {}, { quiet: true });
       if (!pending.some((p) => p.confirmation === request.confirmation)) break;
     }
-    const confirmed = { ...params, _meta: { confirmation: request.confirmation } } as FlashProgram;
-    return api("flash.program", confirmed, { quiet: true });
+    const confirmed = { ...params, _meta: { confirmation: request.confirmation } } as Methods[M]["params"];
+    return api(method, confirmed, { quiet: true });
   }
 }
 
@@ -285,9 +300,48 @@ function remember(source: Source, outcome: string) {
   localStorage.setItem(RECENTS_KEY, JSON.stringify(recents));
 }
 
+/** Follows a flash or erase job until it ends, showing its progress. */
+async function follow(job: string): Promise<JobInfoReply> {
+  update({ job });
+  while (true) {
+    const info = await api("job.status", { job }, { quiet: true });
+    update({
+      state: info.job_state,
+      stage: info.progress?.stage ?? (info.job_state === "running" ? "starting" : ""),
+      fraction: info.job_state === "done" ? 1 : (info.progress?.fraction ?? 0),
+      message: info.progress?.message ?? undefined,
+    });
+    if (info.job_state !== "running") return info;
+    await sleep(200);
+  }
+}
+
+/** Records how a job ended. */
+function finish(info: JobInfoReply): FlashResult | undefined {
+  const result = info.result as FlashResult | undefined;
+  update({
+    finishedAt: Date.now(),
+    result,
+    error: info.job_state === "failed" ? (info.error?.message ?? "The job failed.") : undefined,
+    hint: info.error?.hint ?? undefined,
+  });
+  return result;
+}
+
+function failed(e: unknown) {
+  const message = e instanceof Error ? e.message : String(e);
+  update({
+    state: "failed",
+    finishedAt: Date.now(),
+    error: message,
+    hint: e instanceof RpcError ? (e.hint ?? undefined) : undefined,
+  });
+  return message;
+}
+
 /** Flashes the chosen file into the current session's target. */
 export async function flash(trigger: FlashRun["trigger"] = "person") {
-  const { source, then, verify } = useFlash.getState();
+  const { source, then, verify, baseAddress } = useFlash.getState();
   if (!source || isFlashing()) return;
   const app = useApp.getState();
   if (!app.session) {
@@ -295,53 +349,48 @@ export async function flash(trigger: FlashRun["trigger"] = "person") {
     return;
   }
   useFlash.setState({
-    run: { name: source.name, state: "running", stage: "starting", fraction: 0, trigger, startedAt: Date.now() },
+    run: { action: "flash", name: source.name, state: "running", stage: "starting", fraction: 0, trigger, startedAt: Date.now() },
   });
   try {
     const image = await imagePath(source, trigger === "person");
     update({ stage: "starting", message: undefined });
-    const r = await program({ image, then, verify, wait_ms: 0 });
-    update({ job: r.job });
-    let job: JobInfoReply | undefined;
-    while (true) {
-      job = await api("job.status", { job: r.job }, { quiet: true });
-      update({
-        state: job.job_state,
-        stage: job.progress?.stage ?? (job.job_state === "running" ? "starting" : ""),
-        fraction: job.job_state === "done" ? 1 : (job.progress?.fraction ?? 0),
-        message: job.progress?.message ?? undefined,
-      });
-      if (job.job_state !== "running") break;
-      await sleep(200);
-    }
-    const result = job.result as FlashResult | undefined;
-    update({
-      finishedAt: Date.now(),
-      result,
-      error: job.job_state === "failed" ? (job.error?.message ?? "Flashing failed.") : undefined,
-      hint: job.error?.hint ?? undefined,
-    });
-    if (job.job_state === "done") {
+    const raw = firmwareKind(source.name) === "bin";
+    const base = raw ? baseAddress.trim() || flashStart() : undefined;
+    const r = await program("flash.program", { image, then, verify, wait_ms: 0, base_address: base ?? null });
+    const info = await follow(r.job);
+    const result = finish(info);
+    if (info.job_state === "done") {
       remember(source, describe(result));
       if (trigger !== "person" || useApp.getState().view !== "flash") {
         useApp.getState().toast({
           tone: result?.verified === false ? "error" : "success",
           title: `Flashed ${source.name}${trigger === "file changed" ? " (changed on disk)" : ""}`,
-          body: result?.then,
+          body: result?.then ? `Target ${result.then}.` : undefined,
         });
       }
     }
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    update({
-      state: "failed",
-      finishedAt: Date.now(),
-      error: message,
-      hint: e instanceof RpcError ? (e.hint ?? undefined) : undefined,
-    });
+    const message = failed(e);
     if (useApp.getState().view !== "flash") {
       useApp.getState().toast({ tone: "error", title: `Could not flash ${source.name}`, body: message });
     }
+  } finally {
+    void refreshStatus();
+  }
+}
+
+/** Erases all of the chip's main flash, leaving the core halted. */
+export async function eraseChip() {
+  if (isFlashing() || !useApp.getState().session) return;
+  const chip = useApp.getState().chip?.name ?? useApp.getState().status?.chip?.name ?? "the chip";
+  useFlash.setState({
+    run: { action: "erase", name: chip, state: "running", stage: "erasing", fraction: 0, trigger: "person", startedAt: Date.now() },
+  });
+  try {
+    const r = await program("flash.erase", { all: true, wait_ms: 0 });
+    finish(await follow(r.job));
+  } catch (e) {
+    failed(e);
   } finally {
     void refreshStatus();
   }

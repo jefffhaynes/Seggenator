@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { Event, RttLine } from "../api/generated";
 import { RpcError } from "../api/rpc";
+import { messageText } from "../lib/message";
 import { levelRank, type Query, type QueryContext } from "../lib/query";
 import { SeriesSet, valuePairs } from "../lib/series";
 import type { TimeMode } from "../lib/format";
@@ -18,11 +19,18 @@ export interface Row extends Omit<RttLine, "channel"> {
   channel: number;
   /** Set on rows that are debug events (halts, faults, resets) rather than RTT records. */
   event?: Event;
+  /** The text without the timestamp, level and module prefix, when it has one. */
+  message?: string;
 }
 
 /** A record from rtt.read as a console row. */
-function toRow(line: RttLine): Row {
-  return { ...line, channel: line.channel ?? -1 };
+export function toRow(line: RttLine): Row {
+  const row: Row = { ...line, channel: line.channel ?? -1 };
+  if (line.kind === "text" && (line.level || line.module || line.target_time)) {
+    const message = messageText(line);
+    if (message !== line.text) row.message = message;
+  }
+  return row;
 }
 
 const MAX_ROWS = 250_000;
@@ -44,6 +52,7 @@ class RttBuffer {
   /** Recent arrival counts, for the lines-per-second readout. */
   private arrivals: Array<[number, number]> = [];
   private listeners = new Set<Listener>();
+  private pushListeners = new Set<(rows: Row[]) => void>();
   private pendingNotify = false;
 
   subscribe = (l: Listener) => {
@@ -52,6 +61,15 @@ class RttBuffer {
   };
 
   getVersion = () => this.version;
+
+  /**
+   * Calls `l` with every batch of rows as it arrives, before any are trimmed. Unlike
+   * `subscribe`, which follows animation frames, this runs while the window is hidden too.
+   */
+  onPush(l: (rows: Row[]) => void): () => void {
+    this.pushListeners.add(l);
+    return () => this.pushListeners.delete(l);
+  }
 
   get total() {
     return this.base + this.rows.length;
@@ -65,6 +83,7 @@ class RttBuffer {
     if (rows.length === 0) return;
     // The first row since the console started or was cleared sets "+0 s".
     if (!this.originUs) this.originUs = rows[0].host_time_us;
+    for (const l of this.pushListeners) l(rows);
     for (const r of rows) {
       this.rows.push(r);
       if (r.event) continue;
@@ -72,7 +91,7 @@ class RttBuffer {
       const level = r.level ?? "none";
       this.byLevel.set(level, (this.byLevel.get(level) ?? 0) + 1);
       if (r.kind === "cbor" && r.value !== undefined) this.series.addPairs(valuePairs(r.value), r.host_time_us, r.seq);
-      else if (r.kind !== "gap" && r.kind !== "marker") this.series.add(r.text, r.host_time_us, r.seq);
+      else if (r.kind !== "gap" && r.kind !== "marker") this.series.add(r.message ?? r.text, r.host_time_us, r.seq);
     }
     this.arrivals.push([performance.now(), rows.filter((r) => !r.event).length]);
     if (this.rows.length > MAX_ROWS) {
@@ -123,6 +142,22 @@ class RttBuffer {
 }
 
 export const buffer = new RttBuffer();
+
+/** A row as a line of a text log: host time, channel, then the line as the target printed it. */
+export function formatRow(r: Row, names: readonly string[]): string {
+  const t = new Date(r.host_time_us / 1000).toISOString();
+  if (r.event) return `${t} [event ${r.event.kind}] ${r.text}`;
+  const ch = r.channel >= 0 ? ` ch${r.channel}${names[r.channel] ? `(${names[r.channel]})` : ""}` : "";
+  // A text line already holds the level and module it was classified by; other formats,
+  // such as defmt, carry them beside the text.
+  const tags =
+    r.kind === "sent"
+      ? " SENT"
+      : r.kind === "text"
+        ? ""
+        : `${r.level ? ` ${r.level.toUpperCase()}` : ""}${r.module ? ` ${r.module}:` : ""}`;
+  return `${t}${ch}${tags} ${r.text}`;
+}
 
 export function useBufferVersion() {
   return useSyncExternalStore(buffer.subscribe, buffer.getVersion);

@@ -4,7 +4,7 @@
 // without polling.
 
 import { create } from "zustand";
-import { Rpc, RpcError, rpcUrlFromLocation, type ConnectionStatus } from "../api/rpc";
+import { Rpc, RpcError, launchParams, rpcUrlFromLocation, type ConnectionStatus } from "../api/rpc";
 import { METHOD_INFO } from "../api/generated";
 import type {
   ChipDetailReply,
@@ -18,7 +18,15 @@ import type {
   StatusDetailReply,
 } from "../api/generated";
 
-export type View = "console" | "debug" | "probes" | "activity";
+export type View = "console" | "debug" | "flash" | "probes" | "activity";
+
+export const VIEWS: readonly View[] = ["console", "debug", "flash", "probes", "activity"];
+
+/** The view to open with: the one the launch URL names (`dbg app --view`), else the last one. */
+function firstView(): View {
+  const asked = launchParams().get("view") ?? localStorage.getItem("dbg-view");
+  return VIEWS.find((v) => v === asked) ?? "console";
+}
 
 export interface Toast {
   id: number;
@@ -51,7 +59,7 @@ interface AppStore {
 
 export const useApp = create<AppStore>((set) => ({
   conn: "connecting",
-  view: (localStorage.getItem("dbg-view") as View) ?? "console",
+  view: firstView(),
   probes: [],
   probesLoaded: false,
   sessions: [],

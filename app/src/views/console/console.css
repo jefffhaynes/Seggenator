@@ -636,3 +636,71 @@
 .compact .console-toolbar {
   padding: 4px 8px;
 }
+
+.halt-form {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+.halt-form label {
+  color: var(--muted);
+}
+
+.halt-form .row {
+  display: flex;
+  gap: 6px;
+}
+
+.results-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+}
+
+.compact .console-toolbar {
+  flex-wrap: nowrap;
+}
+
+.compact .search {
+  flex: 1 1 200px;
+  min-width: 120px;
+}
+
+.channelbar .insight {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.channelbar .chtab,
+.channelbar .rate {
+  flex: none;
+}
+
+.logging {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.logging b {
+  color: var(--text);
+}
+
+.logging .spacer {
+  flex: 1;
+}
+
+.lrow .ch.none {
+  background: none;
+  box-shadow: none;
+}

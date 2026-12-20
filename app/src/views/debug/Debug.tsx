@@ -122,6 +122,39 @@ async function readSource(file: string, from: number, to: number, signal: AbortS
   return { file: r.path, first: r.from_line, lines: r.lines };
 }
 
+/** Why an address has no source line, and what to do about it. */
+function NoLine() {
+  const image = useApp((s) => s.status?.image);
+  const setView = useApp((s) => s.setView);
+  if (!image) {
+    return (
+      <Empty
+        title="No firmware image loaded"
+        action={
+          <button type="button" className="btn" onClick={() => setView("flash")}>
+            Flash or load symbols…
+          </button>
+        }
+      >
+        Load the firmware's ELF, built with debug information, to see source lines.
+      </Empty>
+    );
+  }
+  if (!image.debug_info) {
+    return (
+      <Empty title="No source line for this address">
+        {image.path.split(/[\\/]/).pop()} has no debug information. Build it with -g to see source lines.
+      </Empty>
+    );
+  }
+  return (
+    <Empty title="No source line for this address">
+      The debug information has no line here, as in library code built without -g or code the compiler generated. Step
+      out (Shift+F11) to get back to code with source.
+    </Empty>
+  );
+}
+
 function Source({ loc, isPc }: { loc?: Location; isPc: boolean }) {
   const methods = useApp((s) => s.methods);
   const hasSource = methods.has("sym.source");
@@ -176,7 +209,7 @@ function Source({ loc, isPc }: { loc?: Location; isPc: boolean }) {
     return (
       <div className="src">
         {header}
-        <Empty title="No source line for this address">Load the firmware's ELF with debug information to see source.</Empty>
+        <NoLine />
       </div>
     );
   }

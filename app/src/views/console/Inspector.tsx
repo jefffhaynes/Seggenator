@@ -1,8 +1,9 @@
 // Details of the selected console row, with actions that build on it.
 
 import { Copy, Crosshair, Filter, OctagonPause, X } from "lucide-react";
+import { useState } from "react";
 import { clockTime, duration } from "../../lib/format";
-import { escapeRe } from "../../lib/query";
+import { lookalikePattern } from "../../lib/message";
 import { buffer, useConsole } from "../../store/rtt";
 import { useApp } from "../../store/app";
 import { IconButton } from "../../ui";
@@ -12,14 +13,19 @@ export function Inspector({
   abs,
   channelNames,
   onHaltOn,
+  onAround,
 }: {
   abs: number;
   channelNames: string[];
   onHaltOn: (query: { channel?: number; regex?: string; level?: string }) => void;
+  /** Searches the whole recording for lines near the line with this sequence number. */
+  onAround: (seq: number) => void;
 }) {
   const row = buffer.at(abs);
   const set = useConsole((s) => s.set);
   const toast = useApp((s) => s.toast);
+  // The pattern being edited before arming "halt when a line like this appears", by row.
+  const [halt, setHalt] = useState<{ abs: number; pattern: string }>();
   if (!row) return null;
   const first = buffer.originUs;
   const copy = async (text: string) => {
@@ -95,20 +101,46 @@ export function Inspector({
             </button>
           )}
           {!row.event && (
-            <button type="button" className="btn small" onClick={() => set({ query: `around:seq=${row.seq},2s` })}>
+            <button type="button" className="btn small" onClick={() => onAround(row.seq)}>
               <Crosshair size={13} /> Lines within 2 s
             </button>
           )}
-          {isLine && (
-            <button
-              type="button"
-              className="btn small"
-              onClick={() => onHaltOn({ channel: row.channel, regex: escapeRe(row.text.slice(0, 60)) })}
-            >
+          {isLine && halt?.abs !== abs && (
+            <button type="button" className="btn small" onClick={() => setHalt({ abs, pattern: lookalikePattern(row) })}>
               <OctagonPause size={13} /> Halt when this appears
             </button>
           )}
         </div>
+        {isLine && halt?.abs === abs && (
+          <form
+            className="halt-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!halt.pattern.trim()) return;
+              onHaltOn({ channel: row.channel, regex: halt.pattern });
+              setHalt(undefined);
+            }}
+          >
+            <label htmlFor="halt-pattern">Halt when a line on channel {row.channel} matches</label>
+            <input
+              id="halt-pattern"
+              className="input mono"
+              value={halt.pattern}
+              onChange={(e) => setHalt({ abs, pattern: e.target.value })}
+              spellCheck={false}
+              autoFocus
+            />
+            <span className="faint">A regular expression. Numbers in the line match any number.</span>
+            <div className="row">
+              <button type="submit" className="btn small primary" disabled={!halt.pattern.trim()}>
+                <OctagonPause size={13} /> Run until it appears
+              </button>
+              <button type="button" className="btn small ghost" onClick={() => setHalt(undefined)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
         <details className="raw">
           <summary>Raw record</summary>
           <pre className="mono">{json}</pre>

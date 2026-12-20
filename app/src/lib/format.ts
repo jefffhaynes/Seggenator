@@ -87,3 +87,28 @@ export function channelNames(list: ReadonlyArray<{ index: number; name?: string 
   for (let i = 0; i < out.length; i++) out[i] ??= "";
   return out;
 }
+
+/** A size in bytes as a person reads it: "812 B", "48.2 KB", "1.3 MB" (1 KB = 1024 bytes). */
+export function byteSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB"];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v < 100 ? v.toFixed(1) : Math.round(v)} ${units[u]}`;
+}
+
+/** How long ago `then` was, both in milliseconds since the epoch: "just now", "5 min ago". */
+export function ago(then: number, now: number = Date.now()): string {
+  const s = Math.max(0, Math.round((now - then) / 1000));
+  if (s < 10) return "just now";
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h ago`;
+  return new Date(then).toLocaleDateString();
+}

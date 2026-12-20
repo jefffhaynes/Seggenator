@@ -26,8 +26,19 @@ declare global {
   }
 }
 
-/** File name extensions of firmware images the debug server can flash. */
-export const FIRMWARE_EXTENSIONS = [".elf", ".axf", ".out"];
+/** File name extensions of firmware images the debug server can flash: ELF, Intel HEX, raw binary. */
+export const FIRMWARE_EXTENSIONS = [".elf", ".axf", ".out", ".hex", ".ihex", ".bin"];
+
+/** What kind of image a file name says it is. ELF files carry symbols for debugging. */
+export function firmwareKind(name: string): "elf" | "hex" | "bin" | undefined {
+  const lower = name.toLowerCase();
+  if ([".elf", ".axf", ".out"].some((x) => lower.endsWith(x))) return "elf";
+  if ([".hex", ".ihex"].some((x) => lower.endsWith(x))) return "hex";
+  if (lower.endsWith(".bin")) return "bin";
+  // A file without an extension, such as Zephyr's "zephyr" or a Make target, is most
+  // likely an ELF; the server tells the kinds apart by their contents anyway.
+  return /\.[^./\\]+$/.test(lower) ? undefined : "elf";
+}
 
 /** Whether the browser can pick files as handles that stay readable. */
 export function canPickHandles(): boolean {
@@ -44,7 +55,7 @@ export async function pickFirmware(): Promise<FileSystemFileHandle | undefined> 
   try {
     const [handle] = await window.showOpenFilePicker!({
       id: "dbg-firmware",
-      types: [{ description: "Firmware image (ELF)", accept: { "application/x-elf": FIRMWARE_EXTENSIONS } }],
+      types: [{ description: "Firmware image (ELF, Intel HEX or binary)", accept: { "application/octet-stream": FIRMWARE_EXTENSIONS } }],
     });
     return handle;
   } catch (e) {

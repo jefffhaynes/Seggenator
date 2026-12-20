@@ -7,6 +7,7 @@ import {
   CircleAlert,
   Download,
   Eraser,
+  FileText,
   Filter,
   Highlighter,
   LineChart,
@@ -22,10 +23,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RttChannel, RttCondition, RttLine } from "../../api/generated";
 import { RpcError } from "../../api/rpc";
+import { canSaveHandles } from "../../lib/files";
 import { channelNames, plural } from "../../lib/format";
 import { LEVELS, tryParseQuery } from "../../lib/query";
 import { api, sleep, useApp } from "../../store/app";
-import { buffer, revealRow, rttState, useBufferVersion, useConsole, type Filter as RowFilter } from "../../store/rtt";
+import { startLogging, stopLogging, useLogFile } from "../../store/logfile";
+import { buffer, formatRow, revealRow, rttState, useBufferVersion, useConsole, type Filter as RowFilter } from "../../store/rtt";
 import { Empty, IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, Segmented, Split, useHotkey } from "../../ui";
 import { Inspector } from "./Inspector";
 import { channelColor, LogList, ResultRow } from "./LogList";
@@ -44,7 +47,14 @@ export function Console({ compact = false }: { compact?: boolean }) {
   const rtt = rttState();
   const searchRef = useRef<HTMLInputElement>(null);
   const [hitIndex, setHitIndex] = useState(0);
-  const [results, setResults] = useState<{ query: string; lines: RttLine[]; summary: string } | null>(null);
+  const [results, setResults] = useState<{
+    query: string;
+    lines: RttLine[];
+    summary: string;
+    total?: number | null;
+    /** Where the next page of later matches starts, when there are more. */
+    next?: number;
+  } | null>(null);
   const [searching, setSearching] = useState(false);
 
   const parsed = useMemo(() => tryParseQuery(c.query), [c.query]);
@@ -63,8 +73,8 @@ export function Console({ compact = false }: { compact?: boolean }) {
 
   useEffect(() => setHitIndex(0), [c.query]);
 
-  const upList = status?.rtt?.up_channels;
-  const downList = status?.rtt?.down_channels;
+  const upList = useLastNonEmpty(status?.rtt?.up_channels, session);
+  const downList = useLastNonEmpty(status?.rtt?.down_channels, session);
   const upChannels = useMemo(() => channelNames(upList), [upList]);
   const downChannels = useMemo(() => channelNames(downList), [downList]);
   const channelsSeen = useMemo(() => {
@@ -96,12 +106,16 @@ export function Console({ compact = false }: { compact?: boolean }) {
     setHitIndex((i) => (i + dir + hits.length) % hits.length);
   };
 
-  const runServerQuery = async () => {
-    if (!c.query.trim()) return;
+  /** Searches the whole recording; with `after`, adds the page of later matches from there. */
+  const runServerQuery = async (query: string = c.query, after?: number) => {
+    if (!query.trim()) return;
     setSearching(true);
     try {
-      const r = await api("rtt.query", { query: c.query, limit: 500 });
-      setResults({ query: c.query, lines: r.lines, summary: r.summary });
+      const r = await api("rtt.query", { query, limit: 500, max_bytes: 65_536, cursor: after ?? null });
+      const page = { query, summary: r.summary, total: r.total, next: r.more_after ? r.next_cursor : undefined };
+      setResults((prev) =>
+        after !== undefined && prev?.query === query ? { ...page, lines: [...prev.lines, ...r.lines] } : { ...page, lines: r.lines },
+      );
     } catch {
       // The error is already shown as a toast.
     } finally {
@@ -160,7 +174,9 @@ export function Console({ compact = false }: { compact?: boolean }) {
       <div className="results-banner">
         <Server size={14} />
         <span>
-          <b>{plural(results.lines.length, "line")}</b> from the full recording for <code>{results.query}</code>
+          <b>{plural(results.lines.length, "line")}</b>
+          {results.total && results.total > results.lines.length ? ` of ${results.total.toLocaleString()}` : ""} from the full
+          recording for <code>{results.query}</code>
           <span className="faint"> · {results.summary}</span>
         </span>
         <span className="spacer" />
@@ -185,6 +201,18 @@ export function Console({ compact = false }: { compact?: boolean }) {
           />
         ))}
         {results.lines.length === 0 && <Empty title="Nothing matched" />}
+        {results.next !== undefined && (
+          <div className="results-more">
+            <button
+              type="button"
+              className="btn small"
+              disabled={searching}
+              onClick={() => void runServerQuery(results.query, results.next)}
+            >
+              Show later matches
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -193,7 +221,16 @@ export function Console({ compact = false }: { compact?: boolean }) {
     <Split storageKey="console-inspector" initial={c.selected !== undefined ? [0.7, 0.3] : [1]} min={200}>
       {resultsView ?? list}
       {c.selected !== undefined && !resultsView && (
-        <Inspector abs={c.selected} channelNames={upChannels} onHaltOn={(q) => onHaltOn(q)} />
+        <Inspector
+          abs={c.selected}
+          channelNames={upChannels}
+          onHaltOn={(q) => onHaltOn(q)}
+          onAround={(seq) => {
+            const query = `around:seq=${seq},2s`;
+            c.set({ query });
+            void runServerQuery(query);
+          }}
+        />
       )}
     </Split>
   );
@@ -235,15 +272,17 @@ export function Console({ compact = false }: { compact?: boolean }) {
             </IconButton>
           )}
         </div>
-        <Segmented
-          label="Search mode"
-          value={c.onlyMatching ? "filter" : "highlight"}
-          onChange={(v) => c.set({ onlyMatching: v === "filter" })}
-          options={[
-            { value: "filter", label: <Filter size={13} />, title: "Show only matching lines" },
-            { value: "highlight", label: <Highlighter size={13} />, title: "Show every line and highlight matches" },
-          ]}
-        />
+        {!compact && (
+          <Segmented
+            label="Search mode"
+            value={c.onlyMatching ? "filter" : "highlight"}
+            onChange={(v) => c.set({ onlyMatching: v === "filter" })}
+            options={[
+              { value: "filter", label: <Filter size={13} />, title: "Show only matching lines" },
+              { value: "highlight", label: <Highlighter size={13} />, title: "Show every line and highlight matches" },
+            ]}
+          />
+        )}
         <IconButton
           label="Search the full recording on the server"
           shortcut="Alt+↵"
@@ -288,23 +327,27 @@ export function Console({ compact = false }: { compact?: boolean }) {
           </span>
         )}
         <span className="spacer" />
-        <HaltOn query={c.query} parsedOk={!!parsed.query && !parsed.query.empty} onArm={onHaltOn} />
-        <IconButton label="Plots" pressed={c.plotOpen} onClick={() => c.set({ plotOpen: !c.plotOpen })}>
-          <LineChart size={15} />
-        </IconButton>
-        <Segmented
-          label="Time column"
-          value={c.timeMode}
-          onChange={(timeMode) => c.set({ timeMode })}
-          options={[
-            { value: "clock", label: "Clock", title: "Local time each line arrived" },
-            { value: "relative", label: "+s", title: "Seconds since the first line" },
-            { value: "delta", label: "Δ", title: "Time since the line above" },
-          ]}
-        />
-        <IconButton label="Wrap long lines" pressed={c.wrap} onClick={() => c.set({ wrap: !c.wrap })}>
-          <WrapText size={15} />
-        </IconButton>
+        {!compact && (
+          <>
+            <HaltOn query={c.query} parsedOk={!!parsed.query && !parsed.query.empty} onArm={onHaltOn} />
+            <IconButton label="Plots" pressed={c.plotOpen} onClick={() => c.set({ plotOpen: !c.plotOpen })}>
+              <LineChart size={15} />
+            </IconButton>
+            <Segmented
+              label="Time column"
+              value={c.timeMode}
+              onChange={(timeMode) => c.set({ timeMode })}
+              options={[
+                { value: "clock", label: "Clock", title: "Local time each line arrived" },
+                { value: "relative", label: "+s", title: "Seconds since the first line" },
+                { value: "delta", label: "Δ", title: "Time since the line above" },
+              ]}
+            />
+            <IconButton label="Wrap long lines" pressed={c.wrap} onClick={() => c.set({ wrap: !c.wrap })}>
+              <WrapText size={15} />
+            </IconButton>
+          </>
+        )}
         <IconButton
           label={c.paused ? "Resume reading" : "Pause reading"}
           pressed={c.paused}
@@ -315,12 +358,16 @@ export function Console({ compact = false }: { compact?: boolean }) {
         <IconButton label="Clear the console" shortcut="Ctrl+K" onClick={() => buffer.clear()}>
           <Eraser size={15} />
         </IconButton>
-        <Menu label="Export" className="icon-btn" trigger={<Download size={15} />}>
-          <MenuLabel>Lines shown ({visible.length.toLocaleString()})</MenuLabel>
-          <MenuItem onSelect={() => exportLines(visible, "log", upChannels)}>Save as text (.log)</MenuItem>
-          <MenuItem onSelect={() => exportLines(visible, "jsonl", upChannels)}>Save as JSON Lines (.jsonl)</MenuItem>
-          <MenuItem onSelect={() => void copyLines(visible)}>Copy to clipboard</MenuItem>
-        </Menu>
+        {!compact && (
+          <Menu label="Export" className="icon-btn" trigger={<Download size={15} />}>
+            <MenuLabel>Lines shown ({visible.length.toLocaleString()})</MenuLabel>
+            <MenuItem onSelect={() => exportLines(visible, "log", upChannels)}>Save as text (.log)</MenuItem>
+            <MenuItem onSelect={() => exportLines(visible, "jsonl", upChannels)}>Save as JSON Lines (.jsonl)</MenuItem>
+            <MenuItem onSelect={() => void copyLines(visible)}>Copy to clipboard</MenuItem>
+            {canSaveHandles() && <MenuSeparator />}
+            {canSaveHandles() && <LogMenuItem />}
+          </Menu>
+        )}
       </div>
       <ChannelBar
         channels={channelsSeen}
@@ -331,6 +378,7 @@ export function Console({ compact = false }: { compact?: boolean }) {
         version={version}
       />
       <Armed />
+      <Logging />
       <div className="console-main">
         {c.plotOpen ? (
           <Split direction="col" storageKey="console-plots" initial={[0.62, 0.38]} min={120}>
@@ -396,6 +444,17 @@ function ChannelBar({
       </span>
     </div>
   );
+}
+
+/**
+ * The latest non-empty list for `key`, so channel names stay put while RTT attaches again
+ * after a reset or a reflash, when the server briefly reports no channels.
+ */
+function useLastNonEmpty<T>(list: T[] | undefined, key: unknown): T[] | undefined {
+  const last = useRef<{ key: unknown; list?: T[] }>({ key });
+  if (last.current.key !== key) last.current = { key };
+  if (list?.length) last.current.list = list;
+  return list?.length ? list : last.current.list;
 }
 
 /** A channel's format and buffer, such as "text · 1024-byte buffer · full 3 times". */
@@ -537,6 +596,35 @@ function HaltOn({
   );
 }
 
+function LogMenuItem() {
+  const name = useLogFile((s) => s.name);
+  return name ? (
+    <MenuItem onSelect={() => void stopLogging()}>Stop logging to {name}</MenuItem>
+  ) : (
+    <MenuItem onSelect={() => void startLogging().catch((e: unknown) => useApp.getState().toast({ tone: "error", title: String(e) }))}>
+      Log new lines to a file…
+    </MenuItem>
+  );
+}
+
+/** Says where new lines are being logged, with a way to stop. */
+function Logging() {
+  const { name, lines } = useLogFile();
+  if (!name) return null;
+  return (
+    <div className="logging" role="status">
+      <FileText size={14} />
+      <span>
+        Logging every new line to <b>{name}</b> · {plural(lines, "line")}
+      </span>
+      <span className="spacer" />
+      <button type="button" className="btn small" onClick={() => void stopLogging()}>
+        Stop
+      </button>
+    </div>
+  );
+}
+
 function Armed() {
   const armed = useConsole((s) => s.armed);
   if (!armed) return null;
@@ -599,11 +687,7 @@ function NoSession() {
 
 function lineText(abs: number, names: string[]): string | undefined {
   const r = buffer.at(abs);
-  if (!r) return undefined;
-  const t = new Date(r.host_time_us / 1000).toISOString();
-  if (r.event) return `${t} [event ${r.event.kind}] ${r.text}`;
-  const ch = r.channel >= 0 ? ` ch${r.channel}${names[r.channel] ? `(${names[r.channel]})` : ""}` : "";
-  return `${t}${ch}${r.level ? ` ${r.level.toUpperCase()}` : ""}${r.module ? ` ${r.module}:` : ""} ${r.text}`;
+  return r && formatRow(r, names);
 }
 
 function exportLines(visible: number[], format: "log" | "jsonl", names: string[]) {

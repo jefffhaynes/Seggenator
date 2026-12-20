@@ -580,6 +580,20 @@ export type FaultRegisters = {
   sfsr?: Word | null;
 };
 
+/** Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program. The cores stay halted afterwards, since the firmware may be gone. */
+export type FlashErase = {
+  /** Start of the range to erase, such as "0x08004000". */
+  address?: Addr | null;
+  /** Erase all of the chip's main flash. Give this, or `address` and `length`. */
+  all?: boolean;
+  /** Bytes to erase from `address`. */
+  length?: number | null;
+  /** The session. May be left out when exactly one session is open. */
+  session?: SessionHandle | null;
+  /** How long to wait for the job before answering, in milliseconds, up to 600000. */
+  wait_ms?: number;
+};
+
 /**
  * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
  *
@@ -590,7 +604,11 @@ export type FlashOutcomeReply = {
   bytes?: number | null;
   /** Time taken, in milliseconds. */
   duration_ms?: number | null;
-  /** The image programmed. */
+  /** What flash.erase erased: "all" or a range such as "0x08004000..0x08008000". */
+  erased?: string | null;
+  /** The file programmed, when it was an Intel HEX file or a raw binary. */
+  file?: string | null;
+  /** The image programmed, when it was an ELF. */
   image?: ImageInfo | null;
   /** The job. */
   job: JobHandle;
@@ -610,9 +628,11 @@ export type FlashOutcomeReply = {
   verified?: boolean | null;
 };
 
-/** Program a firmware ELF into flash, verify it, and start it. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. The image also becomes the session's image for symbols. */
+/** Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. */
 export type FlashProgram = {
-  /** Path of the ELF. Left out, the session's image from session.open or session.load_image. */
+  /** Where a raw binary goes, such as "0x08000000". Only for raw binaries: ELF and Intel HEX files carry their own addresses. */
+  base_address?: Addr | null;
+  /** Path of the file to flash: an ELF, an Intel HEX file, or a raw binary. Left out, the session's image from session.open or session.load_image. */
   image?: string | null;
   /** The session. May be left out when exactly one session is open. */
   session?: SessionHandle | null;
@@ -680,6 +700,20 @@ export type HaltReason = {
 } | {
   kind: "external";
 } | {
+  /** Index of the condition in `until`. */
+  condition: number;
+  kind: "rtt_match";
+  /** The matching line's sequence number, for rtt.read or rtt.query. */
+  seq?: number | null;
+} | {
+  /** Index of the condition in `until`. */
+  condition: number;
+  /** The variable or expression that met it. */
+  expression: string;
+  kind: "condition";
+} | {
+  kind: "timeout";
+} | {
   kind: "unknown";
 };
 
@@ -709,7 +743,7 @@ export type ImageInfo = {
   entry: Addr;
   /** Number of functions with symbols. */
   functions: number;
-  /** First 16 hex digits of the SHA-256 of the file. */
+  /** A fingerprint of the file's contents, such as "fnv1a64:238542276b5c24af": tells builds apart, but is not a cryptographic hash. */
   hash: string;
   /** Bytes of loadable code and data. */
   load_size: number;
@@ -733,7 +767,7 @@ export type ImageInfoReply = {
   entry: Addr;
   /** Number of functions with symbols. */
   functions: number;
-  /** First 16 hex digits of the SHA-256 of the file. */
+  /** A fingerprint of the file's contents, such as "fnv1a64:238542276b5c24af": tells builds apart, but is not a cryptographic hash. */
   hash: string;
   /** Bytes of loadable code and data. */
   load_size: number;
@@ -848,7 +882,7 @@ export type LeaseInfoReply = {
   holder?: string | null;
   /** The holder's kind. */
   holder_kind?: ClientKind | null;
-  /** Seconds since the holder's last control call. */
+  /** Seconds since the holder's last control call ended. Absent while one of its calls is still running, such as a long core.run_until: the holder is busy, not idle. */
   idle_s?: number | null;
   /** Calls that would likely help next, most useful first. Callers may ignore them. */
   next?: Next[];
@@ -1393,11 +1427,13 @@ export type RttLinesReply = {
   lines: RttLine[];
   /** Lines that were dropped from the server's memory before this read reached them; non-zero means the reader fell behind. */
   missed?: number;
-  /** Whether more lines matched than were returned. */
+  /** Whether more lines matched than were returned. For rtt.query, `more_after` says whether some of them come after the last line returned. */
   more: boolean;
+  /** For rtt.query: whether lines after the last one returned also matched; read them by repeating the query with `cursor` set to `next_cursor`. */
+  more_after?: boolean;
   /** Calls that would likely help next, most useful first. Callers may ignore them. */
   next?: Next[];
-  /** Pass as `cursor` to continue after the last line returned. */
+  /** Pass as `cursor` to continue after the last line returned. For rtt.query, when no later line matched, the cursor of the newest line in the log, so rtt.read can follow new output from there. */
   next_cursor: number;
   /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
   state?: State | null;
@@ -1423,10 +1459,14 @@ export type RttMessage = {
   template: string;
 };
 
-/** Search the RTT recording. A query is terms separated by spaces, all of which must match; "or" between two terms matches either, and a leading "-" negates a term. Terms: "level>=warn" or "level:error"; "module:motor" (with * wildcards); "ch:1"; "kind:gap"; "/timeout|nack/i" for a regular expression; a plain word or "a phrase"; "since:-10s", "until:-2s" or "last:30s" for time; "seq>=1200"; "before:fault,2s", "after:reset,500ms" or "around:/panic/,1s" for lines near an anchor (fault, reset, gap, marker, trigger, error, or a /regex/; "last-fault" for only the last one); "tail:20" for the last 20. */
+/** Search the RTT recording. A query is terms separated by spaces, all of which must match; "or" between two terms matches either, and a leading "-" negates a term. Terms: "level>=warn" or "level:error"; "module:motor" (with * wildcards); "ch:1"; "kind:gap"; "/timeout|nack/i" for a regular expression; a plain word or "a phrase"; "since:-10s", "until:-2s" or "last:30s" for time; "seq>=1200"; "before:fault,2s", "after:reset,500ms" or "around:/panic/,1s" for lines near an anchor (fault, reset, gap, marker, trigger, error, "seq=700", or a /regex/; "last-fault" for only the last one); "tail:20" for the last 20. When not every match fits, the answer keeps the lines around an around: anchor, the newest for tail: and before:, and otherwise the oldest; pass `cursor` to page forward through the rest. */
 export type RttQuery = {
+  /** Only matches at or after this sequence number: the `next_cursor` of the previous page. Pages run oldest first. */
+  cursor?: number | null;
   /** Most lines to return, 1 to 500. */
   limit?: number;
+  /** Most bytes of text to return, 256 to 65536. */
+  max_bytes?: number;
   /** The query. */
   query: string;
   /** The session. May be left out when exactly one session is open. */
@@ -1998,8 +2038,10 @@ export interface Methods {
   "sym.lookup": { params: SymLookup; result: SymbolsReply };
   /** Read lines of a firmware source file. Tier: observe. */
   "sym.source": { params: SymSource; result: SourceLinesReply };
-  /** Program, verify and start a firmware ELF. Tier: write. */
+  /** Program, verify and start firmware: ELF, Intel HEX or raw binary. Tier: write. */
   "flash.program": { params: FlashProgram; result: FlashOutcomeReply };
+  /** Erase the whole flash, or a range of it, without programming. Tier: write. */
+  "flash.erase": { params: FlashErase; result: FlashOutcomeReply };
   /** Read decoded RTT lines after a cursor. Tier: observe. */
   "rtt.read": { params: RttRead; result: RttLinesReply };
   /** Search RTT logs by level, module, regex, time or event. Tier: observe. */
@@ -2064,7 +2106,8 @@ export const METHOD_INFO: Record<MethodName, { tier: Tier; summary: string; idem
   "var.set": { tier: "control", summary: "Write a variable by name, type-checked.", idempotent: true },
   "sym.lookup": { tier: "observe", summary: "Find symbols by name, pattern, file:line or address.", idempotent: true },
   "sym.source": { tier: "observe", summary: "Read lines of a firmware source file.", idempotent: true },
-  "flash.program": { tier: "write", summary: "Program, verify and start a firmware ELF.", idempotent: false },
+  "flash.program": { tier: "write", summary: "Program, verify and start firmware: ELF, Intel HEX or raw binary.", idempotent: false },
+  "flash.erase": { tier: "write", summary: "Erase the whole flash, or a range of it, without programming.", idempotent: false },
   "rtt.read": { tier: "observe", summary: "Read decoded RTT lines after a cursor.", idempotent: true },
   "rtt.query": { tier: "observe", summary: "Search RTT logs by level, module, regex, time or event.", idempotent: true },
   "rtt.send": { tier: "control", summary: "Send text or bytes on an RTT down channel.", idempotent: false },
