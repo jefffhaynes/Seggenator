@@ -162,11 +162,12 @@ fn image_sentence(info: &ImageInfo) -> String {
         .file_name()
         .map_or(info.path.clone(), |n| n.to_string_lossy().into_owned());
     let status = match info.status {
-        ImageStatus::Matches => "it matches the target's flash",
+        ImageStatus::Matches => "it matches the target's memory",
         ImageStatus::Differs => {
-            "it differs from the target's flash, so source lines may be wrong until it is flashed"
+            "it differs from the code in the target's memory, so source lines may be wrong \
+             until it is flashed or loaded"
         }
-        ImageStatus::Unchecked => "the target's flash could not be compared with it",
+        ImageStatus::Unchecked => "the target's memory could not be compared with it",
         ImageStatus::None => "",
     };
     let debug = if info.debug_info {

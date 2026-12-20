@@ -1,0 +1,2 @@
+# Build output of the firmware crates, each its own workspace
+target/

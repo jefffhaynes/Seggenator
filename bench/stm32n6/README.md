@@ -27,8 +27,10 @@ From the repository root, in PowerShell:
 It builds `dbg` and the firmware, starts a private `dbg daemon`, runs the checks, and
 prints a table of results. The firmware needs the `thumbv8m.main-none-eabihf` target,
 which `rust-toolchain.toml` installs. `-SkipBuild` reuses earlier builds, `-SpeedKhz`
-sets the SWD clock (8000 by default), `-Probe` picks an ST-LINK when several are plugged
-in, and `-Simulate` runs against a simulated STM32N6 to try the script without a board.
+sets the SWD clock (8000 by default), `-Probe` picks the probe (an ST-LINK when several
+are plugged in, or any other probe by its id or serial, such as probe-hs; see
+[docs/probe-hs-bring-up.md](../../docs/probe-hs-bring-up.md)), and `-Simulate` runs
+against a simulated STM32N6 to try the script without a board.
 
 Each run writes `logs/bench-<time>.log` (every call and answer), `logs/bench-<time>.json`
 (the results table) and the daemon's journal.
@@ -58,3 +60,45 @@ nothing but SysTick, prints `tick=N counter=N echoed=N` lines on RTT channel 0, 
 lines received on down channel 0 as `echo: <line>`, and keeps `BENCH_COUNTER` rising and
 `BENCH_MAGIC` at 0x4E36_B00F for checks by symbol. Build it on its own with
 `cargo build --release` in `firmware/`.
+
+## GDB and VS Code
+
+Two more scripts test `dbg gdb` on the same board, after `bench.ps1` has built everything.
+Each starts a private daemon and `dbg gdb`, attaches without a reset, and leaves the bench
+firmware running at the end. Both need arm-none-eabi-gdb; give its full path with `-Gdb`
+when an older one comes first on PATH.
+
+```
+.\bench\stm32n6\gdb.ps1 -SkipBuild -Gdb 'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\13.2 Rel1\bin\arm-none-eabi-gdb.exe'
+.\bench\stm32n6\vscode.ps1 -SkipBuild -Gdb '...\arm-none-eabi-gdb.exe'
+```
+
+`gdb.ps1` drives GDB through its machine interface (GDB/MI), as IDEs do: `load` into SRAM
+and `compare-sections`, `monitor reset halt` and `run` (which on the N6 start the program
+again from its vector table rather than reset the chip), a breakpoint on `main`, an agent
+reading memory while GDB holds control and being refused a resume, a watchpoint,
+instruction steps, continue and interrupt, a deliberate fault (an undefined instruction in
+scratch SRAM) with `monitor fault` and a restart to recover, 64 KiB written and read back
+through GDB, and a detach that leaves the firmware running. `-Simulate` runs it against a
+simulated STM32N6, which runs no firmware, so only the checks up to `run` pass there.
+Checks that need the core stopped at `main` are skipped, not failed, when `run` does not
+get there. On the DK with GDB 13.2 all ten pass, with about 340 KiB/s written and 290 KiB/s
+read through GDB.
+
+`vscode.ps1` runs VS Code with the Cortex-Debug extension in a window of its own, with a
+fresh profile, and the test in `vscode/` starts the configuration a person would write:
+
+```json
+{
+  "type": "cortex-debug",
+  "request": "launch",
+  "servertype": "external",
+  "gdbTarget": "localhost:3333",
+  "executable": "bench/stm32n6/firmware/target/thumbv8m.main-none-eabihf/release/n6-rtt-bench",
+  "runToEntryPoint": "main"
+}
+```
+
+It checks that the launch stops at `main`, watches, the variables view and memory reads,
+a line breakpoint, pause and continue, step over, Cortex-Debug's reset button and stopping
+the session, and logs every debug adapter message to `logs/vscode-<time>.log`.

@@ -8,7 +8,7 @@ use crate::handle::SessionHandle;
 use crate::method::method;
 use crate::reply::{Reply, ResourceRef};
 use crate::state::Location;
-use crate::values::Word;
+use crate::values::{Addr, Word};
 
 use super::fault::FaultBrief;
 use super::rtt::RttLine;
@@ -110,6 +110,10 @@ method!(CoreStep => "core.step", Control, Reply<Stepped>, "Step by instruction o
 
 /// Reset the target. "run" resets and lets it run, "halt" resets and halts at the reset
 /// vector before any code runs, "hold" keeps it in reset until the next reset or resume.
+///
+/// A chip that a reset would lock out of debug (the STM32N6, whose programs run from RAM)
+/// is not reset: core 0 is started again from a program's vector table in RAM, as a reset
+/// into it would, and "hold" is refused. The answer's `restarted_from` says so.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoreReset {
@@ -119,6 +123,12 @@ pub struct CoreReset {
     /// What happens after the reset.
     #[serde(default)]
     pub mode: ResetMode,
+    /// For chips that are started again instead of reset: the vector table of the program
+    /// to start. Left out, or holding no valid table, the table `VTOR` points at is used
+    /// when it lies in RAM, else that of the program flash.program last loaded into RAM.
+    /// Other chips ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_table: Option<Addr>,
 }
 
 /// What core.reset does after resetting.
@@ -139,6 +149,11 @@ pub enum ResetMode {
 pub struct ResetDone {
     /// What was done.
     pub mode: ResetMode,
+    /// Set when the chip was not reset, because a reset would lock it out of debug, and
+    /// core 0 was started again from the vector table at this address instead. Memory and
+    /// peripherals other than SysTick and the interrupt controller keep their state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted_from: Option<Addr>,
 }
 
 method!(CoreReset => "core.reset", Control, Reply<ResetDone>, "Reset and run, halt at the reset vector, or hold.");
