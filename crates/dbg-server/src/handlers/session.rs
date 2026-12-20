@@ -241,6 +241,7 @@ pub(crate) async fn open(
         clock_hz: p.speed_khz.map(|k| k * 1000),
         connect_under_reset: p.connect == ConnectMode::ResetHalt,
         halt: p.connect != ConnectMode::Attach,
+        catch_faults: p.catch_faults.unwrap_or(true),
         ..Default::default()
     };
     let session = shared

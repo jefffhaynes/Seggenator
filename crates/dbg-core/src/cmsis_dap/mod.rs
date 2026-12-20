@@ -528,19 +528,31 @@ impl<T: DapTransport> Probe for CmsisDap<T> {
             let Some(range) = in_flight.pop_front() else {
                 break;
             };
-            let n = self.read_response(id::TRANSFER)?;
+            // Every command sent gets its response read before this returns, whatever
+            // fails, or the next command would read a stale one. Only a transport error
+            // ends the loop early: then no more responses will come.
+            let response = match self.read_response(id::TRANSFER) {
+                Ok(n) => self.rx[..n].to_vec(),
+                Err(e @ (Error::UnexpectedResponse { .. } | Error::Unsupported(_))) => {
+                    failure.get_or_insert(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if failure.is_some() {
                 // Drain the answers to commands sent before the failure was seen.
                 continue;
             }
-            let response = self.rx[..n].to_vec();
-            let (count, ack) = self.decode_transfer(&response, &ops[range.clone()], reads)?;
-            if count < range.len() || ack != Ack::Ok {
-                failure = Some(Error::Ack {
-                    ack: if ack == Ack::Ok { Ack::NoResponse } else { ack },
-                    completed: range.start + count,
-                    requested: ops.len(),
-                });
+            match self.decode_transfer(&response, &ops[range.clone()], reads) {
+                Ok((count, ack)) if count < range.len() || ack != Ack::Ok => {
+                    failure = Some(Error::Ack {
+                        ack: if ack == Ack::Ok { Ack::NoResponse } else { ack },
+                        completed: range.start + count,
+                        requested: ops.len(),
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => failure = Some(e),
             }
         }
         match failure {
@@ -661,6 +673,33 @@ mod tests {
         // four at a time.
         assert!(sim.max_in_flight() >= 2, "commands were not pipelined");
         assert_eq!(sim.max_in_flight(), 4);
+    }
+
+    #[test]
+    fn a_bad_response_mid_pipeline_still_drains_the_rest() {
+        let mut dap = probe(64, 4);
+        dap.connect(Wire::Swd).unwrap();
+        let mut dp = DebugPort::new(dap);
+        dp.connect_swd().unwrap();
+        dp.power_up(Duration::from_millis(100)).unwrap();
+        let first = dp.probe().transport().commands();
+        // Garble the second packet of a read that needs many.
+        dp.probe().transport().garble_response = Some(first + 3);
+        let mut back = vec![0; 300];
+        let err = MemAp::new(&mut dp, ApAddress::V1(0))
+            .read_block_u32(0x2000_0000, &mut back)
+            .unwrap_err();
+        assert!(matches!(err, Error::UnexpectedResponse { .. }), "{err:?}");
+        assert_eq!(
+            dp.probe().transport().pending(),
+            0,
+            "no response may be left for the next command to read"
+        );
+        // The next command gets its own answer.
+        assert_eq!(
+            dp.read_dp(crate::adi::DpRegister::DPIDR).unwrap(),
+            crate::sim::SIM_DPIDR
+        );
     }
 
     #[test]

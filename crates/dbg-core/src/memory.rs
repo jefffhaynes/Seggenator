@@ -38,6 +38,12 @@ pub trait MemoryAccess {
         Err(Error::Unsupported("byte memory access"))
     }
 
+    /// Gets the bus ready for more accesses after one failed with an acknowledge error,
+    /// such as by clearing the debug port's sticky error flags. Does nothing by default.
+    fn recover(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Reads one word.
     fn read_u32(&mut self, address: u64) -> Result<u32> {
         let mut word = [0];
@@ -157,6 +163,10 @@ impl<M: MemoryAccess + ?Sized> MemoryAccess for &mut M {
 
     fn write_block_u8(&mut self, address: u64, data: &[u8]) -> Result<()> {
         (**self).write_block_u8(address, data)
+    }
+
+    fn recover(&mut self) -> Result<()> {
+        (**self).recover()
     }
 }
 

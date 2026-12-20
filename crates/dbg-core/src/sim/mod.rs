@@ -163,6 +163,10 @@ pub struct SimTarget {
     /// powered down: access-port transfers fault while the debug port still answers.
     /// Only a new simulator (a power cycle) opens it again.
     pub debug_closed: bool,
+    /// Number of access-port transfers that fault after each system reset, as on chips
+    /// whose memory bus is unavailable for a moment while they come out of reset.
+    pub faults_after_reset: u32,
+    faults_pending: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -210,6 +214,8 @@ impl SimTarget {
             resets: 0,
             run_mode: RunMode::CallReturn,
             debug_closed: false,
+            faults_after_reset: 0,
+            faults_pending: 0,
         }
     }
 
@@ -465,6 +471,10 @@ impl SimTarget {
             return Err(Ack::Fault);
         }
         if self.debug_closed {
+            return self.fault();
+        }
+        if self.faults_pending > 0 {
+            self.faults_pending -= 1;
             return self.fault();
         }
         let powered = CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ;
@@ -755,6 +765,7 @@ impl SimTarget {
 
     fn system_reset(&mut self) {
         self.resets += 1;
+        self.faults_pending = self.faults_after_reset;
         if self.closes_debug() {
             self.debug_closed = true;
         }

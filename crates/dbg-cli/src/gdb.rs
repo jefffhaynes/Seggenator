@@ -152,6 +152,7 @@ pub fn run(args: GdbArgs) -> Result<ExitCode, String> {
                                 ConnectArg::ResetHalt => ConnectMode::ResetHalt,
                             },
                             speed_khz: args.speed_khz,
+                            catch_faults: None,
                         },
                     )
                     .await

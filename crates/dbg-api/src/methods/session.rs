@@ -43,6 +43,13 @@ pub struct SessionOpen {
     /// SWD/JTAG clock in kHz. Left out, the probe's default is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_khz: Option<u32>,
+    /// Halt the core when it takes any fault, so that the fault and the state that led
+    /// to it can be examined and core.run_until can stop on it. While the session is open
+    /// the firmware's own fault handlers then never run, such as a panic handler that
+    /// logs over RTT or recovery through a watchdog reset; pass false for firmware that
+    /// relies on them. Left out: true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_faults: Option<bool>,
 }
 
 /// How session.open connects.

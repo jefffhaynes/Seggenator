@@ -1690,6 +1690,8 @@ export type SessionLoadImage = {
 
 /** Attach to the target behind a probe and open a session on it. Returns the session handle that every other call takes, plus the chip and the target's state. Opening is non-invasive by default: the core keeps running. If a session is already open on the probe, this returns it instead of opening a second one, so several clients share it. */
 export type SessionOpen = {
+  /** Halt the core when it takes any fault, so that the fault and the state that led to it can be examined and core.run_until can stop on it. While the session is open the firmware's own fault handlers then never run, such as a panic handler that logs over RTT or recovery through a watchdog reset; pass false for firmware that relies on them. Left out: true. */
+  catch_faults?: boolean | null;
   /** Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names. */
   chip?: string | null;
   /** How to connect: "attach" leaves the core running, "halt" halts it where it is, "reset_halt" resets it and halts at the reset vector. */
