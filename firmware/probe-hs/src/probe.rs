@@ -199,6 +199,10 @@ impl Probe {
                 }
                 Mode::Jtag => {
                     let (ack, value) = self.jtag.dp_access(request & 0x0F, data);
+                    // JTAG-DP has one code for OK and FAULT: a faulted access shows up
+                    // only in the sticky error bits of CTRL/STAT. The reference CMSIS-DAP
+                    // firmware also answers OK here, so hosts using JTAG must check
+                    // CTRL/STAT themselves to see faults.
                     let ack = match ack {
                         jtag::ACK_OK_FAULT => Ack::Ok,
                         jtag::ACK_WAIT => Ack::Wait,

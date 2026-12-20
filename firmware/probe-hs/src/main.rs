@@ -45,7 +45,6 @@ use embassy_usb::class::cdc_acm::device::{Receiver as CdcReceiver, Sender as Cdc
 use embassy_usb::class::vendor::device::VendorClass;
 use embassy_usb::driver::{Endpoint as _, EndpointIn as _, EndpointOut as _};
 use hal::{bind_interrupts, peripherals, usbhs};
-use panic_halt as _;
 
 use crate::dap::{After, Dap, SwoTransport};
 use crate::native::FrameBuffer;
@@ -58,6 +57,15 @@ bind_interrupts!(struct Irqs {
     USBHS => usbhs::InterruptHandler<peripherals::USBHS>;
     USBHS_WKUP => usbhs::WakeupInterruptHandler<peripherals::USBHS>;
 });
+
+/// A panic resets the probe rather than halting it. Halted, the probe would keep driving
+/// the debug pins and target power as they were and drop off USB until it was unplugged.
+/// While the MCU is in reset the board's pull resistors hold the target side safe (nothing
+/// driven, target power off), and the probe comes back up and enumerates again.
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    handoff::system_reset()
+}
 
 /// The debug session and the CMSIS-DAP state that goes with it.
 struct Debug {
