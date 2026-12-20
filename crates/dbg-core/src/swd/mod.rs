@@ -236,6 +236,14 @@ const MIN_WAIT_RETRIES: u32 = 8;
 const RETRY_IDLE_FIRST: usize = 8;
 const RETRY_IDLE_MAX: usize = 1024;
 
+/// Learned idle cycles after access-port writes (see
+/// [`SwdHost::ap_write_idle_cycles`]): the first amount, the most, and how many
+/// access-port writes must go through without a WAIT after one before the amount is
+/// halved to try less again.
+const WRITE_IDLE_FIRST: usize = 2;
+const WRITE_IDLE_MAX: usize = 64;
+const WRITE_IDLE_DECAY_AFTER: usize = 4096;
+
 /// The 8-bit request of a transfer, least significant bit first on the wire: start (1),
 /// APnDP, RnW, A[2], A[3], even parity of those four, stop (0) and park (1).
 pub fn request(port: Port, read: bool, address: u8) -> u8 {
@@ -343,6 +351,11 @@ pub struct SwdHost {
     wait_retries: usize,
     /// Idle cycles after every access-port transfer in a batch.
     ap_idle: usize,
+    /// Learned idle cycles after every access-port write in a batch, on top of
+    /// [`IDLE_AFTER_WRITE`].
+    write_idle: usize,
+    /// Access-port writes acknowledged since `write_idle` last changed.
+    writes_since_change: usize,
 }
 
 impl Default for SwdHost {
@@ -364,6 +377,8 @@ impl SwdHost {
             select: None,
             wait_retries: 0,
             ap_idle: 0,
+            write_idle: 0,
+            writes_since_change: 0,
         }
     }
 
@@ -392,6 +407,21 @@ impl SwdHost {
         self.ap_idle
     }
 
+    /// Idle cycles the host has learned to leave after every access-port write, on top of
+    /// the two every write gets.
+    ///
+    /// A MEM-AP carries out a write after its data phase, so the transfer right after an
+    /// access-port write is the one most likely to find the access port still busy: an
+    /// nRF5340 at 4 MHz answers WAIT to the first `DRW` read after every `TAR` write unless
+    /// about half a microsecond passes in between. With overrun detection on, that WAIT
+    /// costs the rest of the batch, so the host raises this amount (from 2, doubling, up
+    /// to 64) whenever a transfer right after an access-port write in the same batch is
+    /// answered WAIT, and halves it again after 4096 access-port writes in a row that
+    /// need nothing more, to find out whether less will do.
+    pub fn ap_write_idle_cycles(&self) -> usize {
+        self.write_idle
+    }
+
     /// Whether transfers currently go many to a call, with overrun detection.
     pub fn batching(&self) -> bool {
         self.overrun_detect
@@ -408,6 +438,7 @@ impl SwdHost {
             use_overrun_detect: self.use_overrun_detect,
             wait_retries: self.wait_retries,
             ap_idle: self.ap_idle,
+            write_idle: self.write_idle,
             ..Self::new()
         };
     }
@@ -488,6 +519,7 @@ impl SwdHost {
         let mut retry_idle = 0;
         while next < wire.len() {
             let batched = self.overrun_detect;
+            let batch_start = next;
             let outcomes = if batched {
                 self.run_batched(io, &wire[next..], retry_idle)?
             } else {
@@ -526,6 +558,15 @@ impl SwdHost {
             };
             match ack {
                 Ack::Wait => {
+                    if batched && k > batch_start {
+                        let before = wire[k - 1].op;
+                        if before.port == Port::Ap && !before.is_read() {
+                            // The access port was still carrying out the write.
+                            self.write_idle =
+                                (self.write_idle * 2).clamp(WRITE_IDLE_FIRST, WRITE_IDLE_MAX);
+                            self.writes_since_change = 0;
+                        }
+                    }
                     let started = *first_wait.get_or_insert_with(Instant::now);
                     if retries >= MIN_WAIT_RETRIES && started.elapsed() >= WAIT_TIMEOUT {
                         if batched {
@@ -591,12 +632,12 @@ impl SwdHost {
         cycles.idle(idle);
         let mut offsets = Vec::new();
         for w in wire {
-            let after = if w.op.is_read() { 0 } else { IDLE_AFTER_WRITE }
-                + if w.op.port == Port::Ap {
-                    self.ap_idle
-                } else {
-                    0
-                };
+            let after = match (w.op.port, w.op.is_read()) {
+                (Port::Ap, true) => self.ap_idle,
+                (Port::Ap, false) => IDLE_AFTER_WRITE + self.write_idle + self.ap_idle,
+                (Port::Dp, true) => 0,
+                (Port::Dp, false) => IDLE_AFTER_WRITE,
+            };
             if !offsets.is_empty() && cycles.len() + TRANSFER_CYCLES + after + IDLE_AT_END > max {
                 break;
             }
@@ -745,6 +786,13 @@ impl SwdHost {
         match (w.op.port, w.op.address, w.op.access) {
             (Port::Dp, DP_DPIDR, Access::Read) => self.idr_needed = false,
             (Port::Dp, DP_SELECT, Access::Write(value)) => self.select = Some(value),
+            (Port::Ap, _, Access::Write(_)) => {
+                self.writes_since_change += 1;
+                if self.writes_since_change >= WRITE_IDLE_DECAY_AFTER && self.write_idle > 0 {
+                    self.write_idle /= 2;
+                    self.writes_since_change = 0;
+                }
+            }
             _ => {}
         }
         if let Some(on) = w.overrun_detect_after {

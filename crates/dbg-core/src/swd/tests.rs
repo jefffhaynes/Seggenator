@@ -255,6 +255,45 @@ fn idle_cycles_after_access_port_transfers_keep_a_slow_bus_from_waiting() {
 }
 
 #[test]
+fn the_host_learns_to_idle_after_access_port_writes() {
+    let mut dp = connected(Bitbang::new(SimTarget::new()));
+    let data = words(4096, 0x77);
+    assert_eq!(round_trip(&mut dp, 0x2000_0000, &data), data);
+    assert_eq!(dp.probe().host.ap_write_idle_cycles(), 0);
+    let read = |dp: &mut DebugPort<Bitbang>| {
+        let mut mem = MemAp::new(dp, ApAddress::V1(0));
+        let mut back = vec![0; data.len()];
+        mem.read_block_u32(0x2000_0000, &mut back).unwrap();
+        assert_eq!(back, data);
+    };
+    // Each access keeps the bus busy for 40 cycles. Back-to-back reads, 46 cycles apart,
+    // never wait, but the read 10 cycles after a TAR write's data phase does, as the
+    // first DRW read of every 1 KiB does on an nRF5340.
+    dp.probe().wire.slow_access_port(40);
+    read(&mut dp);
+    let waits = dp.probe().wire.waits;
+    // 2, 4, 8, 16, then 32 is enough.
+    assert_eq!(waits, 5);
+    assert_eq!(dp.probe().host.ap_write_idle_cycles(), 32);
+    read(&mut dp);
+    assert_eq!(dp.probe().wire.waits, waits);
+
+    // Back-to-back writes need the idle cycles too. After 4096 writes without a WAIT the
+    // host tries half as many, finds out with one WAIT, and goes back up.
+    let more = words(8192, 0x99);
+    assert_eq!(round_trip(&mut dp, 0x2000_0000, &more), more);
+    let probe = dp.probe();
+    assert!(
+        probe.wire.waits - waits <= 3,
+        "{} more",
+        probe.wire.waits - waits
+    );
+    assert_eq!(probe.host.ap_write_idle_cycles(), 32);
+    assert_eq!(probe.host.wait_retries(), probe.wire.waits);
+    assert_eq!(probe.wire.contention, 0);
+}
+
+#[test]
 fn waits_without_overrun_detection_are_retried_one_transfer_at_a_time() {
     let mut bitbang = Bitbang::new(SimTarget::new());
     bitbang.host.set_overrun_detection(false);
