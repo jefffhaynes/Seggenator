@@ -20,6 +20,11 @@ pub const PACKET_COUNT: u8 = 4;
 const OK: u8 = 0x00;
 const ERROR: u8 = 0xFF;
 
+/// Answer space a command inside `DAP_ExecuteCommands` needs before it is run. The longest
+/// fixed-size answer is `DAP_Info` for the serial number: 24 characters plus the command
+/// byte, the length byte and the terminating zero.
+const MIN_NESTED_SPACE: usize = 32;
+
 mod id {
     pub const INFO: u8 = 0x00;
     pub const HOST_STATUS: u8 = 0x01;
@@ -100,6 +105,41 @@ fn u16_at(b: &[u8], i: usize) -> u16 {
 
 fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// Bit count of one `DAP_SWD_Sequence` or `DAP_JTAG_Sequence` entry: the low six bits of
+/// its info byte, where 0 means 64.
+fn sequence_bits(info: u8) -> usize {
+    match info & 0x3F {
+        0 => 64,
+        n => usize::from(n),
+    }
+}
+
+/// Walks a `DAP_SWD_Sequence` (`jtag` false) or `DAP_JTAG_Sequence` (`jtag` true) request
+/// and returns where it ends and how long its answer will be, or `None` if the request is
+/// truncated. Checking this before clocking anything means a bad request is refused whole
+/// instead of being half sent to the target.
+///
+/// Bit 7 of an entry's info byte asks for data to be captured. In SWD a capturing entry
+/// carries no data in the request; in JTAG every entry carries its TDI bits.
+fn sequence_extent(req: &[u8], jtag: bool) -> Option<(usize, usize)> {
+    let count = *req.get(1)?;
+    let mut rin = 2;
+    let mut rout = 2;
+    for _ in 0..count {
+        let info = *req.get(rin)?;
+        rin += 1;
+        let bytes = sequence_bits(info).div_ceil(8);
+        let capture = info & 0x80 != 0;
+        if jtag || !capture {
+            rin += bytes;
+        }
+        if capture {
+            rout += bytes;
+        }
+    }
+    (rin <= req.len()).then_some((rin, rout))
 }
 
 /// Writes a string `DAP_Info` answer: length byte then text with a terminating zero.
@@ -336,11 +376,14 @@ impl Dap {
             id::EXECUTE_COMMANDS | id::QUEUE_COMMANDS if !short(2) => {
                 let count = req[1];
                 resp[0] = id::EXECUTE_COMMANDS;
-                resp[1] = count;
                 let mut rin = 2;
                 let mut rout = 2;
+                let mut ran = 0;
                 for _ in 0..count {
-                    if rin >= req.len() {
+                    // Commands with fixed-size answers write them without checking the
+                    // space left, so stop once less than the longest such answer remains.
+                    // Transfers and sequences check their own variable-length answers.
+                    if rin >= req.len() || resp.len() - rout < MIN_NESTED_SPACE {
                         break;
                     }
                     let (used, made) = self.command(probe, swo, &req[rin..], &mut resp[rout..]);
@@ -349,7 +392,11 @@ impl Dap {
                     }
                     rin += used;
                     rout += made;
+                    ran += 1;
                 }
+                // Report how many commands actually ran, which is fewer than asked if the
+                // request or the answer space ran out.
+                resp[1] = ran;
                 (rin, rout)
             }
             id::VENDOR_TARGET_POWER if !short(2) => {
@@ -425,6 +472,7 @@ impl Dap {
         // Find where the requests end first, so the consumed length is right even if the
         // batch stops early.
         let mut end = 3;
+        let mut reads = 0;
         for _ in 0..count {
             let Some(&r) = req.get(end) else {
                 resp[1] = 0;
@@ -432,12 +480,24 @@ impl Dap {
                 return (req.len(), 3);
             };
             let has_data = r & 0x02 == 0 || r & 0x30 != 0;
+            if !has_data {
+                reads += 1;
+            }
             end += 1 + if has_data { 4 } else { 0 };
         }
         if end > req.len() {
             resp[1] = 0;
             resp[2] = ERROR;
             return (req.len(), 3);
+        }
+        // Every plain read answers with four bytes. If they would not all fit (possible
+        // inside DAP_ExecuteCommands, where earlier answers have used part of the packet),
+        // refuse the batch before touching the target rather than run reads whose values
+        // would have to be dropped.
+        if 3 + reads * 4 > resp.len() {
+            resp[1] = 0;
+            resp[2] = ERROR;
+            return (end, 3);
         }
 
         let mut pos = 3;
@@ -455,12 +515,9 @@ impl Dap {
             Op { request: r, data }
         });
         let mut out = 3;
-        let cap = resp.len();
         let result = probe.run_batch(ops, |value| {
-            if out + 4 <= cap {
-                resp[out..out + 4].copy_from_slice(&value.to_le_bytes());
-                out += 4;
-            }
+            resp[out..out + 4].copy_from_slice(&value.to_le_bytes());
+            out += 4;
         });
         resp[1] = result.completed as u8;
         resp[2] = result.ack as u8;
@@ -477,17 +534,21 @@ impl Dap {
             resp[3] = ERROR;
             return (req.len(), 4);
         }
+        // As in `transfer`: a read block whose values would not fit is refused before
+        // anything runs, instead of reading words that could not be returned.
+        if !write && 4 + count * 4 > resp.len() {
+            resp[1..3].fill(0);
+            resp[3] = ERROR;
+            return (end, 4);
+        }
         let ops = (0..count).map(|i| Op {
             request: r,
             data: if write { u32_at(req, 5 + i * 4) } else { 0 },
         });
         let mut out = 4;
-        let cap = resp.len();
         let result = probe.run_batch(ops, |value| {
-            if out + 4 <= cap {
-                resp[out..out + 4].copy_from_slice(&value.to_le_bytes());
-                out += 4;
-            }
+            resp[out..out + 4].copy_from_slice(&value.to_le_bytes());
+            out += 4;
         });
         resp[1..3].copy_from_slice(&result.completed.to_le_bytes());
         resp[3] = result.ack as u8;
@@ -495,56 +556,42 @@ impl Dap {
     }
 
     fn swd_sequence(&mut self, probe: &mut Probe, req: &[u8], resp: &mut [u8]) -> (usize, usize) {
-        let count = req[1];
+        let Some((end, out)) = sequence_extent(req, false).filter(|&(_, out)| out <= resp.len())
+        else {
+            resp[1] = ERROR;
+            return (req.len(), 2);
+        };
         let mut rin = 2;
         let mut rout = 2;
-        resp[1] = OK;
-        for _ in 0..count {
-            let Some(&info) = req.get(rin) else {
-                resp[1] = ERROR;
-                break;
-            };
+        for _ in 0..req[1] {
+            let info = req[rin];
             rin += 1;
-            let bits = match info & 0x3F {
-                0 => 64,
-                n => usize::from(n),
-            };
+            let bits = sequence_bits(info);
             let bytes = bits.div_ceil(8);
             if info & 0x80 != 0 {
                 probe.swd.sequence_in(&mut resp[rout..rout + bytes], bits);
                 rout += bytes;
             } else {
-                if rin + bytes > req.len() {
-                    resp[1] = ERROR;
-                    break;
-                }
                 probe.swd.sequence(&req[rin..rin + bytes], bits);
                 rin += bytes;
             }
         }
-        (rin, rout)
+        resp[1] = OK;
+        (end, out)
     }
 
     fn jtag_sequence(&mut self, probe: &mut Probe, req: &[u8], resp: &mut [u8]) -> (usize, usize) {
-        let count = req[1];
+        let Some((end, out)) = sequence_extent(req, true).filter(|&(_, out)| out <= resp.len())
+        else {
+            resp[1] = ERROR;
+            return (req.len(), 2);
+        };
         let mut rin = 2;
         let mut rout = 2;
-        resp[1] = OK;
-        for _ in 0..count {
-            let Some(&info) = req.get(rin) else {
-                resp[1] = ERROR;
-                break;
-            };
+        for _ in 0..req[1] {
+            let info = req[rin];
             rin += 1;
-            let bits = match info & 0x3F {
-                0 => 64,
-                n => usize::from(n),
-            };
-            let bytes = bits.div_ceil(8);
-            if rin + bytes > req.len() {
-                resp[1] = ERROR;
-                break;
-            }
+            let bytes = sequence_bits(info).div_ceil(8);
             let mut tdi = [0u8; 8];
             tdi[..bytes].copy_from_slice(&req[rin..rin + bytes]);
             rin += bytes;
@@ -554,7 +601,8 @@ impl Dap {
                 rout += bytes;
             }
         }
-        (rin, rout)
+        resp[1] = OK;
+        (end, out)
     }
 }
 

@@ -42,7 +42,6 @@ embassy-usb = { git = "https://github.com/embassy-rs/embassy", rev = "e867f12104
 embassy-usb-driver = { git = "https://github.com/embassy-rs/embassy", rev = "e867f1210417a95be666d965a3567b3b2bed3bb9" }
 critical-section = "1.2.0"
 static_cell = "2.1"
-panic-halt = "1.0"
 
 [profile.dev]
 opt-level = "s"

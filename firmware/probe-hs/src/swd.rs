@@ -308,8 +308,8 @@ impl Swd {
         let mut rx = 0u32;
         // Keep one byte in flight: write the next byte once the transmit buffer is free,
         // read each byte as soon as it arrives. At 36 MHz a byte is 32 core cycles, so the
-        // receive buffer must be emptied promptly; at fast clocks the caller masks
-        // interrupts so nothing delays that.
+        // receive buffer must be emptied promptly; callers mask interrupts around SPI
+        // phases (see `needs_masking`) so nothing delays that.
         spi.datar().write_value(Datar(tx & 0xFF));
         for i in 0..count {
             if i + 1 < count {
@@ -387,10 +387,14 @@ impl Swd {
         }
     }
 
-    /// Whether SPI phases must run with interrupts masked: at fast clocks an interrupt
-    /// between two bytes could let SPI1's receive buffer overrun.
+    /// Whether SPI phases must run with interrupts masked. [`Self::spi_bytes`] keeps a
+    /// second byte in flight, so an interrupt that lasts longer than that byte (a few
+    /// microseconds at the faster clocks, tens at the slowest SPI clock) lets SPI1's
+    /// receive buffer overrun and loses a byte of the target's answer. Interrupt length
+    /// isn't bounded, so this holds at every SPI clock, not only the fast ones. The
+    /// bit-banged path has no buffer to overrun.
     fn needs_masking(&self) -> bool {
-        self.spi_br.is_some() && self.hz >= 4_000_000
+        self.spi_br.is_some()
     }
 
     fn transfer_inner(&self, request: u8, data: &mut u32) -> Ack {

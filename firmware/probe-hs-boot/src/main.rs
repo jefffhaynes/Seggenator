@@ -41,13 +41,20 @@ use hal::time::Hertz;
 use hal::usb::EndpointDataBuffer512;
 use hal::usbhs::Driver;
 use hal::{bind_interrupts, pac, peripherals, usbhs};
-use panic_halt as _;
 use static_cell::StaticCell;
 
 bind_interrupts!(struct Irqs {
     USBHS => usbhs::InterruptHandler<peripherals::USBHS>;
     USBHS_WKUP => usbhs::WakeupInterruptHandler<peripherals::USBHS>;
 });
+
+/// A panic resets the chip rather than halting it, so the bootloader starts over and
+/// enumerates again instead of sitting dead on USB. An interrupted download leaves the
+/// application invalid (see [`Writer`]), so the reset comes back to the bootloader.
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    handoff::system_reset()
+}
 
 type UsbDriver = Driver<'static, peripherals::USBHS, 1, 512>;
 
@@ -113,10 +120,20 @@ fn clock_config() -> hal::Config {
 }
 
 /// Writes the downloaded image page by page from [`handoff::APP_ORIGIN`].
+///
+/// The first page holds the jump instruction that [`app_valid`] looks for, so it is erased
+/// when a download starts, kept in RAM while the rest arrives, and programmed only once
+/// the whole image is in flash. A download that stops part way therefore leaves the
+/// application invalid and the probe in the bootloader, rather than starting a partial
+/// image.
 struct Writer {
     page: [u8; BLOCK],
     fill: usize,
     next: u32,
+    /// The image's first page, held back until the rest has been written.
+    first: [u8; BLOCK],
+    /// Whether `first` holds this download's first page.
+    have_first: bool,
 }
 
 impl Writer {
@@ -128,7 +145,12 @@ impl Writer {
             return Err(Status::ErrAddress);
         }
         self.page[self.fill..].fill(0xFF);
-        flash::erase_and_program(self.next, &self.page).map_err(|_| Status::ErrProg)?;
+        if self.next == handoff::APP_ORIGIN {
+            self.first = self.page;
+            self.have_first = true;
+        } else {
+            flash::erase_and_program(self.next, &self.page).map_err(|_| Status::ErrProg)?;
+        }
         self.next += BLOCK as u32;
         self.fill = 0;
         Ok(())
@@ -139,6 +161,7 @@ impl dfu_mode::Handler for Writer {
     fn start(&mut self) -> Result<(), Status> {
         self.fill = 0;
         self.next = handoff::APP_ORIGIN;
+        self.have_first = false;
         // Invalidate the old image first, so an interrupted download leaves the probe in
         // the bootloader rather than running half an application.
         flash::erase_page(handoff::APP_ORIGIN).map_err(|_| Status::ErrErase)
@@ -156,7 +179,14 @@ impl dfu_mode::Handler for Writer {
     }
 
     fn finish(&mut self) -> Result<(), Status> {
-        self.flush()
+        self.flush()?;
+        if self.have_first {
+            // Everything else is in flash; writing the first page makes the image valid.
+            flash::erase_and_program(handoff::APP_ORIGIN, &self.first)
+                .map_err(|_| Status::ErrProg)?;
+            self.have_first = false;
+        }
+        Ok(())
     }
 
     fn system_reset(&mut self) {
@@ -203,6 +233,8 @@ async fn main(spawner: Spawner) {
             page: [0; BLOCK],
             fill: 0,
             next: handoff::APP_ORIGIN,
+            first: [0; BLOCK],
+            have_first: false,
         },
         DfuAttributes::CAN_DOWNLOAD | DfuAttributes::MANIFESTATION_TOLERANT,
     ));
