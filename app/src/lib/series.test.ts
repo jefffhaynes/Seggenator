@@ -24,9 +24,13 @@ describe("SeriesSet", () => {
   it("collects points per name and caps them", () => {
     const s = new SeriesSet(10);
     for (let i = 0; i < 30; i++) s.add(`rpm=${i}`, i * 1e6, i);
-    const pts = s.series.get("rpm")!;
-    expect(pts.length).toBeLessThanOrEqual(12);
-    expect(pts[pts.length - 1].v).toBe(29);
+    const rpm = s.series.get("rpm")!;
+    expect(rpm.v.length).toBeLessThanOrEqual(12);
+    expect(rpm.t.length).toBe(rpm.v.length);
+    expect(rpm.seq.length).toBe(rpm.v.length);
+    expect(rpm.v[rpm.v.length - 1]).toBe(29);
+    expect(rpm.t[rpm.t.length - 1]).toBe(29);
+    expect(rpm.seq[rpm.seq.length - 1]).toBe(29);
     expect(s.names()[0].name).toBe("rpm");
   });
 });

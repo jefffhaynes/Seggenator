@@ -17,6 +17,8 @@ interface Scan extends Filtered {
   key: string;
   checked: number;
   base: number;
+  /** The clock tick of the last full scan, for queries with relative times. */
+  tick: number;
 }
 
 const TIME_TERMS = /\b(last|since|until):[-]?|\bsince:\d|\buntil:\d/;
@@ -27,7 +29,7 @@ export function useFiltered(filter: Filter, highlightOnly: boolean, version: num
       JSON.stringify([filter.channels, filter.minLevel, filter.showEvents, filter.query?.source ?? "", highlightOnly]),
     [filter.channels, filter.minLevel, filter.showEvents, filter.query, highlightOnly],
   );
-  const scan = useRef<Scan>({ key: "", checked: 0, base: 0, visible: [], hits: [] });
+  const scan = useRef<Scan>({ key: "", checked: 0, base: 0, tick: 0, visible: [], hits: [] });
   const timeDependent = !!filter.query && TIME_TERMS.test(filter.query.source);
   const [tick, bump] = useReducer((n: number) => n + 1, 0);
 
@@ -39,9 +41,13 @@ export function useFiltered(filter: Filter, highlightOnly: boolean, version: num
 
   return useMemo(() => {
     const s = scan.current;
-    const restart = s.key !== key || timeDependent || buffer.base < s.base || buffer.total < s.checked;
+    // A query with relative times (last:30s) rescans everything once a second, as rows age
+    // out of its window; between ticks, new rows are tested as they arrive like any other.
+    const restart =
+      s.key !== key || (timeDependent && s.tick !== tick) || buffer.base < s.base || buffer.total < s.checked;
     if (restart) {
       s.key = key;
+      s.tick = tick;
       s.checked = buffer.base;
       s.visible = [];
       s.hits = [];

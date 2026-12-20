@@ -2,10 +2,16 @@
 // `name=value` or `name: value` pair in a line's text becomes a point in the series `name`,
 // at the line's host time.
 
-export interface Point {
-  t: number; // host time, seconds since the epoch
-  v: number;
-  seq: number;
+/**
+ * One series' points as parallel columns, oldest first. A chart takes `t` and `v` as they
+ * are, so drawing a frame never copies a series.
+ */
+export interface Series {
+  /** Host time of each point, in seconds since the epoch. */
+  t: number[];
+  v: number[];
+  /** Sequence number of the line each point came from. */
+  seq: number[];
 }
 
 const PAIR = /([A-Za-z_][\w.[\]-]*)\s*(?:=|:)\s*(-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(?![\w.])/g;
@@ -37,7 +43,7 @@ export function valuePairs(value: unknown, prefix = "", depth = 0): Array<[strin
 
 /** Series by name, kept in time order, each capped at `limit` points. */
 export class SeriesSet {
-  readonly series = new Map<string, Point[]>();
+  readonly series = new Map<string, Series>();
   private version = 0;
 
   constructor(private readonly limit = 50_000) {}
@@ -55,11 +61,18 @@ export class SeriesSet {
     for (const [name, v] of pairs) {
       let s = this.series.get(name);
       if (!s) {
-        s = [];
+        s = { t: [], v: [], seq: [] };
         this.series.set(name, s);
       }
-      s.push({ t: tUs / 1e6, v, seq });
-      if (s.length > this.limit * 1.2) s.splice(0, s.length - this.limit);
+      s.t.push(tUs / 1e6);
+      s.v.push(v);
+      s.seq.push(seq);
+      if (s.t.length > this.limit * 1.2) {
+        const drop = s.t.length - this.limit;
+        s.t.splice(0, drop);
+        s.v.splice(0, drop);
+        s.seq.splice(0, drop);
+      }
     }
     this.version++;
   }
@@ -71,7 +84,7 @@ export class SeriesSet {
 
   names(): Array<{ name: string; count: number; last: number }> {
     return [...this.series.entries()]
-      .map(([name, pts]) => ({ name, count: pts.length, last: pts[pts.length - 1]?.v ?? 0 }))
+      .map(([name, s]) => ({ name, count: s.v.length, last: s.v[s.v.length - 1] ?? 0 }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }
 }

@@ -15,6 +15,9 @@ import { Empty, IconButton, Menu, MenuItem, MenuLabel, Segmented } from "../../u
 
 type Window = "30" | "120" | "600" | "all";
 
+/** The shortest time between two redraws of a chart, in milliseconds (20 per second). */
+const CHART_FRAME_MS = 50;
+
 /** Resolves a CSS colour (custom properties and light-dark() included) to rgb(). */
 function resolve(color: string, host: HTMLElement): string {
   const probe = document.createElement("span");
@@ -48,9 +51,8 @@ function slotOf(name: string, plotted: string[]) {
 
 /** Whether a series only ever goes up, like a timestamp or a counter: poor to plot. */
 function onlyRises(name: string) {
-  const pts = buffer.series.series.get(name) ?? [];
-  const tail = pts.slice(-20);
-  return tail.length > 2 && tail.every((p, i) => i === 0 || p.v > tail[i - 1].v);
+  const tail = buffer.series.series.get(name)?.v.slice(-20) ?? [];
+  return tail.length > 2 && tail.every((v, i) => i === 0 || v > tail[i - 1]);
 }
 
 /** Series picked once, the first time the panel has some, so it never opens empty. */
@@ -162,8 +164,9 @@ function SeriesChart({
   const plot = useRef<uPlot | null>(null);
   const theme = useTheme((s) => s.resolved);
   const [readout, setReadout] = useState<{ t: number; v: number } | null>(null);
-  const points = buffer.series.series.get(name) ?? [];
-  const last = points[points.length - 1];
+  const points = buffer.series.series.get(name);
+  const count = points?.v.length ?? 0;
+  const last = count ? points!.v[count - 1] : undefined;
 
   // Build the chart, again whenever the colour scheme changes.
   useEffect(() => {
@@ -232,20 +235,33 @@ function SeriesChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slot, theme]);
 
-  // Feed it data.
+  // Feed it data, at most once per CHART_FRAME_MS: a fast stream changes the buffer on every
+  // animation frame, and redrawing tens of thousands of points that often starves the log.
+  const lastDraw = useRef(0);
   useEffect(() => {
-    const u = plot.current;
-    if (!u) return;
-    const pts = buffer.series.series.get(name) ?? [];
-    const xs = pts.map((p) => p.t);
-    const ys = pts.map((p) => p.v);
-    u.setData([xs, ys], false);
-    const end = follow || !xs.length ? Math.max(Date.now() / 1000, xs[xs.length - 1] ?? 0) : xs[xs.length - 1];
-    // Every chart starts at the console's first line, so stacked charts share one time
-    // axis and a short log is not squeezed into the right edge of a long window.
-    const origin = buffer.originUs ? buffer.originUs / 1e6 : (xs[0] ?? end - 60);
-    const start = windowS ? Math.max(end - windowS, origin) : origin;
-    u.setScale("x", { min: start, max: end });
+    const draw = () => {
+      const u = plot.current;
+      if (!u) return;
+      lastDraw.current = performance.now();
+      const s = buffer.series.series.get(name);
+      const xs = s?.t ?? [];
+      u.setData([xs, s?.v ?? []], false);
+      const end = follow || !xs.length ? Math.max(Date.now() / 1000, xs[xs.length - 1] ?? 0) : xs[xs.length - 1];
+      // Every chart starts at the console's first line, so stacked charts share one time
+      // axis and a short log is not squeezed into the right edge of a long window.
+      const origin = buffer.originUs ? buffer.originUs / 1e6 : (xs[0] ?? end - 60);
+      const start = windowS ? Math.max(end - windowS, origin) : origin;
+      u.setScale("x", { min: start, max: end });
+    };
+    const wait = CHART_FRAME_MS - (performance.now() - lastDraw.current);
+    if (wait <= 0) {
+      draw();
+      return;
+    }
+    // A later change cancels this and schedules its own draw for the same moment, so the
+    // chart still shows the newest data once the stream pauses.
+    const timer = setTimeout(draw, wait);
+    return () => clearTimeout(timer);
   }, [version, name, windowS, follow, theme]);
 
   return (
@@ -260,9 +276,9 @@ function SeriesChart({
             <>
               {fmt(readout.v)} <span className="faint">at {clockTime(readout.t * 1e6)}</span>
             </>
-          ) : last ? (
+          ) : last !== undefined ? (
             <>
-              {fmt(last.v)} <span className="faint">latest · {points.length.toLocaleString()} points</span>
+              {fmt(last)} <span className="faint">latest · {count.toLocaleString()} points</span>
             </>
           ) : (
             <span className="faint">no points in view</span>
