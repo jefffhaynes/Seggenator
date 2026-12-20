@@ -1,0 +1,422 @@
+//! End-to-end tests of the engine against the simulator.
+
+use std::time::Duration;
+
+use dbg_engine::sim::SimTarget;
+use dbg_engine::{
+    CoreId, Engine, EngineConfig, Error, EventKind, FaultKind, HaltReason, MemoryKind, Register,
+    ResetKind, RunState, Session, SessionOptions, Simulator, WatchKind,
+};
+
+const CORE: CoreId = CoreId(0);
+const WAIT: Duration = Duration::from_secs(2);
+
+fn engine() -> Engine {
+    Engine::new(EngineConfig {
+        usb: false,
+        poll_interval: Duration::from_millis(2),
+        ..Default::default()
+    })
+}
+
+async fn open(engine: &Engine) -> (Simulator, Session) {
+    let sim = engine.add_simulator(SimTarget::free_running());
+    let session = engine
+        .open(&sim.id, SessionOptions::default())
+        .await
+        .unwrap();
+    (sim, session)
+}
+
+#[tokio::test]
+async fn open_describes_the_target_and_its_cores() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let target = session.target();
+    assert_eq!(target.chip, "Simulated Cortex-M4F");
+    assert_eq!(target.cores.len(), 1);
+    let core = &target.cores[0];
+    assert_eq!(core.core_type, "Cortex-M4");
+    assert_eq!(core.arch, "armv7e-m");
+    assert!(core.has_fpu);
+    assert_eq!((core.breakpoints, core.watchpoints), (6, 4));
+    assert!(core.registers.contains(&"s31".parse().unwrap()));
+    assert!(
+        target
+            .memory
+            .iter()
+            .any(|m| m.kind == MemoryKind::Ram && m.start == 0x2000_0000)
+    );
+
+    let probes = engine.probes().await.unwrap();
+    assert_eq!(probes[0].id, sim.id);
+    assert_eq!(probes[0].session, Some(session.id()));
+    let state = session.state();
+    assert!(state.attached);
+    assert_eq!(state.cores[0].run, RunState::Running);
+}
+
+#[tokio::test]
+async fn a_probe_has_one_session_at_a_time() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let err = engine
+        .open(&sim.id, SessionOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::ProbeBusy { .. }), "{err:?}");
+    assert_eq!(err.code(), "probe_busy");
+    assert!(err.hint().unwrap().contains(&session.id().to_string()));
+    assert!(engine.session(session.id()).is_some());
+
+    session.close();
+    assert!(matches!(
+        session.halt(CORE).await,
+        Err(Error::SessionClosed)
+    ));
+    assert!(engine.session(session.id()).is_none());
+    let again = engine
+        .open(&sim.id, SessionOptions::default())
+        .await
+        .unwrap();
+    assert_ne!(again.id(), session.id());
+}
+
+#[tokio::test]
+async fn halt_step_resume_report_their_reasons() {
+    let engine = engine();
+    let (_sim, session) = open(&engine).await;
+    let mut events = engine.subscribe();
+
+    let halted = session.halt(CORE).await.unwrap();
+    assert_eq!(halted.run, RunState::Halted);
+    assert_eq!(halted.halt_reason, Some(HaltReason::Request));
+    session
+        .write_register(CORE, Register::PC, 0x100)
+        .await
+        .unwrap();
+    let stepped = session.step(CORE).await.unwrap();
+    assert_eq!(stepped.halt_reason, Some(HaltReason::Step));
+    assert_eq!(stepped.pc, Some(0x102));
+    let resumed = session.resume(CORE).await.unwrap();
+    assert_eq!(resumed.run, RunState::Running);
+
+    let kinds: Vec<EventKind> = std::iter::from_fn(|| events.try_recv().ok())
+        .map(|e| e.kind)
+        .collect();
+    assert!(
+        matches!(
+            kinds[0],
+            EventKind::Halted {
+                reason: HaltReason::Request,
+                ..
+            }
+        ),
+        "{kinds:?}"
+    );
+    assert!(matches!(
+        kinds[1],
+        EventKind::Halted {
+            reason: HaltReason::Step,
+            pc: Some(0x102),
+            ..
+        }
+    ));
+    assert!(matches!(kinds[2], EventKind::Resumed { .. }));
+}
+
+#[tokio::test]
+async fn breakpoints_halt_the_core_and_are_stepped_over_on_resume() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let bp = session.set_breakpoint(CORE, 0x0800_0400).await.unwrap();
+    assert_eq!(bp.address, 0x0800_0400);
+    assert_eq!(session.breakpoints(CORE).await.unwrap(), [bp]);
+
+    assert!(
+        !sim.sim.lock().execute_to(0x0800_0300),
+        "no breakpoint there"
+    );
+    assert!(sim.sim.lock().execute_to(0x0800_0400));
+    let state = session.wait_for_halt(CORE, WAIT).await.unwrap();
+    assert_eq!(
+        state.halt_reason,
+        Some(HaltReason::Breakpoint {
+            address: 0x0800_0400
+        })
+    );
+    assert_eq!(state.pc, Some(0x0800_0400));
+
+    // Resuming steps off the breakpoint first, then runs.
+    let resumed = session.resume(CORE).await.unwrap();
+    assert_eq!(resumed.run, RunState::Running);
+    assert_eq!(sim.sim.lock().core_register(15), 0x0800_0402);
+    // The breakpoint is still armed.
+    assert!(sim.sim.lock().execute_to(0x0800_0400));
+    session.wait_for_halt(CORE, WAIT).await.unwrap();
+
+    assert!(session.clear_breakpoint(CORE, 0x0800_0400).await.unwrap());
+    assert!(!session.clear_breakpoint(CORE, 0x0800_0400).await.unwrap());
+}
+
+#[tokio::test]
+async fn running_out_of_comparators_says_so() {
+    let engine = engine();
+    let (_sim, session) = open(&engine).await;
+    for i in 0..6 {
+        session.set_breakpoint(CORE, 0x100 + 4 * i).await.unwrap();
+    }
+    let err = session.set_breakpoint(CORE, 0x200).await.unwrap_err();
+    assert!(
+        matches!(err, Error::NoFreeComparator { total: 6, .. }),
+        "{err:?}"
+    );
+    let err = session.set_breakpoint(CORE, 0x2000_0000).await.unwrap_err();
+    assert!(matches!(
+        err,
+        Error::NoFreeComparator { .. } | Error::InvalidArgument(_)
+    ));
+}
+
+#[tokio::test]
+async fn faults_halt_the_core_and_decode() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    {
+        let mut sim = sim.sim.lock();
+        // Vector table at 0 with a UsageFault handler, and a main stack.
+        sim.poke(6 * 4, 0x0000_0601);
+        sim.set_core_register(17, 0x2000_1000);
+        sim.set_core_register(16, 1 << 24);
+        sim.raise_fault(6, 0x0000_0412, 1 << 25, 0);
+    }
+    let state = session.wait_for_halt(CORE, WAIT).await.unwrap();
+    assert_eq!(
+        state.halt_reason,
+        Some(HaltReason::Fault {
+            fault: FaultKind::UsageFault
+        })
+    );
+    let report = session.diagnose_fault(CORE).await.unwrap();
+    assert_eq!(report.fault, Some(FaultKind::UsageFault));
+    assert_eq!(report.causes[0].name, "DIVBYZERO");
+    let frame = report.frame.unwrap();
+    assert_eq!(frame.pc, 0x0000_0412);
+    assert_eq!(frame.address, 0x2000_0FE0);
+    assert_eq!(frame.sp_before, 0x2000_1000);
+    assert!(report.summary.contains("DIVBYZERO"), "{}", report.summary);
+    assert!(report.summary.contains("0x00000412"), "{}", report.summary);
+}
+
+#[tokio::test]
+async fn lockup_is_reported_as_a_stop() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().lock_up();
+    let state = session.wait_for_halt(CORE, WAIT).await.unwrap();
+    assert_eq!(state.run, RunState::LockedUp);
+    assert_eq!(state.halt_reason, Some(HaltReason::Lockup));
+    let report = session.diagnose_fault(CORE).await.unwrap();
+    assert!(report.locked_up);
+    assert!(
+        report.summary.starts_with("The core is locked up"),
+        "{}",
+        report.summary
+    );
+}
+
+#[tokio::test]
+async fn memory_works_while_the_core_runs() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().poke_bytes(0x2000_0101, b"hello, world");
+    assert_eq!(
+        session.read_memory(0x2000_0101, 12).await.unwrap(),
+        b"hello, world"
+    );
+
+    session
+        .write_memory(0x2000_0203, vec![1, 2, 3, 4, 5])
+        .await
+        .unwrap();
+    assert_eq!(
+        sim.sim.lock().peek_bytes(0x2000_0202, 7),
+        [0, 1, 2, 3, 4, 5, 0]
+    );
+
+    session
+        .write_words(0x2000_0300, vec![0xDEAD_BEEF, 7])
+        .await
+        .unwrap();
+    assert_eq!(
+        session.read_words(0x2000_0300, 2).await.unwrap(),
+        [0xDEAD_BEEF, 7]
+    );
+    assert!(matches!(
+        session.read_words(0x2000_0302, 1).await,
+        Err(Error::InvalidArgument(_))
+    ));
+
+    let ranges = session
+        .read_memory_ranges(vec![(0x2000_0101, 5), (0x2000_0300, 4)])
+        .await
+        .unwrap();
+    assert_eq!(ranges, [b"hello".to_vec(), vec![0xEF, 0xBE, 0xAD, 0xDE]]);
+    assert_eq!(session.state().cores[0].run, RunState::Running);
+}
+
+#[tokio::test]
+async fn guarded_ranges_need_the_explicit_call() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let err = session
+        .write_memory(0x1FFF_C004, vec![0xCC])
+        .await
+        .unwrap_err();
+    let Error::Guarded { range } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(err.code(), "guarded");
+    assert!(err.hint().unwrap().contains(&range.consequence));
+    assert_eq!(sim.sim.lock().peek_bytes(0x1FFF_C004, 1), [0]);
+    // Word writes are guarded too.
+    assert!(matches!(
+        session.write_words(0x1FFF_C000, vec![0]).await,
+        Err(Error::Guarded { .. })
+    ));
+    session
+        .write_memory_guarded(0x1FFF_C004, vec![0xCC], range.clone())
+        .await
+        .unwrap();
+    assert_eq!(sim.sim.lock().peek_bytes(0x1FFF_C004, 1), [0xCC]);
+}
+
+#[tokio::test]
+async fn reset_reports_the_reset_vector_catch() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().poke(0, 0x2000_8000);
+    sim.sim.lock().poke(4, 0x0000_0201);
+    let state = session.reset(ResetKind::Halt).await.unwrap();
+    assert_eq!(state.cores[0].halt_reason, Some(HaltReason::ResetCatch));
+    assert_eq!(state.cores[0].pc, Some(0x200));
+    let sp = session
+        .read_registers(CORE, vec![Register::SP])
+        .await
+        .unwrap();
+    assert_eq!(sp[0].value, 0x2000_8000);
+
+    let state = session.reset(ResetKind::Run).await.unwrap();
+    assert_eq!(state.cores[0].run, RunState::Running);
+    assert_eq!(sim.sim.lock().resets, 2);
+}
+
+#[tokio::test]
+async fn registers_need_a_halted_core() {
+    let engine = engine();
+    let (_sim, session) = open(&engine).await;
+    let err = session
+        .read_registers(CORE, vec![Register::PC])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NotHalted(CoreId(0))), "{err:?}");
+    session.halt(CORE).await.unwrap();
+    let s5: Register = "s5".parse().unwrap();
+    let control: Register = "control".parse().unwrap();
+    session.write_register(CORE, s5, 0x3F80_0000).await.unwrap();
+    session.write_register(CORE, control, 2).await.unwrap();
+    let all = session.read_all_registers(CORE).await.unwrap();
+    assert_eq!(all.len(), 23 + 33);
+    assert_eq!(
+        all.iter().find(|r| r.register == s5).unwrap().value,
+        0x3F80_0000
+    );
+    assert_eq!(all.iter().find(|r| r.register == control).unwrap().value, 2);
+    assert!(
+        session
+            .write_register(CORE, Register::PC, 1 << 40)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        session.halt(CoreId(3)).await,
+        Err(Error::CoreNotFound(CoreId(3)))
+    ));
+}
+
+#[tokio::test]
+async fn watchpoints_take_a_comparator() {
+    let engine = engine();
+    let (_sim, session) = open(&engine).await;
+    let wp = session
+        .set_watchpoint(CORE, 0x2000_0010, 4, WatchKind::Write)
+        .await
+        .unwrap();
+    assert_eq!(wp.comparator, 0);
+    assert!(
+        session
+            .set_watchpoint(CORE, 0x2000_0012, 4, WatchKind::Read)
+            .await
+            .is_err()
+    );
+    assert_eq!(session.watchpoints(CORE).await.unwrap(), [wp]);
+    assert!(session.clear_watchpoint(CORE, 0x2000_0010).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_clients_share_one_session() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().poke_bytes(0x2000_0000, &[0x5A; 256]);
+    let tasks: Vec<_> = (0..16)
+        .map(|i| {
+            let session = session.clone();
+            tokio::spawn(async move {
+                for _ in 0..20 {
+                    let bytes = session.read_memory(0x2000_0000 + i, 16).await.unwrap();
+                    assert_eq!(bytes, [0x5A; 16]);
+                }
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+}
+
+#[test]
+fn blocking_memory_works_from_a_plain_thread() {
+    use dbg_core::memory::MemoryAccess;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let engine = engine();
+    let (sim, session) = runtime.block_on(open(&engine));
+    sim.sim.lock().poke(0x2000_0040, 0x1234_5678);
+    let handle = std::thread::spawn(move || {
+        let mut mem = session.blocking_memory();
+        let word = mem.read_u32(0x2000_0040).unwrap();
+        mem.write_bytes(0x2000_0045, b"abc").unwrap();
+        word
+    });
+    assert_eq!(handle.join().unwrap(), 0x1234_5678);
+    assert_eq!(sim.sim.lock().peek_bytes(0x2000_0045, 3), b"abc");
+}
+
+#[tokio::test]
+async fn events_serialize_as_tagged_json() {
+    let engine = engine();
+    let (_sim, session) = open(&engine).await;
+    let mut events = engine.subscribe();
+    session.halt(CORE).await.unwrap();
+    let event = events.recv().await.unwrap();
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["type"], "halted");
+    assert_eq!(json["reason"]["kind"], "request");
+    assert_eq!(json["session"], session.id().0);
+    let state = serde_json::to_value(session.state()).unwrap();
+    assert_eq!(state["cores"][0]["run"], "halted");
+    let target = serde_json::to_value(session.target()).unwrap();
+    assert_eq!(target["cores"][0]["registers"][15], "pc");
+}
