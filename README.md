@@ -177,7 +177,11 @@ GDB gets the core, system and floating-point registers, memory, and a memory map
 `load` programs flash through `flash.program`: only the sectors the image touches are
 erased, and the result is verified. `break` and `hbreak` use the core's breakpoint
 comparators; `watch`, `rwatch` and `awatch` use its data watchpoint comparators. Continue,
-Ctrl-C, stepping and `run` (reset and start again) work as usual. A fault stops with
+Ctrl-C, stepping and `run` (reset and start again) work as usual. The memory map holds
+only the memory the chip's model lists, so GDB refuses other addresses and its stack
+unwinder's stray reads never reach the target; on an STM32N6, one read of an SRAM bank
+that is not powered yet stalls the bus until a power cycle. `set mem
+inaccessible-by-default off` in GDB lifts that. A fault stops with
 SIGSEGV and the debug server's diagnosis (the fault, its cause and the faulting line) is
 printed in GDB's console. `monitor help` lists the monitor commands: `reset [halt|run]`,
 `halt`, `go`, `fault`, `status`, and `call`, which makes any API call, as in

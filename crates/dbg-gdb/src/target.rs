@@ -153,57 +153,57 @@ fn description(regs: &[Reg]) -> String {
 /// bytes, so GDB's erase requests are not passed on and the size only has to be valid.
 const FLASH_BLOCK: u64 = 0x400;
 
-/// The memory map. Flash and ROM regions are listed as such so that GDB loads flash with
-/// vFlash packets and uses hardware breakpoints there; everything else, peripherals and
-/// unlisted addresses included, is RAM, because GDB refuses to touch addresses outside the
-/// map and people read registers such as 0xE000ED28 with `x`.
+/// The memory map: the chip's regions as `chip.info` lists them, and nothing else. Flash
+/// and ROM are listed as such, so that GDB loads flash with vFlash packets and uses
+/// hardware breakpoints there; RAM and peripherals (the system region with the SCB and
+/// debug registers included) are RAM to GDB.
+///
+/// GDB refuses to touch addresses outside the map, so its stack unwinder's stray reads of
+/// garbage addresses never reach the target. That matters on chips whose model leaves out
+/// memory that is unsafe to read, such as the STM32N6's SRAM banks that need power first,
+/// where one read can stall the bus until a power cycle. `set mem
+/// inaccessible-by-default off` in GDB reaches the rest.
 fn memory_map(chip: &ChipDetail) -> String {
     const TOP: u64 = 1 << 32;
-    let mut fixed: Vec<(&str, u64, u64)> = chip
+    let mut regions: Vec<(&str, u64, u64)> = chip
         .memory
         .iter()
-        .filter(|m| m.kind == "flash" || m.kind == "rom")
         .map(|m| {
             let start = m.start.0.min(TOP);
-            (m.kind.as_str(), start, (start + m.size).min(TOP))
+            (
+                m.kind.as_str(),
+                start,
+                start.saturating_add(m.size).min(TOP),
+            )
         })
         .filter(|(_, start, end)| end > start)
         .collect();
-    fixed.sort_by_key(|&(_, start, _)| start);
+    regions.sort_by_key(|&(_, start, _)| start);
     let mut xml = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE memory-map PUBLIC \"+//IDN gnu.org//DTD GDB Memory Map V1.0//EN\" \"http://sourceware.org/gdb/gdb-memory-map.dtd\">\n<memory-map>\n",
     );
-    let ram = |xml: &mut String, start: u64, end: u64| {
-        if end > start {
-            xml.push_str(&format!(
-                "  <memory type=\"ram\" start=\"{start:#x}\" length=\"{:#x}\"/>\n",
-                end - start
-            ));
-        }
-    };
     let mut cursor = 0u64;
-    for (kind, start, end) in fixed {
-        // Overlapping regions keep the first.
+    for (kind, start, end) in regions {
+        // GDB rejects a map whose regions overlap: the earlier region keeps the overlap.
         let start = start.max(cursor);
         if end <= start {
             continue;
         }
-        ram(&mut xml, cursor, start);
-        if kind == "flash" {
-            xml.push_str(&format!(
-                "  <memory type=\"flash\" start=\"{start:#x}\" length=\"{:#x}\">\n    <property name=\"blocksize\">{:#x}</property>\n  </memory>\n",
-                end - start,
-                FLASH_BLOCK.min(end - start)
-            ));
-        } else {
-            xml.push_str(&format!(
-                "  <memory type=\"rom\" start=\"{start:#x}\" length=\"{:#x}\"/>\n",
-                end - start
-            ));
+        let length = end - start;
+        match kind {
+            "flash" => xml.push_str(&format!(
+                "  <memory type=\"flash\" start=\"{start:#x}\" length=\"{length:#x}\">\n    <property name=\"blocksize\">{:#x}</property>\n  </memory>\n",
+                FLASH_BLOCK.min(length)
+            )),
+            "rom" => xml.push_str(&format!(
+                "  <memory type=\"rom\" start=\"{start:#x}\" length=\"{length:#x}\"/>\n"
+            )),
+            _ => xml.push_str(&format!(
+                "  <memory type=\"ram\" start=\"{start:#x}\" length=\"{length:#x}\"/>\n"
+            )),
         }
         cursor = end;
     }
-    ram(&mut xml, cursor, TOP);
     xml.push_str("</memory-map>\n");
     xml
 }
@@ -243,6 +243,12 @@ mod tests {
                     start: Addr(0x1FFF_0000),
                     size: 0x7800,
                 },
+                MemoryRegion {
+                    name: "Cortex-M system".into(),
+                    kind: "peripheral".into(),
+                    start: Addr(0xE000_0000),
+                    size: 0x2000_0000,
+                },
             ],
             debug: DebugFeatures {
                 breakpoints: 6,
@@ -277,13 +283,35 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_map_covers_the_address_space() {
+    fn the_memory_map_lists_only_the_chips_regions() {
         let t = Target::new(&chip("armv7e-m", true), 0).unwrap();
         let map = &t.memory_map;
-        assert!(map.contains("<memory type=\"ram\" start=\"0x0\" length=\"0x8000000\"/>"));
         assert!(map.contains("<memory type=\"flash\" start=\"0x8000000\" length=\"0x100000\">"));
+        assert!(map.contains("<property name=\"blocksize\">0x400</property>"));
         assert!(map.contains("<memory type=\"rom\" start=\"0x1fff0000\" length=\"0x7800\"/>"));
-        assert!(map.contains("start=\"0x1fff7800\" length=\"0xe0008800\""));
+        assert!(map.contains("<memory type=\"ram\" start=\"0x20000000\" length=\"0x20000\"/>"));
+        // Peripherals and the system region are readable, as RAM.
+        assert!(map.contains("<memory type=\"ram\" start=\"0xe0000000\" length=\"0x20000000\"/>"));
+        // Nothing the chip does not list: no region at 0, none after the SRAM.
+        assert!(!map.contains("start=\"0x0\""));
+        assert!(!map.contains("start=\"0x20020000\""));
+        assert_eq!(map.matches("<memory ").count(), 4, "{map}");
+    }
+
+    #[test]
+    fn overlapping_regions_are_trimmed() {
+        let mut c = chip("armv7e-m", true);
+        c.memory.push(MemoryRegion {
+            name: "SRAM alias".into(),
+            kind: "ram".into(),
+            start: Addr(0x2001_0000),
+            size: 0x2_0000,
+        });
+        let map = Target::new(&c, 0).unwrap().memory_map;
+        assert!(
+            map.contains("<memory type=\"ram\" start=\"0x20020000\" length=\"0x10000\"/>"),
+            "{map}"
+        );
     }
 
     #[test]
