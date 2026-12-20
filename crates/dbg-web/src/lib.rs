@@ -44,7 +44,7 @@ use dbg_api::client::{ClientInfo, ClientKind};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 pub use assets::has_embedded_app;
@@ -177,6 +177,7 @@ pub struct WebServer {
     token: String,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<io::Result<()>>,
+    pages: watch::Receiver<usize>,
 }
 
 impl WebServer {
@@ -199,6 +200,12 @@ impl WebServer {
     /// The WebSocket URL of the API, with the token.
     pub fn rpc_url(&self) -> String {
         format!("ws://{}{RPC_PATH}?token={}", self.addr, self.token)
+    }
+
+    /// The number of API sockets open now, which is the number of app pages connected,
+    /// updated as pages connect and go.
+    pub fn open_pages(&self) -> watch::Receiver<usize> {
+        self.pages.clone()
     }
 
     /// Runs until the server stops with an error, or forever.
@@ -227,6 +234,23 @@ struct AppState {
     files: Arc<files::Files>,
     client_name: Arc<str>,
     on_disconnect: Option<OnDisconnect>,
+    pages: Arc<watch::Sender<usize>>,
+}
+
+/// Counts one open API socket while it lives.
+struct OpenPage(Arc<watch::Sender<usize>>);
+
+impl OpenPage {
+    fn new(pages: Arc<watch::Sender<usize>>) -> Self {
+        pages.send_modify(|n| *n += 1);
+        OpenPage(pages)
+    }
+}
+
+impl Drop for OpenPage {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// Starts serving the app on `options.addr`, with its API calls answered by `backend`.
@@ -249,6 +273,7 @@ pub async fn serve(
         source,
     })?;
     let token = options.token.unwrap_or_else(guard::random_token);
+    let (pages_tx, pages) = watch::channel(0usize);
     let state = AppState {
         backend,
         guard: Arc::new(guard::Guard::new(
@@ -260,6 +285,7 @@ pub async fn serve(
         files: Arc::new(files::Files::new()),
         client_name: options.client_name.into(),
         on_disconnect: options.on_disconnect,
+        pages: Arc::new(pages_tx),
     };
     let router = Router::new()
         .route(RPC_PATH, get(rpc))
@@ -283,6 +309,7 @@ pub async fn serve(
         token,
         shutdown: Some(tx),
         task,
+        pages,
     })
 }
 
@@ -303,6 +330,7 @@ async fn rpc(
         return (StatusCode::FORBIDDEN, refusal.to_string()).into_response();
     }
     let upgrade = upgrade.max_message_size(dbg_api::rpc::MAX_LINE);
+    let pages = state.pages.clone();
     match state.backend.clone() {
         Backend::Local(api) => {
             let client = ClientInfo::new(
@@ -312,6 +340,7 @@ async fn rpc(
             );
             let gone = state.on_disconnect.clone();
             upgrade.on_upgrade(move |socket| async move {
+                let _open = OpenPage::new(pages);
                 let id = client.id;
                 bridge::run_local(socket, api, client).await;
                 if let Some(OnDisconnect(f)) = gone {
@@ -319,9 +348,10 @@ async fn rpc(
                 }
             })
         }
-        Backend::Remote(connect) => {
-            upgrade.on_upgrade(move |socket| bridge::run_remote(socket, connect))
-        }
+        Backend::Remote(connect) => upgrade.on_upgrade(move |socket| async move {
+            let _open = OpenPage::new(pages);
+            bridge::run_remote(socket, connect).await;
+        }),
     }
 }
 

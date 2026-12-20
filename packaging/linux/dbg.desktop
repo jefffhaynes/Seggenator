@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=dbg
+GenericName=Debugger
+Comment=Flash, debug and watch RTT logs on microcontrollers, alongside AI agents
+Exec=dbg-app
+Icon=dbg
+Terminal=false
+Categories=Development;Debugger;Electronics;
+Keywords=debug;probe;RTT;flash;SWD;JTAG;CMSIS-DAP;ST-LINK;
+StartupNotify=false

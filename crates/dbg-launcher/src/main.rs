@@ -1,0 +1,223 @@
+//! `dbg-app`: opens the debugger's app (`dbg app`) from a desktop shortcut, a Start menu
+//! entry or a macOS app bundle.
+//!
+//! `dbg` is a console program, so a shortcut that starts it on Windows also opens a console
+//! window, and a shortcut gives nobody a terminal to press Ctrl+C in. This launcher is a GUI
+//! program on Windows. It runs `dbg app --exit-when-closed` with no console window, passing
+//! its own arguments on, so the app stops once its pages are closed. It writes what
+//! `dbg app` prints to `app.log` in dbg's per-user state folder, and if `dbg app` fails it
+//! shows the error in a message box (Windows), an alert (macOS) or a desktop notification
+//! (Linux, when `notify-send` is installed).
+//!
+//! It runs the `dbg` beside itself when there is one, and otherwise the one on the PATH.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+
+/// How many of the last lines `dbg app` printed go into the error message.
+const TAIL_LINES: usize = 12;
+
+fn main() -> ExitCode {
+    let log_path = state_dir().join("app.log");
+    let mut log = std::fs::create_dir_all(state_dir())
+        .ok()
+        .and_then(|()| File::create(&log_path).ok());
+    let dbg = find_dbg();
+
+    let mut command = Command::new(&dbg);
+    command
+        .arg("app")
+        .arg("--exit-when-closed")
+        .args(std::env::args_os().skip(1))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            report(&format!(
+                "Cannot start {}: {e}\n\nReinstall dbg, or put dbg on the PATH.",
+                dbg.display()
+            ));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // `dbg app` prints its progress and errors on stderr. Every line goes to the log; the
+    // last few are kept for the error message. The debug server it may start logs to a file
+    // of its own, so this pipe closes when `dbg app` exits.
+    let mut tail = VecDeque::with_capacity(TAIL_LINES);
+    if let Some(stderr) = child.stderr.take() {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(file) = log.as_mut() {
+                let _ = writeln!(file, "{line}");
+            }
+            eprintln!("{line}");
+            if tail.len() == TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(line);
+        }
+    }
+
+    match child.wait() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        // No exit code means a signal stopped it, such as at logout: nothing to report.
+        Ok(status) if status.code().is_none() => ExitCode::FAILURE,
+        Ok(status) => {
+            let output = Vec::from(tail).join("\n");
+            report(&format!(
+                "dbg app stopped with an error ({status}).\n\n{output}\n\nThe whole output is in {}.",
+                log_path.display()
+            ));
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            report(&format!("Lost track of dbg app: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The `dbg` executable beside this one, or plain `dbg` to find it on the PATH.
+fn find_dbg() -> PathBuf {
+    let name = format!("dbg{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// dbg's per-user state folder, the one `dbg app` keeps its window's browser profile in.
+fn state_dir() -> PathBuf {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if cfg!(windows) {
+        if let Some(local) = var("LOCALAPPDATA") {
+            return local.join("dbg");
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(home) = var("HOME") {
+            return home.join("Library/Application Support/dbg");
+        }
+    } else if let Some(state) = var("XDG_STATE_HOME") {
+        return state.join("dbg");
+    } else if let Some(home) = var("HOME") {
+        return home.join(".local/state/dbg");
+    }
+    std::env::temp_dir().join("dbg")
+}
+
+/// Tells the person what went wrong, in the way the desktop offers.
+fn report(message: &str) {
+    eprintln!("dbg-app: {message}");
+    show(message);
+}
+
+#[cfg(windows)]
+fn show(message: &str) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(
+            window: *mut c_void,
+            text: *const u16,
+            caption: *const u16,
+            kind: u32,
+        ) -> i32;
+    }
+    const MB_ICONERROR: u32 = 0x10;
+
+    let wide = |s: &str| {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let text = wide(message);
+    let caption = wide("dbg");
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the call, and a
+    // null owner window is allowed.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show(message: &str) {
+    // The message is passed as an argument rather than spliced into the script, so nothing
+    // in it is read as AppleScript.
+    let _ = Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display alert \"dbg\" message (item 1 of argv) as critical",
+            "-e",
+            "end run",
+            "--",
+            message,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn show(message: &str) {
+    if !on_path("notify-send") {
+        return;
+    }
+    // notify-send reads a little markup in the body; plain text needs these escaped.
+    let body = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let _ = Command::new("notify-send")
+        .args(["--app-name=dbg", "--icon=dbg", "dbg app", &body])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn dbg_is_looked_up_on_the_path_when_not_beside_the_launcher() {
+        // The test binary lives in target/<profile>/deps, where no dbg is built.
+        let found = find_dbg();
+        let name = format!("dbg{}", std::env::consts::EXE_SUFFIX);
+        assert!(found == Path::new(&name) || found.ends_with(&name));
+    }
+}

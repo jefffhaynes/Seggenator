@@ -69,13 +69,25 @@ crates/
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
   dbg-web/     serves the app, and the API over a WebSocket, on localhost
   dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp`, `dbg gdb` and `dbg app`
+  dbg-launcher/  `dbg-app`, which opens the app from a desktop shortcut without a console window
 app/           the desktop app's front end (TypeScript, React)
 bench/         hardware bench runs on boards: stm32n6/ runs dbg on an STM32N6570-DK through
                its on-board ST-LINK
 firmware/      probe firmware (to come)
 docs/          the support matrix in full
 hardware/      Waffle EDA projects: probe boards (probe-lite, probe-hs), target-adapter
+packaging/     installers and release archives for Windows, macOS and Linux, udev rules, icons
 ```
+
+## Installing
+
+Installers for Windows (.msi), macOS (.pkg) and Linux (.deb, .rpm and .tar.gz, for x86-64
+and 64-bit Arm) are on the [releases page](https://github.com/jefffhaynes/Seggenator/releases).
+Each one installs `dbg`, a desktop entry for the app, and on Linux the udev rules that let
+people use probes without root. [docs/getting-started.md](docs/getting-started.md) goes
+from installing to connecting a probe, flashing, RTT, GDB and VS Code, and adding the MCP
+server to Claude Code. [packaging/README.md](packaging/README.md) covers how releases are
+built.
 
 ## Building
 
@@ -147,9 +159,12 @@ an app. The journal (`--journal`, or `dbg call record.query`) shows who did what
 tools (`--full` offers every method). To add it to Claude Code:
 
 ```
-cargo install --path crates/dbg-cli
 claude mcp add dbg -- dbg mcp
 ```
+
+with `dbg` installed (see [Installing](#installing)), or built and installed from here with
+`cargo install --path crates/dbg-cli` after building the app's front end (see
+[The app](#the-app)).
 
 or, for any MCP client that reads a JSON configuration:
 
@@ -272,7 +287,9 @@ division by zero after 12 seconds of run time and halts in its fault handler, an
 when resumed.
 
 The window is Chrome, Edge or Chromium in app mode, or a tab of the default browser when
-none is installed. [app/README.md](app/README.md) covers working on the front end.
+none is installed. The installers' Start menu, Applications and desktop entries open it
+through `dbg-app` ([`crates/dbg-launcher`](crates/dbg-launcher)), which runs
+`dbg app --exit-when-closed` without a console window and shows its errors in a dialog. [app/README.md](app/README.md) covers working on the front end.
 
 Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 `crates/dbg-capi/examples/list_devices.c` shows the C API in use.

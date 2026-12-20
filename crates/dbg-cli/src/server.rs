@@ -279,6 +279,15 @@ pub(crate) fn start_daemon(endpoint: &Endpoint) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        // A console of its own, with no window: Ctrl+C in the terminal that started it, or
+        // closing that terminal, then does not stop it, and starting it from a program
+        // without a console (a desktop shortcut) does not open a console window.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command
         .spawn()
         .map(|_| ())

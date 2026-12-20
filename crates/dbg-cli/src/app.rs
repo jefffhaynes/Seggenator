@@ -34,6 +34,7 @@ Examples:
   dbg app --view console        open straight into the RTT console
   dbg app --view flash          open straight into the flasher
   dbg app --no-open             print the address and open it yourself
+  dbg app --exit-when-closed    stop when the last app page closes, even a browser tab
   dbg app --sim --no-open --dev-origin http://localhost:5173
                                 serve the API to the front end's development server
 
@@ -45,7 +46,9 @@ a simulated board that only this app sees; to share one with an agent, run
 The window is Chrome, Edge or Chromium in app mode when one is installed (set
 DBG_APP_BROWSER to the path of another Chromium-based browser), otherwise a tab of the
 default browser. Closing the window stops the app; so does Ctrl+C. The debug server keeps
-running for other clients.";
+running for other clients. A tab, or a window that a browser already running took over,
+cannot be followed; `--exit-when-closed` then stops the app once no page of it has been
+open for 10 seconds. The desktop shortcuts that the installers add start the app that way.";
 
 /// Arguments of `dbg app`.
 #[derive(Debug, Args)]
@@ -87,6 +90,12 @@ pub struct AppArgs {
     /// The view to open with. Default: the one shown last.
     #[arg(long, value_enum)]
     view: Option<StartView>,
+    /// Stop once no page of the app has been open for 10 seconds, or when none has opened
+    /// within two minutes, even when the window cannot be followed (a browser tab, or a
+    /// window that a browser already running took over). For starting the app where nobody
+    /// can press Ctrl+C, such as a desktop shortcut.
+    #[arg(long)]
+    exit_when_closed: bool,
 }
 
 /// Views the app can open with.
@@ -255,6 +264,9 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
     };
     match &window {
         Some(Opened::Window(_)) => eprintln!("dbg app: close the window or press Ctrl+C to stop"),
+        _ if args.exit_when_closed => {
+            eprintln!("dbg app: close the app's pages or press Ctrl+C to stop")
+        }
         _ => eprintln!("dbg app: press Ctrl+C to stop"),
     }
     if let Some(file) = launch_file.clone() {
@@ -266,10 +278,13 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
         });
     }
 
+    let pages = web.open_pages();
     let window_closed = tokio::select! {
         _ = tokio::signal::ctrl_c() => false,
         () = terminated() => false,
         () = wait_for_window(&mut window) => true,
+        // The window, if one is followed, may still be open on another page.
+        () = pages_closed(pages), if args.exit_when_closed => false,
     };
 
     eprintln!("dbg app: stopping");
@@ -382,6 +397,14 @@ async fn terminated() {
 /// How long the page that forwards the browser to the app, with the token in it, is kept.
 const LAUNCH_PAGE_LIFETIME: Duration = Duration::from_secs(30);
 
+/// With `--exit-when-closed`, how long the app waits for a page to come back after the last
+/// one closed. Reloading a page closes its socket and opens a new one well within this.
+const PAGES_GONE_GRACE: Duration = Duration::from_secs(10);
+
+/// With `--exit-when-closed`, how long the app waits for its first page, which covers a
+/// browser's slow first start.
+const FIRST_PAGE_DEADLINE: Duration = Duration::from_secs(120);
+
 /// How the app was opened.
 enum Opened {
     /// A browser process of our own, in app mode, whose exit means the window closed.
@@ -451,6 +474,29 @@ async fn wait_for_window(window: &mut Option<Opened>) {
         }
     }
     std::future::pending::<()>().await;
+}
+
+/// Waits until a page of the app has connected and then none has been connected for
+/// [`PAGES_GONE_GRACE`], or until no page has connected within [`FIRST_PAGE_DEADLINE`].
+/// Never returns if the server stops counting, as it does once it has stopped.
+async fn pages_closed(mut pages: tokio::sync::watch::Receiver<usize>) {
+    let first = tokio::time::timeout(FIRST_PAGE_DEADLINE, pages.wait_for(|&n| n > 0)).await;
+    match first.map(|seen| seen.is_ok()) {
+        Err(_) => return,
+        Ok(false) => std::future::pending::<()>().await,
+        Ok(true) => {}
+    }
+    loop {
+        if pages.wait_for(|&n| n == 0).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        let back = tokio::time::timeout(PAGES_GONE_GRACE, pages.wait_for(|&n| n > 0)).await;
+        match back.map(|seen| seen.is_ok()) {
+            Err(_) => return,
+            Ok(false) => std::future::pending::<()>().await,
+            Ok(true) => {}
+        }
+    }
 }
 
 /// Closes the app window the way its close button would, so the browser profile is left in
