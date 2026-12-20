@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/dbg-proto",
     "crates/dbg-core",
+    "crates/dbg-engine",
     "crates/dbg-capi",
     "crates/dbg-cli",
     "crates/dbg-mcp",

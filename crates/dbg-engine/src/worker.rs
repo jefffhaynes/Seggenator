@@ -1,0 +1,950 @@
+//! The per-session worker thread.
+//!
+//! Each open session has one thread that owns the probe and the attached target. Clients
+//! never touch the probe: every [`Session`](crate::Session) call sends a job to this
+//! thread and awaits its answer, so calls from many clients are serialised onto the one
+//! USB connection. Between jobs the worker polls the cores, so halts, resets and lockups
+//! become events even when no client asked.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use dbg_core::Probe;
+use dbg_core::cortex_m::{
+    self, CoreRegister, CortexM, DHCSR_S_HALT, DHCSR_S_LOCKUP, DHCSR_S_RESET_ST, DHCSR_S_SLEEP,
+    VectorCatch, dfsr, dwt, fault, fpb,
+};
+use dbg_core::memory::MemoryAccess;
+use dbg_core::proto::Ack;
+use dbg_core::target::Target;
+use tokio::sync::broadcast;
+
+use crate::error::{Error, Result};
+use crate::types::*;
+
+/// A probe the worker owns.
+pub(crate) type BoxProbe = Box<dyn Probe + Send>;
+
+/// A CMSIS-DAP packet transport the worker owns.
+pub(crate) type BoxTransport = Box<dyn dbg_core::cmsis_dap::DapTransport + Send>;
+
+/// Work sent to the worker. It runs with exclusive use of the target.
+pub(crate) type Job = Box<dyn FnOnce(&mut Context) + Send>;
+
+/// State shared between a session's handles and its worker.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub state: RwLock<SessionState>,
+}
+
+/// What the worker knows about one core between polls.
+#[derive(Debug, Clone)]
+struct CoreTrack {
+    run: RunState,
+    reason: Option<HaltReason>,
+    pc: Option<u64>,
+    /// The next halt is the end of a single step.
+    stepping: bool,
+    /// The next halt follows a reset that asked to halt.
+    reset_halt: bool,
+    /// Breakpoint address held by each FPB comparator.
+    breakpoints: Vec<Option<u64>>,
+    /// Watchpoint held by each DWT comparator.
+    watchpoints: Vec<Option<Watchpoint>>,
+}
+
+/// Everything the worker thread owns.
+pub(crate) struct Context {
+    pub target: Target<BoxProbe>,
+    pub info: TargetInfo,
+    pub session: SessionId,
+    pub shared: Arc<Shared>,
+    pub events: broadcast::Sender<Event>,
+    cores: Vec<CoreTrack>,
+    lost: Option<String>,
+    held_in_reset: bool,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Options the worker applies at attach.
+#[derive(Debug, Clone)]
+pub(crate) struct AttachSetup {
+    pub halt: bool,
+    pub catch_faults: bool,
+}
+
+impl Context {
+    pub fn new(
+        target: Target<BoxProbe>,
+        info: TargetInfo,
+        session: SessionId,
+        shared: Arc<Shared>,
+        events: broadcast::Sender<Event>,
+    ) -> Self {
+        let cores = info
+            .cores
+            .iter()
+            .map(|c| CoreTrack {
+                run: RunState::Unknown,
+                reason: None,
+                pc: None,
+                stepping: false,
+                reset_halt: false,
+                breakpoints: vec![None; usize::from(c.breakpoints)],
+                watchpoints: vec![None; usize::from(c.watchpoints)],
+            })
+            .collect();
+        Self {
+            target,
+            info,
+            session,
+            shared,
+            events,
+            cores,
+            lost: None,
+            held_in_reset: false,
+        }
+    }
+
+    /// Prepares every core: enables debug, clears stale breakpoints and watchpoints, sets
+    /// vector catch, optionally halts, and reads the initial state.
+    pub fn setup(&mut self, setup: &AttachSetup) -> Result<()> {
+        for index in 0..self.cores.len() {
+            let arch_v8 = self.info.cores[index].arch.starts_with("armv8");
+            let watchpoints = self.cores[index].watchpoints.len() as u8;
+            let mut core = self.target.core(index)?;
+            core.enable_debug()?;
+            let fpb_info = fpb::info(core.memory())?;
+            for slot in 0..fpb_info.code_comparators {
+                fpb::clear_comparator(core.memory(), &fpb_info, slot)?;
+            }
+            fpb::set_enabled(core.memory(), true)?;
+            for slot in 0..watchpoints {
+                dwt::clear_watchpoint(core.memory(), slot)?;
+            }
+            let _ = arch_v8;
+            let catch = if setup.catch_faults {
+                VectorCatch::ALL_FAULTS
+            } else {
+                VectorCatch::default()
+            };
+            core.set_vector_catch(catch)?;
+            if setup.halt {
+                core.halt()?;
+            }
+        }
+        for index in 0..self.cores.len() {
+            self.observe(index, setup.halt.then_some(HaltReason::Request), false)?;
+        }
+        self.publish();
+        Ok(())
+    }
+
+    /// Runs jobs until every session handle is dropped or the session is closed, polling
+    /// the cores in between.
+    /// `poll_interval` of `None` turns background polling off: the cores are only read
+    /// when a call asks, which keeps replayed sessions deterministic.
+    pub fn run(mut self, jobs: Receiver<Job>, poll_interval: Option<Duration>) {
+        let polling = poll_interval.is_some();
+        let poll_interval = poll_interval.unwrap_or(Duration::from_secs(3600));
+        let idle_interval = poll_interval.max(Duration::from_millis(100)) * 5;
+        loop {
+            let waiting = if self.lost.is_some() || !polling {
+                Duration::from_secs(3600)
+            } else if self.cores.iter().any(|c| c.run != RunState::Halted) {
+                poll_interval
+            } else {
+                idle_interval
+            };
+            match jobs.recv_timeout(waiting) {
+                Ok(job) => job(&mut self),
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.lost.is_none() {
+                        let _ = self.poll();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if self.lost.is_none() {
+            let _ = self.target.probe().disconnect();
+        }
+        self.mark_detached();
+        self.emit(EventKind::SessionClosed);
+    }
+
+    fn mark_detached(&mut self) {
+        let mut state = self.shared.state.write().unwrap_or_else(|p| p.into_inner());
+        state.attached = false;
+        state.updated_us = now_us();
+    }
+
+    /// Fails with the probe-lost error if an earlier transfer lost the probe.
+    pub fn check_alive(&self) -> Result<()> {
+        match &self.lost {
+            Some(m) => Err(Error::ProbeLost(m.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Converts a chip-layer error, noting a lost probe and clearing sticky errors after a
+    /// bus fault so that later accesses work.
+    fn fail(&mut self, e: dbg_core::Error, address: u64, len: u64) -> Error {
+        match e {
+            dbg_core::Error::Ack {
+                ack: Ack::Fault, ..
+            } => {
+                let _ = self.target.debug_port().clear_sticky_errors();
+                Error::MemoryFault { address, len }
+            }
+            dbg_core::Error::Ack {
+                ack: Ack::NoResponse,
+                ..
+            } => Error::NoTarget(
+                "the target stopped answering (no acknowledge); it may have lost power or entered a deep sleep".into(),
+            ),
+            other => self.convert(other),
+        }
+    }
+
+    fn convert(&mut self, e: dbg_core::Error) -> Error {
+        let e = Error::from(e);
+        if let Error::ProbeLost(m) = &e {
+            if self.lost.is_none() {
+                self.lost = Some(m.clone());
+                self.mark_detached();
+                self.emit(EventKind::ProbeLost { message: m.clone() });
+            }
+        }
+        e
+    }
+
+    fn emit(&self, kind: EventKind) {
+        let _ = self.events.send(Event {
+            at_us: now_us(),
+            session: Some(self.session),
+            kind,
+        });
+    }
+
+    /// Copies the tracked core states into the shared snapshot.
+    fn publish(&self) {
+        let mut state = self.shared.state.write().unwrap_or_else(|p| p.into_inner());
+        state.cores = self
+            .cores
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CoreState {
+                id: CoreId(i as u8),
+                run: c.run,
+                halt_reason: c.reason,
+                pc: c.pc,
+            })
+            .collect();
+        state.attached = self.lost.is_none();
+        state.updated_us = now_us();
+    }
+
+    pub fn core_index(&self, core: CoreId) -> Result<usize> {
+        let index = usize::from(core.0);
+        if index < self.cores.len() {
+            Ok(index)
+        } else {
+            Err(Error::CoreNotFound(core))
+        }
+    }
+
+    fn require_halted(&self, index: usize) -> Result<()> {
+        if self.cores[index].run == RunState::Halted {
+            Ok(())
+        } else {
+            Err(Error::NotHalted(CoreId(index as u8)))
+        }
+    }
+
+    pub fn core_state(&self, index: usize) -> CoreState {
+        let c = &self.cores[index];
+        CoreState {
+            id: CoreId(index as u8),
+            run: c.run,
+            halt_reason: c.reason,
+            pc: c.pc,
+        }
+    }
+
+    pub fn snapshot(&self) -> SessionState {
+        self.shared
+            .state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Reads every core's status and turns changes into events.
+    pub fn poll(&mut self) -> Result<()> {
+        self.check_alive()?;
+        for index in 0..self.cores.len() {
+            self.observe(index, None, true)?;
+        }
+        self.publish();
+        Ok(())
+    }
+
+    /// Reads one core's `DHCSR` and updates its track. `known` is the halt reason when the
+    /// caller already knows it; `notify` emits events for changes.
+    fn observe(&mut self, index: usize, known: Option<HaltReason>, notify: bool) -> Result<()> {
+        let dhcsr = match self
+            .target
+            .core(index)
+            .and_then(|mut c| c.memory().read_u32(u64::from(cortex_m::regs::DHCSR)))
+        {
+            Ok(v) => v,
+            Err(e) => return Err(self.fail(e, u64::from(cortex_m::regs::DHCSR), 4)),
+        };
+        let before = self.cores[index].run;
+        if dhcsr & DHCSR_S_RESET_ST != 0 && notify && !self.cores[index].reset_halt {
+            self.emit(EventKind::Reset { kind: None });
+        }
+        if dhcsr & DHCSR_S_HALT != 0 {
+            if before != RunState::Halted || known.is_some() {
+                self.on_halted(index, known, notify)?;
+            }
+        } else if dhcsr & DHCSR_S_LOCKUP != 0 {
+            if before != RunState::LockedUp {
+                let track = &mut self.cores[index];
+                track.run = RunState::LockedUp;
+                track.reason = Some(HaltReason::Lockup);
+                track.pc = None;
+                if notify {
+                    self.emit(EventKind::Halted {
+                        core: CoreId(index as u8),
+                        reason: HaltReason::Lockup,
+                        pc: None,
+                    });
+                }
+            }
+        } else {
+            let run = if dhcsr & DHCSR_S_SLEEP != 0 {
+                RunState::Sleeping
+            } else {
+                RunState::Running
+            };
+            let track = &mut self.cores[index];
+            track.run = run;
+            track.reason = None;
+            track.pc = None;
+            if notify && matches!(before, RunState::Halted | RunState::LockedUp) {
+                self.emit(EventKind::Resumed {
+                    core: CoreId(index as u8),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that core `index` is halted: works out why, reads PC and emits the event.
+    fn on_halted(&mut self, index: usize, known: Option<HaltReason>, notify: bool) -> Result<()> {
+        let stepping = std::mem::take(&mut self.cores[index].stepping);
+        let reset_halt = std::mem::take(&mut self.cores[index].reset_halt);
+        let watch_slots = self.cores[index].watchpoints.clone();
+        let result = (|| -> dbg_core::Result<(u32, u32, u32)> {
+            let mut core = self.target.core(index)?;
+            let dfsr_bits = core.dfsr()?;
+            core.clear_dfsr()?;
+            let pc = core.read_core_reg(CoreRegister::Pc)?;
+            let xpsr = core.read_core_reg(CoreRegister::Xpsr)?;
+            Ok((dfsr_bits, pc, xpsr))
+        })();
+        let (dfsr_bits, pc, xpsr) = match result {
+            Ok(v) => v,
+            Err(e) => return Err(self.fail(e, u64::from(cortex_m::regs::DFSR), 4)),
+        };
+        let exception = (xpsr & 0x1FF) as u16;
+        let reason = if let Some(reason) = known {
+            reason
+        } else if reset_halt {
+            HaltReason::ResetCatch
+        } else if dfsr_bits & dfsr::VCATCH != 0 {
+            match fault::FaultKind::from_exception(exception) {
+                Some(kind) => HaltReason::Fault {
+                    fault: fault_kind(kind),
+                },
+                None => HaltReason::ResetCatch,
+            }
+        } else if dfsr_bits & dfsr::BKPT != 0 {
+            HaltReason::Breakpoint {
+                address: u64::from(pc),
+            }
+        } else if dfsr_bits & dfsr::DWTTRAP != 0 {
+            HaltReason::Watchpoint {
+                address: self.matched_watchpoint(index, &watch_slots),
+            }
+        } else if dfsr_bits & dfsr::EXTERNAL != 0 {
+            HaltReason::External
+        } else if stepping {
+            HaltReason::Step
+        } else if dfsr_bits & dfsr::HALTED != 0 {
+            HaltReason::Request
+        } else {
+            HaltReason::Unknown
+        };
+        let track = &mut self.cores[index];
+        track.run = RunState::Halted;
+        track.reason = Some(reason);
+        track.pc = Some(u64::from(pc));
+        if notify {
+            self.emit(EventKind::Halted {
+                core: CoreId(index as u8),
+                reason,
+                pc: Some(u64::from(pc)),
+            });
+        }
+        Ok(())
+    }
+
+    /// The address of the watchpoint whose comparator matched, if one did.
+    fn matched_watchpoint(&mut self, index: usize, slots: &[Option<Watchpoint>]) -> Option<u64> {
+        let mut core = self.target.core(index).ok()?;
+        for (slot, wp) in slots.iter().enumerate() {
+            if let Some(wp) = wp {
+                let function = dwt::function(core.memory(), slot as u8).ok()?;
+                if function & dwt::FUNCTION_MATCHED != 0 {
+                    return Some(wp.address);
+                }
+            }
+        }
+        // With one watchpoint set, it must be the one.
+        let mut set = slots.iter().flatten();
+        match (set.next(), set.next()) {
+            (Some(wp), None) => Some(wp.address),
+            _ => None,
+        }
+    }
+
+    fn with_core<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut CortexM<dbg_core::adi::MemAp<'_, BoxProbe>>) -> dbg_core::Result<R>,
+    ) -> Result<R> {
+        self.check_alive()?;
+        let result = self.target.core(index).and_then(|mut core| f(&mut core));
+        result.map_err(|e| self.fail(e, u64::from(cortex_m::regs::DHCSR), 4))
+    }
+
+    // Run control.
+
+    pub fn halt(&mut self, core: CoreId) -> Result<CoreState> {
+        let index = self.core_index(core)?;
+        if self.cores[index].run == RunState::Halted {
+            return Ok(self.core_state(index));
+        }
+        self.with_core(index, |c| c.halt())?;
+        self.on_halted(index, Some(HaltReason::Request), true)?;
+        self.publish();
+        Ok(self.core_state(index))
+    }
+
+    pub fn resume(&mut self, core: CoreId) -> Result<CoreState> {
+        let index = self.core_index(core)?;
+        self.check_alive()?;
+        if self.cores[index].run == RunState::Halted {
+            self.step_over_breakpoint(index)?;
+        }
+        self.with_core(index, |c| c.resume())?;
+        let track = &mut self.cores[index];
+        let was = track.run;
+        track.run = RunState::Running;
+        track.reason = None;
+        track.pc = None;
+        if was != RunState::Running {
+            self.emit(EventKind::Resumed { core });
+        }
+        // The core may halt again at once (a breakpoint at the next instruction).
+        self.observe(index, None, true)?;
+        self.publish();
+        Ok(self.core_state(index))
+    }
+
+    /// If a breakpoint sits at the current PC, steps over it with the comparator disabled,
+    /// so that resuming does not stop at the same breakpoint again.
+    fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
+        let Some(pc) = self.cores[index].pc else {
+            return Ok(false);
+        };
+        let Some(slot) = self.cores[index]
+            .breakpoints
+            .iter()
+            .position(|b| *b == Some(pc))
+        else {
+            return Ok(false);
+        };
+        self.with_core(index, |c| {
+            let info = fpb::info(c.memory())?;
+            fpb::clear_comparator(c.memory(), &info, slot as u8)?;
+            let stepped = c.step();
+            fpb::set_comparator(c.memory(), &info, slot as u8, pc)?;
+            stepped
+        })?;
+        Ok(true)
+    }
+
+    pub fn step(&mut self, core: CoreId) -> Result<CoreState> {
+        let index = self.core_index(core)?;
+        self.require_halted(index)?;
+        if !self.step_over_breakpoint(index)? {
+            self.with_core(index, |c| c.step())?;
+        }
+        self.on_halted(index, Some(HaltReason::Step), true)?;
+        self.publish();
+        Ok(self.core_state(index))
+    }
+
+    pub fn reset(&mut self, kind: ResetKind) -> Result<SessionState> {
+        self.check_alive()?;
+        match kind {
+            ResetKind::Hold => {
+                self.target
+                    .probe()
+                    .set_reset(true)
+                    .map_err(|e| self.convert(e))?;
+                self.held_in_reset = true;
+                for track in &mut self.cores {
+                    track.run = RunState::Unknown;
+                    track.reason = None;
+                    track.pc = None;
+                }
+            }
+            ResetKind::Run | ResetKind::Halt => {
+                if std::mem::take(&mut self.held_in_reset) {
+                    self.target
+                        .probe()
+                        .set_reset(false)
+                        .map_err(|e| self.convert(e))?;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if kind == ResetKind::Halt {
+                    self.cores[0].reset_halt = true;
+                    self.with_core(0, |c| c.reset_and_halt())?;
+                } else {
+                    self.with_core(0, |c| c.reset_and_run())?;
+                }
+            }
+        }
+        self.emit(EventKind::Reset { kind: Some(kind) });
+        if kind != ResetKind::Hold {
+            for index in 0..self.cores.len() {
+                let known =
+                    (kind == ResetKind::Halt && index == 0).then_some(HaltReason::ResetCatch);
+                self.observe(index, known, true)?;
+            }
+        }
+        self.publish();
+        Ok(self.snapshot())
+    }
+
+    // Registers.
+
+    pub fn read_registers(
+        &mut self,
+        core: CoreId,
+        regs: &[Register],
+    ) -> Result<Vec<RegisterValue>> {
+        let index = self.core_index(core)?;
+        self.require_halted(index)?;
+        self.with_core(index, |c| {
+            regs.iter()
+                .map(|r| {
+                    c.read_core_reg(r.0).map(|v| RegisterValue {
+                        register: *r,
+                        value: u64::from(v),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub fn write_register(&mut self, core: CoreId, reg: Register, value: u64) -> Result<()> {
+        let index = self.core_index(core)?;
+        self.require_halted(index)?;
+        let value = u32::try_from(value).map_err(|_| {
+            Error::InvalidArgument(format!("{value:#x} does not fit a 32-bit register"))
+        })?;
+        self.with_core(index, |c| c.write_core_reg(reg.0, value))?;
+        if reg.0 == CoreRegister::Pc {
+            self.cores[index].pc = Some(u64::from(value));
+            self.publish();
+        }
+        Ok(())
+    }
+
+    // Breakpoints and watchpoints.
+
+    pub fn breakpoints(&self, core: CoreId) -> Result<Vec<Breakpoint>> {
+        let index = self.core_index(core)?;
+        Ok(self.cores[index]
+            .breakpoints
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, b)| {
+                b.map(|address| Breakpoint {
+                    address,
+                    comparator: slot as u8,
+                })
+            })
+            .collect())
+    }
+
+    pub fn set_breakpoint(&mut self, core: CoreId, address: u64) -> Result<Breakpoint> {
+        let index = self.core_index(core)?;
+        let slots = &self.cores[index].breakpoints;
+        if let Some(slot) = slots.iter().position(|b| *b == Some(address)) {
+            return Ok(Breakpoint {
+                address,
+                comparator: slot as u8,
+            });
+        }
+        let slot = slots
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::NoFreeComparator {
+                core,
+                what: "breakpoint",
+                total: slots.len() as u8,
+            })?;
+        self.check_alive()?;
+        let result = self.target.core(index).and_then(|mut c| {
+            let info = fpb::info(c.memory())?;
+            fpb::set_comparator(c.memory(), &info, slot as u8, address)
+        });
+        match result {
+            Ok(()) => {}
+            Err(dbg_core::Error::InvalidArgument(m)) => {
+                return Err(Error::InvalidArgument(m.into()));
+            }
+            Err(dbg_core::Error::Unaligned { .. }) => {
+                return Err(Error::InvalidArgument(
+                    "breakpoint addresses must be halfword aligned".into(),
+                ));
+            }
+            Err(e) => return Err(self.fail(e, address, 2)),
+        }
+        self.cores[index].breakpoints[slot] = Some(address);
+        Ok(Breakpoint {
+            address,
+            comparator: slot as u8,
+        })
+    }
+
+    pub fn clear_breakpoint(&mut self, core: CoreId, address: u64) -> Result<bool> {
+        let index = self.core_index(core)?;
+        let Some(slot) = self.cores[index]
+            .breakpoints
+            .iter()
+            .position(|b| *b == Some(address))
+        else {
+            return Ok(false);
+        };
+        self.with_core(index, |c| {
+            let info = fpb::info(c.memory())?;
+            fpb::clear_comparator(c.memory(), &info, slot as u8)
+        })?;
+        self.cores[index].breakpoints[slot] = None;
+        Ok(true)
+    }
+
+    pub fn set_watchpoint(
+        &mut self,
+        core: CoreId,
+        address: u64,
+        len: u32,
+        kind: WatchKind,
+    ) -> Result<Watchpoint> {
+        let index = self.core_index(core)?;
+        let slots = &self.cores[index].watchpoints;
+        let slot = slots
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::NoFreeComparator {
+                core,
+                what: "watchpoint",
+                total: slots.len() as u8,
+            })?;
+        let arch = self.target.description().cores[index].arch;
+        let dwt_kind = match kind {
+            WatchKind::Read => dwt::WatchKind::Read,
+            WatchKind::Write => dwt::WatchKind::Write,
+            WatchKind::ReadWrite => dwt::WatchKind::ReadWrite,
+        };
+        self.check_alive()?;
+        let result = self.target.core(index).and_then(|mut c| {
+            dwt::set_watchpoint(c.memory(), arch, slot as u8, address, len, dwt_kind)
+        });
+        match result {
+            Ok(()) => {}
+            Err(dbg_core::Error::InvalidArgument(m)) => {
+                return Err(Error::InvalidArgument(m.into()));
+            }
+            Err(dbg_core::Error::Unaligned { align, .. }) => {
+                return Err(Error::InvalidArgument(format!(
+                    "a {len}-byte watchpoint needs an address aligned to {align} bytes"
+                )));
+            }
+            Err(e) => return Err(self.fail(e, address, u64::from(len))),
+        }
+        let wp = Watchpoint {
+            address,
+            len,
+            kind,
+            comparator: slot as u8,
+        };
+        self.cores[index].watchpoints[slot] = Some(wp);
+        Ok(wp)
+    }
+
+    pub fn clear_watchpoint(&mut self, core: CoreId, address: u64) -> Result<bool> {
+        let index = self.core_index(core)?;
+        let Some(slot) = self.cores[index]
+            .watchpoints
+            .iter()
+            .position(|w| w.is_some_and(|w| w.address == address))
+        else {
+            return Ok(false);
+        };
+        self.with_core(index, |c| dwt::clear_watchpoint(c.memory(), slot as u8))?;
+        self.cores[index].watchpoints[slot] = None;
+        Ok(true)
+    }
+
+    pub fn watchpoints(&self, core: CoreId) -> Result<Vec<Watchpoint>> {
+        let index = self.core_index(core)?;
+        Ok(self.cores[index]
+            .watchpoints
+            .iter()
+            .flatten()
+            .copied()
+            .collect())
+    }
+
+    // Memory.
+
+    pub fn read_memory(&mut self, address: u64, len: usize) -> Result<Vec<u8>> {
+        self.check_alive()?;
+        let mut out = vec![0u8; len];
+        let result = self
+            .target
+            .memory()
+            .and_then(|mut m| m.read_bytes(address, &mut out));
+        result.map_err(|e| self.fail(e, address, len as u64))?;
+        Ok(out)
+    }
+
+    pub fn read_ranges(&mut self, ranges: &[(u64, usize)]) -> Result<Vec<Vec<u8>>> {
+        ranges
+            .iter()
+            .map(|&(address, len)| self.read_memory(address, len))
+            .collect()
+    }
+
+    pub fn read_words(&mut self, address: u64, count: usize) -> Result<Vec<u32>> {
+        self.check_alive()?;
+        let mut out = vec![0u32; count];
+        let result = self
+            .target
+            .memory()
+            .and_then(|mut m| m.read_block_u32(address, &mut out));
+        match result {
+            Ok(()) => Ok(out),
+            Err(dbg_core::Error::Unaligned { .. }) => Err(Error::InvalidArgument(
+                "word reads need a 4-byte aligned address".into(),
+            )),
+            Err(e) => Err(self.fail(e, address, 4 * count as u64)),
+        }
+    }
+
+    /// Refuses a write that overlaps a guarded range, unless `allowed` is that range.
+    fn check_guard(&self, address: u64, len: u64, allowed: Option<&GuardedRange>) -> Result<()> {
+        for range in &self.info.guarded {
+            let overlaps = len > 0
+                && address < range.start.saturating_add(range.size)
+                && range.start < address.saturating_add(len);
+            if overlaps && allowed != Some(range) {
+                return Err(Error::Guarded {
+                    range: range.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write_memory(
+        &mut self,
+        address: u64,
+        data: &[u8],
+        allowed: Option<&GuardedRange>,
+    ) -> Result<()> {
+        self.check_alive()?;
+        self.check_guard(address, data.len() as u64, allowed)?;
+        let result = self
+            .target
+            .memory()
+            .and_then(|mut m| m.write_bytes(address, data));
+        result.map_err(|e| self.fail(e, address, data.len() as u64))
+    }
+
+    pub fn write_words(&mut self, address: u64, words: &[u32]) -> Result<()> {
+        self.check_alive()?;
+        self.check_guard(address, 4 * words.len() as u64, None)?;
+        let result = self
+            .target
+            .memory()
+            .and_then(|mut m| m.write_block_u32(address, words));
+        match result {
+            Ok(()) => Ok(()),
+            Err(dbg_core::Error::Unaligned { .. }) => Err(Error::InvalidArgument(
+                "word writes need a 4-byte aligned address".into(),
+            )),
+            Err(e) => Err(self.fail(e, address, 4 * words.len() as u64)),
+        }
+    }
+
+    // Faults.
+
+    pub fn diagnose_fault(&mut self, core: CoreId) -> Result<FaultReport> {
+        let index = self.core_index(core)?;
+        let locked_up = self.cores[index].run == RunState::LockedUp;
+        if !locked_up {
+            self.require_halted(index)?;
+        }
+        let arch = self.target.description().cores[index].arch;
+        let state = self.with_core(index, |c| {
+            if locked_up {
+                // Registers can only be read in debug state.
+                c.halt()?;
+            }
+            fault::read_fault(c, arch)
+        })?;
+        if locked_up {
+            self.on_halted(index, Some(HaltReason::Lockup), false)?;
+            self.publish();
+        }
+        Ok(fault_report(core, locked_up, &state))
+    }
+}
+
+fn fault_kind(kind: fault::FaultKind) -> FaultKind {
+    match kind {
+        fault::FaultKind::HardFault => FaultKind::HardFault,
+        fault::FaultKind::MemManage => FaultKind::MemManage,
+        fault::FaultKind::BusFault => FaultKind::BusFault,
+        fault::FaultKind::UsageFault => FaultKind::UsageFault,
+        fault::FaultKind::SecureFault => FaultKind::SecureFault,
+    }
+}
+
+fn fault_report(core: CoreId, locked_up: bool, state: &fault::FaultState) -> FaultReport {
+    let regs = &state.registers;
+    let causes: Vec<FaultCause> = regs
+        .causes()
+        .iter()
+        .map(|c| FaultCause {
+            register: c.register.into(),
+            name: c.name.into(),
+            description: c.description.into(),
+        })
+        .collect();
+    let frame = state.frame.map(|f| ExceptionFrame {
+        address: u64::from(f.address),
+        stack: match f.stack {
+            fault::StackKind::Main => StackKind::Main,
+            fault::StackKind::Process => StackKind::Process,
+        },
+        r0: f.r0_r3[0],
+        r1: f.r0_r3[1],
+        r2: f.r0_r3[2],
+        r3: f.r0_r3[3],
+        r12: f.r12,
+        lr: f.lr,
+        pc: f.pc,
+        xpsr: f.xpsr,
+        fp_context: f.fp_context,
+        sp_before: u64::from(f.sp_before),
+    });
+    let summary = summarize(state, locked_up, &causes, frame.as_ref());
+    FaultReport {
+        core,
+        exception: state.exception,
+        fault: state.kind.map(fault_kind),
+        locked_up,
+        causes,
+        registers: FaultRegisters {
+            cfsr: regs.cfsr,
+            hfsr: regs.hfsr,
+            mmfar: regs.mem_manage_address().map(u64::from),
+            bfar: regs.bus_fault_address().map(u64::from),
+            sfsr: regs.sfsr,
+            sfar: regs.secure_fault_address().map(u64::from),
+        },
+        exc_return: state.exc_return,
+        frame,
+        summary,
+    }
+}
+
+/// One plain sentence: what faulted, why and where.
+fn summarize(
+    state: &fault::FaultState,
+    locked_up: bool,
+    causes: &[FaultCause],
+    frame: Option<&ExceptionFrame>,
+) -> String {
+    let what = match (state.kind, locked_up) {
+        (_, true) => "The core is locked up".to_owned(),
+        (Some(kind), false) => format!("{} in progress", kind.as_str()),
+        (None, false) if state.exception == 0 => {
+            return if causes.is_empty() {
+                "No fault: the core is in Thread mode and no fault status bits are set.".into()
+            } else {
+                format!(
+                    "No fault handler is active, but fault status bits are set from an earlier fault: {}.",
+                    causes
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+        }
+        (None, false) => {
+            return format!(
+                "No fault: the core is handling exception {}.",
+                state.exception
+            );
+        }
+    };
+    // The most specific cause is the last one listed (HardFault's FORCED comes first).
+    let why = causes
+        .iter()
+        .rev()
+        .find(|c| c.name != "FORCED")
+        .or(causes.first())
+        .map(|c| format!(": {} ({})", c.description, c.name))
+        .unwrap_or_default();
+    let address = state
+        .registers
+        .bus_fault_address()
+        .or(state.registers.mem_manage_address())
+        .map(|a| format!(", accessing {a:#010x}"))
+        .unwrap_or_default();
+    let at = frame
+        .map(|f| format!(" at PC {:#010x}", f.pc))
+        .unwrap_or_default();
+    format!("{what}{why}{at}{address}.")
+}

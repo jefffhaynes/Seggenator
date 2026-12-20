@@ -201,6 +201,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbg-engine"
+version = "0.1.0"
+dependencies = [
+ "dbg-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "dbg-mcp"
 version = "0.1.0"
 dependencies = [

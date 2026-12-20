@@ -1,0 +1,310 @@
+//! An attached target: its debug port, its cores and its memory map.
+//!
+//! [`Target::attach`] connects to the debug port, powers up the debug domain, finds the
+//! cores and identifies the chip. Chip knowledge (names, memory maps, irreversible
+//! registers, flash) lives in [`crate::chips`]; a chip that no family recognises is still
+//! usable as a generic Cortex-M with the architectural memory map.
+
+use std::time::Duration;
+
+use crate::adi::{ApAddress, DebugPort, DpIdr, MemAp};
+use crate::chips;
+use crate::cortex_m::{Arch, CortexM, CpuId, dwt, fpb};
+use crate::memory::MemoryAccess;
+use crate::{Error, Probe, Result};
+
+/// What a memory region holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryKind {
+    /// Read-write memory.
+    Ram,
+    /// Non-volatile memory programmed through a flash controller.
+    Flash,
+    /// Read-only memory, such as a boot ROM.
+    Rom,
+    /// Memory-mapped peripherals.
+    Peripheral,
+}
+
+/// One region of a target's address space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryRegion {
+    /// Name, such as `SRAM` or `FLASH`.
+    pub name: String,
+    /// What the region holds.
+    pub kind: MemoryKind,
+    /// First address.
+    pub start: u64,
+    /// Size in bytes.
+    pub size: u64,
+    /// For flash, the size of the smallest erasable unit, when it is uniform.
+    pub erase_size: Option<u32>,
+}
+
+impl MemoryRegion {
+    /// A region with no erase size.
+    pub fn new(name: &str, kind: MemoryKind, start: u64, size: u64) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind,
+            start,
+            size,
+            erase_size: None,
+        }
+    }
+
+    /// One past the last address.
+    pub fn end(&self) -> u64 {
+        self.start.saturating_add(self.size)
+    }
+
+    /// Whether `address` lies in the region.
+    pub fn contains(&self, address: u64) -> bool {
+        address >= self.start && address < self.end()
+    }
+}
+
+/// An address range whose writes cannot be undone, such as option bytes or a debug lock.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GuardedRange {
+    /// First address.
+    pub start: u64,
+    /// Size in bytes.
+    pub size: u64,
+    /// What lives there, such as `STM32F4 option bytes`.
+    pub what: String,
+    /// What a write can make impossible, in plain words.
+    pub consequence: String,
+}
+
+impl GuardedRange {
+    /// Whether `[address, address + len)` overlaps the range.
+    pub fn overlaps(&self, address: u64, len: u64) -> bool {
+        len > 0
+            && address < self.start.saturating_add(self.size)
+            && self.start < address.saturating_add(len)
+    }
+}
+
+/// How a core is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CoreAccess {
+    /// The MEM-AP that reaches the core's System Control Space.
+    pub ap: ApAddress,
+    /// For multi-drop SWD, the `TARGETSEL` value that selects the core's debug port.
+    pub targetsel: Option<u32>,
+}
+
+/// What attach found out about one core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreDescription {
+    /// Name within the chip, such as `core0`.
+    pub name: String,
+    /// How the core is reached.
+    pub access: CoreAccess,
+    /// `CPUID`.
+    pub cpuid: CpuId,
+    /// Architecture.
+    pub arch: Arch,
+    /// Core type, such as `Cortex-M4`, or `Cortex-M` when the part number is unknown.
+    pub core_type: &'static str,
+    /// Whether the core has a floating-point unit.
+    pub has_fpu: bool,
+    /// FPB revision: 1 or 2.
+    pub fpb_revision: u8,
+    /// Number of hardware breakpoint comparators.
+    pub breakpoints: u8,
+    /// Number of data watchpoint comparators.
+    pub watchpoints: u8,
+}
+
+/// Everything known about an attached chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetDescription {
+    /// Chip name, such as `nRF52840`, or a generic name such as `Cortex-M4 (unknown chip)`.
+    pub name: String,
+    /// Chip family key, such as `nrf52`, when the chip was recognised.
+    pub family: Option<String>,
+    /// Silicon vendor, when the chip was recognised.
+    pub vendor: Option<String>,
+    /// `DPIDR` of the (first) debug port.
+    pub dpidr: DpIdr,
+    /// The cores, in index order.
+    pub cores: Vec<CoreDescription>,
+    /// The memory map, sorted by start address.
+    pub memory: Vec<MemoryRegion>,
+    /// Ranges whose writes are irreversible.
+    pub guarded: Vec<GuardedRange>,
+}
+
+/// Options for [`Target::attach`].
+#[derive(Clone, Debug, Default)]
+pub struct AttachOptions {
+    /// SWD clock in Hz; `None` leaves the probe's default.
+    pub clock_hz: Option<u32>,
+    /// Chip name to use instead of detection, such as `nRF52840`.
+    pub chip: Option<String>,
+    /// Hold the reset line while connecting, for targets whose firmware disables the debug
+    /// pins or sleeps too deeply to attach.
+    pub connect_under_reset: bool,
+}
+
+/// A connected target.
+#[derive(Debug)]
+pub struct Target<P> {
+    dp: DebugPort<P>,
+    description: TargetDescription,
+    /// `TARGETSEL` of the debug port currently selected on a multi-drop bus.
+    selected: Option<u32>,
+}
+
+/// How long to wait for the debug power domain.
+const POWER_UP_TIMEOUT: Duration = Duration::from_millis(500);
+
+impl<P: Probe> Target<P> {
+    /// Connects through `probe`, finds the cores and identifies the chip.
+    pub fn attach(mut probe: P, options: &AttachOptions) -> Result<Self> {
+        if let Some(hz) = options.clock_hz {
+            probe.set_clock(hz)?;
+        }
+        if options.connect_under_reset {
+            probe.set_reset(true)?;
+        }
+        let mut dp = DebugPort::new(probe);
+        let (idr, selected) = chips::connect(&mut dp)?;
+        dp.power_up(POWER_UP_TIMEOUT)?;
+        let mut target = Self {
+            dp,
+            description: TargetDescription {
+                name: String::new(),
+                family: None,
+                vendor: None,
+                dpidr: idr,
+                cores: Vec::new(),
+                memory: Vec::new(),
+                guarded: Vec::new(),
+            },
+            selected,
+        };
+        let layout = chips::core_layout(&mut target, options.chip.as_deref())?;
+        for (index, access) in layout.into_iter().enumerate() {
+            let core = target.describe_core(index, access)?;
+            target.description.cores.push(core);
+        }
+        if options.connect_under_reset {
+            target.dp.probe().set_reset(false)?;
+        }
+        let identity = chips::identify(&mut target, options.chip.as_deref())?;
+        target.description.name = identity.name;
+        target.description.family = identity.family;
+        target.description.vendor = identity.vendor;
+        target.description.memory = identity.memory;
+        target.description.guarded = identity.guarded;
+        target.description.memory.sort_by_key(|region| region.start);
+        Ok(target)
+    }
+
+    /// Wraps a debug port that is already connected and powered, with a known description.
+    /// Used by tests and by callers that bring their own description.
+    pub fn from_parts(dp: DebugPort<P>, description: TargetDescription) -> Self {
+        Self {
+            dp,
+            description,
+            selected: None,
+        }
+    }
+
+    /// What attach found.
+    pub fn description(&self) -> &TargetDescription {
+        &self.description
+    }
+
+    /// The debug port.
+    pub fn debug_port(&mut self) -> &mut DebugPort<P> {
+        &mut self.dp
+    }
+
+    /// The probe.
+    pub fn probe(&mut self) -> &mut P {
+        self.dp.probe()
+    }
+
+    /// Returns the probe.
+    pub fn into_probe(self) -> P {
+        self.dp.into_probe()
+    }
+
+    /// System memory, as seen through the first core's access port.
+    pub fn memory(&mut self) -> Result<MemAp<'_, P>> {
+        let access = self
+            .description
+            .cores
+            .first()
+            .map(|c| c.access)
+            .unwrap_or(CoreAccess {
+                ap: ApAddress::V1(0),
+                targetsel: self.selected,
+            });
+        self.select(access.targetsel)?;
+        Ok(MemAp::new(&mut self.dp, access.ap))
+    }
+
+    /// Run control of core `index`.
+    pub fn core(&mut self, index: usize) -> Result<CortexM<MemAp<'_, P>>> {
+        let access = self
+            .description
+            .cores
+            .get(index)
+            .ok_or(Error::InvalidArgument("no core with that index"))?
+            .access;
+        self.select(access.targetsel)?;
+        Ok(CortexM::new(MemAp::new(&mut self.dp, access.ap)))
+    }
+
+    /// Memory through a given access path, selecting its debug port first.
+    pub fn memory_via(&mut self, access: CoreAccess) -> Result<MemAp<'_, P>> {
+        self.select(access.targetsel)?;
+        Ok(MemAp::new(&mut self.dp, access.ap))
+    }
+
+    /// Selects the debug port with `targetsel` on a multi-drop bus. `None` means the bus has
+    /// a single debug port.
+    fn select(&mut self, targetsel: Option<u32>) -> Result<()> {
+        match targetsel {
+            Some(sel) if self.selected != Some(sel) => {
+                self.dp.select_multidrop(sel)?;
+                self.dp.clear_sticky_errors()?;
+                self.selected = Some(sel);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn describe_core(&mut self, index: usize, access: CoreAccess) -> Result<CoreDescription> {
+        let mut mem = self.memory_via(access)?;
+        let mut core = CortexM::new(&mut mem);
+        let cpuid = core.cpuid()?;
+        let has_fpu = core.has_fpu()?;
+        let mem = core.memory();
+        let fpb = fpb::info(mem)?;
+        let watchpoints = dwt::comparator_count(mem)?;
+        let (core_type, arch) = cpuid.core().unwrap_or(("Cortex-M", cpuid.arch()));
+        Ok(CoreDescription {
+            name: format!("core{index}"),
+            access,
+            cpuid,
+            arch,
+            core_type,
+            has_fpu,
+            fpb_revision: fpb.revision,
+            breakpoints: fpb.code_comparators,
+            watchpoints,
+        })
+    }
+
+    /// Reads a word through the first core's access port.
+    pub fn read_u32(&mut self, address: u64) -> Result<u32> {
+        self.memory()?.read_u32(address)
+    }
+}

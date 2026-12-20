@@ -5,24 +5,35 @@
 //! where host code is easy to get wrong (DP banking, power-up acknowledges, sticky errors,
 //! MEM-AP auto-increment wrapping at 1 KiB) and deliberately simple elsewhere:
 //!
-//! - Only 32-bit MEM-AP accesses are supported.
-//! - The core does not execute code. Resuming it behaves as though the code at PC were a
-//!   function that returns [`SimTarget::call_result`] at once: R0 takes that value, PC takes
-//!   the value of LR and the core halts again. Each such call is recorded in
-//!   [`SimTarget::calls`].
+//! - MEM-AP accesses of 8, 16 and 32 bits are supported, without packed transfers.
+//! - The core does not execute code. What resuming it does depends on [`RunMode`]:
+//!   - [`RunMode::CallReturn`] (the default) behaves as though the code at PC were a
+//!     function that returns [`SimTarget::call_result`] at once: R0 takes that value, PC
+//!     takes the value of LR and the core halts again. Each such call is recorded in
+//!     [`SimTarget::calls`]. Flash algorithm tests use this.
+//!   - [`RunMode::FreeRun`] leaves the core running until something halts it: a halt
+//!     request, or a test calling [`SimTarget::execute_to`] (which honours FPB
+//!     breakpoints) or [`SimTarget::raise_fault`] (which honours vector catch).
 //! - A single step advances PC by 2.
+//! - `DFSR` records why the core halted, FPB and DWT registers report six code
+//!   comparators and four watchpoint comparators, and `MVFR0` reports an FPU, as a
+//!   Cortex-M4F would.
+//!
+//! [`SharedSim`] puts a simulator behind a mutex, so that a test can change target memory
+//! (as firmware would) while the host is reading it through a probe.
 //!
 //! [`FrameLoopback`] wraps any [`Probe`] in the wire protocol, playing the part of probe
 //! firmware, so that [`ProtocolProbe`](crate::ProtocolProbe) can be tested end to end.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dbg_proto::{
     Access, Ack, Capabilities, Command, FirmwareVersion, Port, ProbeInfo, ReadValues, Request,
     Response, Status, TransferOp, TransferResult, Wire,
 };
 
-use crate::cortex_m::{self, regs as scs};
+use crate::cortex_m::{self, dfsr, fpb, regs as scs};
 use crate::probe::{Probe, Transport};
 use crate::{Error, Result};
 
@@ -47,6 +58,25 @@ const ABORT_STKERRCLR: u32 = 1 << 2;
 const ABORT_WDERRCLR: u32 = 1 << 3;
 const ABORT_ORUNERRCLR: u32 = 1 << 4;
 
+/// `FP_CTRL` of the simulated core: FPB revision 1, six code and two literal comparators.
+pub const SIM_FP_CTRL: u32 = 0x0000_0260;
+
+/// `DWT_CTRL` of the simulated core: four comparators.
+pub const SIM_DWT_CTRL: u32 = 0x4000_0000;
+
+/// `MVFR0` of the simulated core: single-precision FPU, as on a Cortex-M4F.
+pub const SIM_MVFR0: u32 = 0x1011_0021;
+
+/// What resuming the simulated core does. See the [module docs](self).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RunMode {
+    /// Resuming runs a simulated function call that returns at once and halts again.
+    #[default]
+    CallReturn,
+    /// Resuming leaves the core running until a halt request or a test event.
+    FreeRun,
+}
+
 /// Registers of one simulated call, captured when the core was resumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimCall {
@@ -68,6 +98,7 @@ pub struct SimTarget {
     tar: u32,
     memory: BTreeMap<u32, u32>,
     core: SimCore,
+    fpb_enabled: bool,
     /// Raw bit sequences sent with [`Probe::swj_sequence`], in order.
     pub sequences: Vec<(u16, Vec<u8>)>,
     /// Calls simulated by resuming the core, in order.
@@ -76,6 +107,8 @@ pub struct SimTarget {
     pub call_result: u32,
     /// Number of system resets requested through AIRCR.
     pub resets: u32,
+    /// What resuming the core does.
+    pub run_mode: RunMode,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -83,9 +116,15 @@ struct SimCore {
     control: u32,
     halted: bool,
     reset_seen: bool,
+    /// R0-R15, xPSR, MSP, PSP, an unused slot, and the packed special registers
+    /// (CONTROL, FAULTMASK, BASEPRI, PRIMASK) at `DCRSR` selector 20.
     regs: [u32; 21],
+    fpscr: u32,
+    fp: [u32; 32],
     dcrdr: u32,
     demcr: u32,
+    dfsr: u32,
+    locked_up: bool,
 }
 
 impl Default for SimTarget {
@@ -107,10 +146,20 @@ impl SimTarget {
             tar: 0,
             memory: BTreeMap::new(),
             core: SimCore::default(),
+            fpb_enabled: false,
             sequences: Vec::new(),
             calls: Vec::new(),
             call_result: 0,
             resets: 0,
+            run_mode: RunMode::CallReturn,
+        }
+    }
+
+    /// A simulator whose core runs freely when resumed. See [`RunMode::FreeRun`].
+    pub fn free_running() -> Self {
+        Self {
+            run_mode: RunMode::FreeRun,
+            ..Self::new()
         }
     }
 
@@ -124,9 +173,133 @@ impl SimTarget {
         self.memory.insert(address, value);
     }
 
+    /// Writes bytes of simulated memory directly, bypassing the debug port.
+    pub fn poke_bytes(&mut self, address: u32, data: &[u8]) {
+        for (i, &byte) in data.iter().enumerate() {
+            self.poke_u8(address.wrapping_add(i as u32), byte);
+        }
+    }
+
+    /// Reads bytes of simulated memory directly, bypassing the debug port.
+    pub fn peek_bytes(&self, address: u32, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| {
+                let at = address.wrapping_add(i as u32);
+                (self.peek(at & !3) >> (8 * (at & 3))) as u8
+            })
+            .collect()
+    }
+
+    fn poke_u8(&mut self, address: u32, byte: u8) {
+        let word = address & !3;
+        let shift = 8 * (address & 3);
+        let value = (self.peek(word) & !(0xFF << shift)) | (u32::from(byte) << shift);
+        self.poke(word, value);
+    }
+
     /// Whether the simulated core is halted.
     pub fn is_halted(&self) -> bool {
         self.core.halted
+    }
+
+    /// A core register by its `DCRSR` selector (0-20), bypassing the debug port.
+    pub fn core_register(&self, selector: usize) -> u32 {
+        self.core.regs[selector]
+    }
+
+    /// Sets a core register by its `DCRSR` selector (0-20), bypassing the debug port.
+    pub fn set_core_register(&mut self, selector: usize, value: u32) {
+        self.core.regs[selector] = value;
+    }
+
+    /// Simulates the running core reaching the instruction at `pc`: it halts with
+    /// `DFSR.BKPT` if an enabled FPB comparator matches, and keeps running otherwise.
+    /// Returns whether it halted. Does nothing to a halted core.
+    pub fn execute_to(&mut self, pc: u32) -> bool {
+        if self.core.halted {
+            return false;
+        }
+        self.core.regs[15] = pc;
+        let debugen = self.core.control & cortex_m::DHCSR_C_DEBUGEN != 0;
+        if debugen && self.fpb_matches(pc) {
+            self.enter_debug(dfsr::BKPT);
+            return true;
+        }
+        false
+    }
+
+    /// Simulates a running core executing a `BKPT` instruction at `pc`.
+    pub fn execute_bkpt(&mut self, pc: u32) {
+        if self.core.halted {
+            return;
+        }
+        self.core.regs[15] = pc;
+        if self.core.control & cortex_m::DHCSR_C_DEBUGEN != 0 {
+            self.enter_debug(dfsr::BKPT);
+        }
+    }
+
+    fn fpb_matches(&self, pc: u32) -> bool {
+        if !self.fpb_enabled {
+            return false;
+        }
+        let info = fpb::FpbInfo::from_ctrl(SIM_FP_CTRL);
+        (0..u32::from(info.code_comparators)).any(|slot| {
+            let value = self.peek(fpb::FP_COMP0 + 4 * slot);
+            info.decode_comparator(value) == Some(u64::from(pc))
+        })
+    }
+
+    /// Simulates the running core taking fault `exception` (3 = HardFault to 6 =
+    /// UsageFault) at `pc`: status bits are ORed into CFSR and HFSR, a basic frame is pushed
+    /// on the main stack, LR takes `EXC_RETURN` 0xFFFF_FFF9 and PC the handler from the
+    /// vector table. If the matching vector catch bit is set in DEMCR, the core then halts
+    /// with `DFSR.VCATCH`.
+    pub fn raise_fault(&mut self, exception: u16, pc: u32, cfsr: u32, hfsr: u32) {
+        let frame = [
+            self.core.regs[0],
+            self.core.regs[1],
+            self.core.regs[2],
+            self.core.regs[3],
+            self.core.regs[12],
+            self.core.regs[14],
+            pc,
+            self.core.regs[16],
+        ];
+        let sp = self.core.regs[17].wrapping_sub(0x20);
+        for (i, word) in frame.iter().enumerate() {
+            self.poke(sp + 4 * i as u32, *word);
+        }
+        self.core.regs[17] = sp;
+        self.core.regs[13] = sp;
+        self.core.regs[14] = 0xFFFF_FFF9;
+        self.core.regs[16] = (self.core.regs[16] & !0x1FF) | u32::from(exception);
+        let vtor = self.peek(scs::VTOR);
+        self.core.regs[15] = self.peek(vtor + 4 * u32::from(exception)) & !1;
+        self.poke(scs::CFSR, self.peek(scs::CFSR) | cfsr);
+        self.poke(scs::HFSR, self.peek(scs::HFSR) | hfsr);
+        let catch_bit = match exception {
+            3 => 1 << 10,
+            4 => 1 << 4,
+            5 => 1 << 8,
+            6 => (1 << 5) | (1 << 6) | (1 << 7),
+            _ => 0,
+        };
+        let debugen = self.core.control & cortex_m::DHCSR_C_DEBUGEN != 0;
+        if debugen && self.core.demcr & catch_bit != 0 && !self.core.halted {
+            self.enter_debug(dfsr::VCATCH);
+        }
+    }
+
+    /// Simulates the core locking up, as after a fault inside the HardFault handler.
+    pub fn lock_up(&mut self) {
+        self.core.locked_up = true;
+    }
+
+    fn enter_debug(&mut self, reason: u32) {
+        self.core.halted = true;
+        self.core.control |= cortex_m::DHCSR_C_HALT;
+        self.core.dfsr |= reason;
     }
 
     fn dp_read(&mut self, address: u8, last_ap_read: u32) -> u32 {
@@ -203,21 +376,35 @@ impl SimTarget {
     }
 
     fn drw(&mut self, access: Access) -> std::result::Result<u32, Ack> {
-        let size = self.csw & 0x7;
-        if size != 0b010 || self.tar % 4 != 0 {
+        let unit = match self.csw & 0x7 {
+            0b000 => 1,
+            0b001 => 2,
+            0b010 => 4,
+            _ => return self.fault(),
+        };
+        let address = self.tar;
+        if address % unit != 0 {
             return self.fault();
         }
-        let address = self.tar;
+        let word = address & !3;
         let value = match access {
-            Access::Read => self.mem_read(address),
+            Access::Read => self.mem_read(word),
             Access::Write(v) => {
-                self.mem_write(address, v);
+                if unit == 4 {
+                    self.mem_write(word, v);
+                } else {
+                    // Merge the written byte lanes into the word, as the bus would.
+                    let shift = 8 * (address & 3);
+                    let lanes = if unit == 1 { 0xFF } else { 0xFFFF } << shift;
+                    let merged = (self.mem_read(word) & !lanes) | (v & lanes);
+                    self.mem_write(word, merged);
+                }
                 0
             }
         };
         if (self.csw >> 4) & 0x3 == 0b01 {
             // Auto-increment only carries within a 1 KiB block, like typical MEM-APs.
-            self.tar = (address & !0x3FF) | (address.wrapping_add(4) & 0x3FF);
+            self.tar = (address & !0x3FF) | (address.wrapping_add(unit) & 0x3FF);
         }
         Ok(value)
     }
@@ -234,6 +421,9 @@ impl SimTarget {
                 if self.core.halted {
                     v |= cortex_m::DHCSR_S_HALT;
                 }
+                if self.core.locked_up {
+                    v |= cortex_m::DHCSR_S_LOCKUP;
+                }
                 if std::mem::take(&mut self.core.reset_seen) {
                     v |= cortex_m::DHCSR_S_RESET_ST;
                 }
@@ -243,6 +433,10 @@ impl SimTarget {
             scs::DEMCR => self.core.demcr,
             scs::CPUID => SIM_CPUID,
             scs::AIRCR => 0xFA05_0000,
+            scs::DFSR => self.core.dfsr,
+            scs::MVFR0 => SIM_MVFR0,
+            fpb::FP_CTRL => SIM_FP_CTRL | u32::from(self.fpb_enabled),
+            crate::cortex_m::dwt::DWT_CTRL => SIM_DWT_CTRL,
             _ => self.peek(address),
         }
     }
@@ -252,16 +446,36 @@ impl SimTarget {
             scs::DHCSR => self.write_dhcsr(value),
             scs::DCRSR => {
                 let selector = (value & 0x7F) as usize;
-                if selector < self.core.regs.len() {
-                    if value & cortex_m::DCRSR_REGWNR != 0 {
-                        self.core.regs[selector] = self.core.dcrdr;
+                let write = value & cortex_m::DCRSR_REGWNR != 0;
+                let slot = match selector {
+                    0..=20 => Some(&mut self.core.regs[selector]),
+                    0x21 => Some(&mut self.core.fpscr),
+                    0x40..=0x5F => Some(&mut self.core.fp[selector - 0x40]),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    if write {
+                        *slot = self.core.dcrdr;
                     } else {
-                        self.core.dcrdr = self.core.regs[selector];
+                        self.core.dcrdr = *slot;
                     }
+                }
+                // Writing SP writes the stack pointer in use (MSP here, as in Handler mode).
+                if write && selector == 13 {
+                    self.core.regs[17] = self.core.dcrdr;
+                }
+                if write && selector == 17 {
+                    self.core.regs[13] = self.core.dcrdr;
                 }
             }
             scs::DCRDR => self.core.dcrdr = value,
             scs::DEMCR => self.core.demcr = value,
+            scs::DFSR => self.core.dfsr &= !value,
+            fpb::FP_CTRL => {
+                if value & 0b10 != 0 {
+                    self.fpb_enabled = value & 1 != 0;
+                }
+            }
             scs::AIRCR => {
                 if value >> 16 == 0x05FA && value & cortex_m::AIRCR_SYSRESETREQ != 0 {
                     self.system_reset();
@@ -283,9 +497,15 @@ impl SimTarget {
         if !debugen {
             self.core.halted = false;
         } else if halt {
+            if !was_halted {
+                self.core.dfsr |= dfsr::HALTED;
+            }
             self.core.halted = true;
         } else if was_halted && step {
             self.core.regs[15] = self.core.regs[15].wrapping_add(2);
+            self.core.dfsr |= dfsr::HALTED;
+        } else if was_halted && self.run_mode == RunMode::FreeRun {
+            self.core.halted = false;
         } else if was_halted {
             let mut regs = [0; 16];
             regs.copy_from_slice(&self.core.regs[..16]);
@@ -295,6 +515,7 @@ impl SimTarget {
             });
             self.core.regs[0] = self.call_result;
             self.core.regs[15] = self.core.regs[14] & !1;
+            self.core.dfsr |= dfsr::BKPT;
         }
     }
 
@@ -302,12 +523,15 @@ impl SimTarget {
         self.resets += 1;
         self.core.regs = [0; 21];
         self.core.regs[13] = self.peek(0x0);
+        self.core.regs[17] = self.peek(0x0);
         self.core.regs[15] = self.peek(0x4) & !1;
         self.core.regs[16] = 1 << 24;
         self.core.reset_seen = true;
         let debugen = self.core.control & cortex_m::DHCSR_C_DEBUGEN != 0;
+        self.core.locked_up = false;
         self.core.halted = debugen && self.core.demcr & cortex_m::DEMCR_VC_CORERESET != 0;
         if self.core.halted {
+            self.core.dfsr |= dfsr::VCATCH;
             self.core.control |= cortex_m::DHCSR_C_HALT;
         } else {
             self.core.control &= !cortex_m::DHCSR_C_HALT;
@@ -401,6 +625,59 @@ impl Probe for SimTarget {
 
     fn target_voltage(&mut self) -> Result<u16> {
         Ok(3300)
+    }
+}
+
+/// A [`SimTarget`] shared between a probe and a test.
+///
+/// The probe side implements [`Probe`] by locking the simulator for each call, so a test
+/// holding another clone can change target memory between two transfer batches, the way
+/// running firmware would.
+#[derive(Clone, Debug, Default)]
+pub struct SharedSim(Arc<Mutex<SimTarget>>);
+
+impl SharedSim {
+    /// Shares `sim`.
+    pub fn new(sim: SimTarget) -> Self {
+        Self(Arc::new(Mutex::new(sim)))
+    }
+
+    /// Locks the simulator.
+    pub fn lock(&self) -> MutexGuard<'_, SimTarget> {
+        // A test that panicked while holding the lock leaves the simulator usable.
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Probe for SharedSim {
+    fn info(&mut self) -> Result<ProbeInfo> {
+        self.lock().info()
+    }
+    fn set_clock(&mut self, hz: u32) -> Result<u32> {
+        self.lock().set_clock(hz)
+    }
+    fn connect(&mut self, wire: Wire) -> Result<()> {
+        self.lock().connect(wire)
+    }
+    fn disconnect(&mut self) -> Result<()> {
+        self.lock().disconnect()
+    }
+    fn swj_sequence(&mut self, bit_count: u16, bits: &[u8]) -> Result<()> {
+        self.lock().swj_sequence(bit_count, bits)
+    }
+    fn transfer(&mut self, ops: &[TransferOp], reads: &mut Vec<u32>) -> Result<()> {
+        self.lock().transfer(ops, reads)
+    }
+    fn set_reset(&mut self, asserted: bool) -> Result<()> {
+        self.lock().set_reset(asserted)
+    }
+    fn target_voltage(&mut self) -> Result<u16> {
+        self.lock().target_voltage()
+    }
+    fn details(&mut self) -> crate::probe::ProbeDetails {
+        self.lock().details()
     }
 }
 
