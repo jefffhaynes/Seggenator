@@ -372,11 +372,13 @@ Early, and mostly tested against the simulator.
   to a running core, SRAM reads and writes, run control, breakpoints, loading firmware into
   SRAM, RTT both ways, `dbg rtt`, and `dbg gdb` with GDB 13.2 (`load`, `run`, breakpoints, a
   watchpoint, stepping, a fault and its diagnosis, and a detach that leaves the firmware
-  running). `dbg list` enumerates real USB devices.
-- **Written, not yet run on hardware:** the CMSIS-DAP v2 backend, the J-Link backend
-  (written from SEGGER's published USB protocol and tested against an emulated J-Link) and
-  every flash driver (STM32F4, nRF52, RP2040 and CMSIS-Pack flash algorithms). They are
-  tested against the simulator, as are the debug server, `dbg call`, `dbg mcp`, `dbg gdb` and the app, end to
+  running). The J-Link backend, written from SEGGER's published USB protocol, has run on a
+  J-Link V11 with an nRF5340 at 1, 4 and 12 MHz SWD: listing, attaching to a running core,
+  memory reads and writes, halt, step and resume, and a close that leaves the firmware
+  running. `dbg list` enumerates real USB devices.
+- **Written, not yet run on hardware:** the CMSIS-DAP v2 backend and every flash driver
+  (STM32F4, nRF52, RP2040 and CMSIS-Pack flash algorithms). They are tested against the
+  simulator, as are the debug server, `dbg call`, `dbg mcp`, `dbg gdb` and the app, end to
   end, including faults, backtraces and variables on a simulated STM32F4 running real
   firmware.
 - **probe-hs:** Rev A is ordered. Its firmware and bootloader build but haven't run on a
