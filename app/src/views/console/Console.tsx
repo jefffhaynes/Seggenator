@@ -24,8 +24,8 @@ import type { RttChannel, RttCondition, RttLine } from "../../api/generated";
 import { RpcError } from "../../api/rpc";
 import { channelNames, plural } from "../../lib/format";
 import { LEVELS, tryParseQuery } from "../../lib/query";
-import { api, useApp } from "../../store/app";
-import { buffer, rttState, useBufferVersion, useConsole, type Filter as RowFilter } from "../../store/rtt";
+import { api, sleep, useApp } from "../../store/app";
+import { buffer, revealRow, rttState, useBufferVersion, useConsole, type Filter as RowFilter } from "../../store/rtt";
 import { Empty, IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, Segmented, Split, useHotkey } from "../../ui";
 import { Inspector } from "./Inspector";
 import { channelColor, LogList, ResultRow } from "./LogList";
@@ -125,11 +125,7 @@ export function Console({ compact = false }: { compact?: boolean }) {
     else c.set({ channels: c.channels.includes(ch) ? c.channels.filter((x) => x !== ch) : [...c.channels, ch] });
   };
 
-  const pick = (abs: number) => {
-    c.set({ selected: abs, follow: false });
-    setReveal({ abs, n: Date.now() });
-  };
-  const [reveal, setReveal] = useState<{ abs: number; n: number }>();
+  const pick = revealRow;
 
   const onHaltOn = (cond: Omit<RttCondition, "halt">, label?: string) => void armHalt(cond, label);
 
@@ -154,7 +150,7 @@ export function Console({ compact = false }: { compact?: boolean }) {
       highlights={highlights}
       channelNames={upChannels}
       showChannel={channelsSeen.length > 1}
-      reveal={reveal}
+      reveal={c.reveal}
       empty={<ConsoleEmpty filtered={buffer.total > 0} available={rtt.available} error={rtt.error} />}
     />
   );
@@ -480,10 +476,7 @@ async function armHalt(cond: Omit<RttCondition, "halt">, label?: string) {
       );
       if (r.stopped_by === "timeout") continue;
       toast({ tone: r.stopped_by === "rtt" ? "success" : "info", title: r.summary });
-      if (r.rtt_match) {
-        const i = buffer.rows.findIndex((row) => row.seq === r.rtt_match!.seq);
-        if (i >= 0) useConsole.getState().set({ selected: buffer.base + i, follow: false });
-      }
+      if (r.rtt_match) void revealWhenArrived(r.rtt_match.seq);
       break;
     }
   } catch (e) {
@@ -493,6 +486,24 @@ async function armHalt(cond: Omit<RttCondition, "halt">, label?: string) {
       haltController = undefined;
       useConsole.setState({ armed: undefined });
     }
+  }
+}
+
+/**
+ * Selects and scrolls to the console row with sequence number `seq`. The server can answer
+ * run_until before the console's own read brings that line in, so this waits up to two
+ * seconds for it.
+ */
+async function revealWhenArrived(seq: number) {
+  for (let tries = 0; tries < 20; tries++) {
+    // Newest rows are at the end, and the match is among the newest.
+    for (let i = buffer.rows.length - 1; i >= 0; i--) {
+      if (buffer.rows[i].seq === seq) {
+        revealRow(buffer.base + i);
+        return;
+      }
+    }
+    await sleep(100);
   }
 }
 

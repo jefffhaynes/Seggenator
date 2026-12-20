@@ -63,7 +63,8 @@ class RttBuffer {
 
   push(rows: Row[]) {
     if (rows.length === 0) return;
-    if (this.rows.length === 0 && this.base === 0) this.originUs = rows[0].host_time_us;
+    // The first row since the console started or was cleared sets "+0 s".
+    if (!this.originUs) this.originUs = rows[0].host_time_us;
     for (const r of rows) {
       this.rows.push(r);
       if (r.event) continue;
@@ -141,6 +142,9 @@ interface ConsoleSettings {
   plotOpen: boolean;
   plotted: string[];
   selected?: number; // absolute row index
+  /** A row the list should scroll to, such as one picked on a plot or a halt-on match;
+   * `n` changes with every request, so asking for the same row twice scrolls again. */
+  reveal?: { abs: number; n: number };
   /** What a running halt-on trigger waits for, while one is armed. */
   armed?: string;
   set(p: Partial<ConsoleSettings>): void;
@@ -176,6 +180,13 @@ export const useConsole = create<ConsoleSettings>((set, get) => ({
     );
   },
 }));
+
+let revealCount = 0;
+
+/** Selects a row, stops following the newest line, and scrolls the row into view. */
+export function revealRow(abs: number) {
+  useConsole.getState().set({ selected: abs, follow: false, reveal: { abs, n: ++revealCount } });
+}
 
 export interface Filter {
   channels: number[];

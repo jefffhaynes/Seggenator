@@ -324,6 +324,16 @@
   color: light-dark(#a01d1d, #ffb4b4);
 }
 
+/* What the person sent to the target on a down channel, set apart from its output. */
+.lrow[data-kind="sent"] .lvl,
+.lrow[data-kind="sent"] .msg {
+  color: var(--accent);
+}
+
+.lrow[data-kind="sent"] .msg::before {
+  content: "› ";
+}
+
 .lrow .mod {
   flex: none;
   max-width: 140px;
