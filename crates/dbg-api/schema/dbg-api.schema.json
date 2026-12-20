@@ -6135,6 +6135,308 @@
       ],
       "type": "object"
     },
+    "WatchAccess": {
+      "description": "Which accesses a watchpoint catches.",
+      "oneOf": [
+        {
+          "const": "write",
+          "description": "Writes.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "Reads.",
+          "type": "string"
+        },
+        {
+          "const": "read_write",
+          "description": "Reads and writes.",
+          "type": "string"
+        }
+      ]
+    },
+    "WatchpointClear": {
+      "additionalProperties": false,
+      "description": "Clear watchpoints: the one at an address, or all of them.",
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Addr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The address of the watchpoint to clear, as watchpoint.set or watchpoint.list gave it."
+        },
+        "all": {
+          "description": "Clear every watchpoint.",
+          "type": "boolean"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionHandle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session. May be left out when exactly one session is open."
+        }
+      },
+      "type": "object"
+    },
+    "WatchpointInfo": {
+      "description": "A data watchpoint.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/WatchAccess",
+          "description": "Which accesses it catches."
+        },
+        "address": {
+          "$ref": "#/$defs/Addr",
+          "description": "First watched byte. watchpoint.clear takes it."
+        },
+        "length": {
+          "description": "Bytes watched.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symbol": {
+          "description": "The variable at the address, such as \"g_motor\" or \"g_motor+4\", when the session has a firmware image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "address",
+        "length",
+        "access"
+      ],
+      "type": "object"
+    },
+    "WatchpointInfoReply": {
+      "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/WatchAccess",
+          "description": "Which accesses it catches."
+        },
+        "address": {
+          "$ref": "#/$defs/Addr",
+          "description": "First watched byte. watchpoint.clear takes it."
+        },
+        "length": {
+          "description": "Bytes watched.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next": {
+          "description": "Calls that would likely help next, most useful first. Callers may ignore them.",
+          "items": {
+            "$ref": "#/$defs/Next"
+          },
+          "type": "array"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking."
+        },
+        "summary": {
+          "description": "One or two plain sentences saying what happened, for people and agents alike.",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "The variable at the address, such as \"g_motor\" or \"g_motor+4\", when the session has a firmware image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "summary",
+        "address",
+        "length",
+        "access"
+      ],
+      "type": "object"
+    },
+    "WatchpointList": {
+      "additionalProperties": false,
+      "description": "List data watchpoints and the free comparators.",
+      "properties": {
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionHandle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session. May be left out when exactly one session is open."
+        }
+      },
+      "type": "object"
+    },
+    "WatchpointSet": {
+      "additionalProperties": false,
+      "description": "Set a data watchpoint: the core halts when the firmware reads or writes the watched bytes, which finds whatever corrupts a variable. Give an address and length, or the name of a global or static variable. Uses one of the core's data watchpoint comparators; chip.info says how many there are. On ARMv6-M and ARMv7-M cores the length is a power of two and the address is aligned to it; on ARMv8-M cores the length is 1, 2 or 4. The core halts just after the access, with the halt reason \"watchpoint\".",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/WatchAccess",
+          "default": "write",
+          "description": "Which accesses halt the core."
+        },
+        "address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Addr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "First byte to watch. Give this or `symbol`."
+        },
+        "length": {
+          "description": "Bytes to watch. Defaults to the variable's size, or 4 for an address.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionHandle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session. May be left out when exactly one session is open."
+        },
+        "symbol": {
+          "description": "A global or static variable to watch, by name, such as \"g_motor\". Needs the session's firmware image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WatchpointsClearedReply": {
+      "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
+      "properties": {
+        "cleared": {
+          "description": "Addresses of the watchpoints removed.",
+          "items": {
+            "$ref": "#/$defs/Addr"
+          },
+          "type": "array"
+        },
+        "next": {
+          "description": "Calls that would likely help next, most useful first. Callers may ignore them.",
+          "items": {
+            "$ref": "#/$defs/Next"
+          },
+          "type": "array"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking."
+        },
+        "summary": {
+          "description": "One or two plain sentences saying what happened, for people and agents alike.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "cleared"
+      ],
+      "type": "object"
+    },
+    "WatchpointsReply": {
+      "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
+      "properties": {
+        "free_slots": {
+          "description": "Comparators free.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hardware_slots": {
+          "description": "Data watchpoint comparators on the core.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next": {
+          "description": "Calls that would likely help next, most useful first. Callers may ignore them.",
+          "items": {
+            "$ref": "#/$defs/Next"
+          },
+          "type": "array"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking."
+        },
+        "summary": {
+          "description": "One or two plain sentences saying what happened, for people and agents alike.",
+          "type": "string"
+        },
+        "watchpoints": {
+          "description": "The watchpoints.",
+          "items": {
+            "$ref": "#/$defs/WatchpointInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "watchpoints",
+        "hardware_slots",
+        "free_slots"
+      ],
+      "type": "object"
+    },
     "Word": {
       "anyOf": [
         {
@@ -6151,7 +6453,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "api_version": "0.1.0",
+  "api_version": "0.2.0",
   "errors": [
     {
       "code": -32600,
@@ -6546,6 +6848,45 @@
         "$ref": "#/$defs/BreakpointsReply"
       },
       "summary": "List breakpoints and free comparators.",
+      "tier": "observe"
+    },
+    {
+      "description": "Set a data watchpoint: the core halts when the firmware reads or writes the watched bytes, which finds whatever corrupts a variable. Give an address and length, or the name of a global or static variable. Uses one of the core's data watchpoint comparators; chip.info says how many there are. On ARMv6-M and ARMv7-M cores the length is a power of two and the address is aligned to it; on ARMv8-M cores the length is 1, 2 or 4. The core halts just after the access, with the halt reason \"watchpoint\".",
+      "idempotent": true,
+      "name": "watchpoint.set",
+      "params": {
+        "$ref": "#/$defs/WatchpointSet"
+      },
+      "result": {
+        "$ref": "#/$defs/WatchpointInfoReply"
+      },
+      "summary": "Halt when memory is read or written: a data watchpoint.",
+      "tier": "control"
+    },
+    {
+      "description": "Clear watchpoints: the one at an address, or all of them.",
+      "idempotent": true,
+      "name": "watchpoint.clear",
+      "params": {
+        "$ref": "#/$defs/WatchpointClear"
+      },
+      "result": {
+        "$ref": "#/$defs/WatchpointsClearedReply"
+      },
+      "summary": "Clear one or all data watchpoints.",
+      "tier": "control"
+    },
+    {
+      "description": "List data watchpoints and the free comparators.",
+      "idempotent": true,
+      "name": "watchpoint.list",
+      "params": {
+        "$ref": "#/$defs/WatchpointList"
+      },
+      "result": {
+        "$ref": "#/$defs/WatchpointsReply"
+      },
+      "summary": "List data watchpoints and free comparators.",
       "tier": "observe"
     },
     {

@@ -62,7 +62,7 @@ fn region_name(ses: &Ses, address: u64) -> Option<String> {
 }
 
 /// The address and size of a symbol, by exact name.
-fn symbol(ses: &Ses, name: &str) -> ApiResult<(u64, Option<u64>)> {
+pub(crate) fn symbol(ses: &Ses, name: &str) -> ApiResult<(u64, Option<u64>)> {
     let image = ses.require_image("reading memory by symbol")?;
     let (matches, _) = image.symbols.lookup(name, 50);
     let found = matches

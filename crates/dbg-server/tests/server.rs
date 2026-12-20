@@ -1112,3 +1112,143 @@ async fn run_until_says_why_it_halted() {
         "{halted}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn watchpoints_by_address_and_symbol() {
+    let dir = std::env::temp_dir().join(format!("dbg-server-watch-{}", std::process::id()));
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let demo = Demo::stm32f4(engine, Scenario::Steady, &dir).unwrap();
+    let elf = demo.image.clone().unwrap();
+    let server = Server::new(
+        demo.engine.clone(),
+        ServerConfig {
+            images: vec![(demo.simulator.id.clone(), elf)],
+            ..Default::default()
+        },
+    );
+    let agent = agent();
+    call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+
+    // A variable's watchpoint covers the variable, and names it.
+    let set = call(
+        &server,
+        &agent,
+        "watchpoint.set",
+        json!({"symbol": "g_ticks"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(set["length"], 4, "{set}");
+    assert_eq!(set["access"], "write", "{set}");
+    assert_eq!(set["symbol"], "g_ticks", "{set}");
+    assert!(
+        set["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Watching writes to 4 byte(s)"),
+        "{set}"
+    );
+    let ticks = set["address"].clone();
+
+    // Setting it again changes nothing; a different kind at the same address replaces it.
+    call(
+        &server,
+        &agent,
+        "watchpoint.set",
+        json!({"symbol": "g_ticks"}),
+    )
+    .await
+    .unwrap();
+    let list = call(&server, &agent, "watchpoint.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["watchpoints"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["hardware_slots"], 4, "{list}");
+    assert_eq!(list["free_slots"], 3, "{list}");
+    let replaced = call(
+        &server,
+        &agent,
+        "watchpoint.set",
+        json!({"address": ticks, "length": 4, "access": "read_write"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replaced["access"], "read_write", "{replaced}");
+    let list = call(&server, &agent, "watchpoint.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["watchpoints"].as_array().unwrap().len(), 1, "{list}");
+
+    // One by address; then they run out, and the error says what to do.
+    call(
+        &server,
+        &agent,
+        "watchpoint.set",
+        json!({"address": "0x20001000", "length": 8, "access": "read"}),
+    )
+    .await
+    .unwrap();
+    for at in ["0x20001100", "0x20001200"] {
+        call(&server, &agent, "watchpoint.set", json!({"address": at}))
+            .await
+            .unwrap();
+    }
+    let full = call(
+        &server,
+        &agent,
+        "watchpoint.set",
+        json!({"address": "0x20001300"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(full.next[0].method, "watchpoint.list", "{full:?}");
+
+    // Bad requests.
+    let neither = call(&server, &agent, "watchpoint.set", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(neither.kind, ErrorKind::InvalidParams, "{neither:?}");
+    let empty = call(
+        &server,
+        &agent,
+        "watchpoint.set",
+        json!({"address": "0x20001300", "length": 0}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(empty.kind, ErrorKind::InvalidParams, "{empty:?}");
+
+    // Watchpoints are control calls: a client without control cannot set them.
+    let other = Arc::new(ClientInfo::new(3, "other-agent", ClientKind::Agent));
+    let held = call(&server, &other, "watchpoint.clear", json!({"all": true}))
+        .await
+        .unwrap_err();
+    assert_eq!(held.kind, ErrorKind::LeaseHeld, "{held:?}");
+
+    // Clearing one, then all.
+    let cleared = call(
+        &server,
+        &agent,
+        "watchpoint.clear",
+        json!({"address": ticks}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared["cleared"], json!([ticks]), "{cleared}");
+    let cleared = call(&server, &agent, "watchpoint.clear", json!({"all": true}))
+        .await
+        .unwrap();
+    assert_eq!(cleared["cleared"].as_array().unwrap().len(), 3, "{cleared}");
+    let list = call(&server, &agent, "watchpoint.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["free_slots"], 4, "{list}");
+    drop(server);
+    drop(demo);
+    let _ = std::fs::remove_dir_all(&dir);
+}

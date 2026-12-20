@@ -5,7 +5,7 @@
 /* eslint-disable */
 
 /** Version of the API schema these types were generated from. */
-export const API_VERSION = "0.1.0";
+export const API_VERSION = "0.2.0";
 
 /** An address: a hex string such as "0x20000000", or an integer. */
 export type Addr = string | number;
@@ -1979,6 +1979,109 @@ export type WaitedReply = {
   timed_out: boolean;
 };
 
+/** Which accesses a watchpoint catches. */
+export type WatchAccess = "write" | "read" | "read_write";
+
+/** Clear watchpoints: the one at an address, or all of them. */
+export type WatchpointClear = {
+  /** The address of the watchpoint to clear, as watchpoint.set or watchpoint.list gave it. */
+  address?: Addr | null;
+  /** Clear every watchpoint. */
+  all?: boolean;
+  /** The session. May be left out when exactly one session is open. */
+  session?: SessionHandle | null;
+};
+
+/** A data watchpoint. */
+export type WatchpointInfo = {
+  /** Which accesses it catches. */
+  access: WatchAccess;
+  /** First watched byte. watchpoint.clear takes it. */
+  address: Addr;
+  /** Bytes watched. */
+  length: number;
+  /** The variable at the address, such as "g_motor" or "g_motor+4", when the session has a firmware image. */
+  symbol?: string | null;
+};
+
+/**
+ * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
+ *
+ * On the wire the method's fields sit beside `summary`, `state` and `next` in one object.
+ */
+export type WatchpointInfoReply = {
+  /** Which accesses it catches. */
+  access: WatchAccess;
+  /** First watched byte. watchpoint.clear takes it. */
+  address: Addr;
+  /** Bytes watched. */
+  length: number;
+  /** Calls that would likely help next, most useful first. Callers may ignore them. */
+  next?: Next[];
+  /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
+  state?: State | null;
+  /** One or two plain sentences saying what happened, for people and agents alike. */
+  summary: string;
+  /** The variable at the address, such as "g_motor" or "g_motor+4", when the session has a firmware image. */
+  symbol?: string | null;
+};
+
+/** List data watchpoints and the free comparators. */
+export type WatchpointList = {
+  /** The session. May be left out when exactly one session is open. */
+  session?: SessionHandle | null;
+};
+
+/**
+ * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
+ *
+ * On the wire the method's fields sit beside `summary`, `state` and `next` in one object.
+ */
+export type WatchpointsClearedReply = {
+  /** Addresses of the watchpoints removed. */
+  cleared: Addr[];
+  /** Calls that would likely help next, most useful first. Callers may ignore them. */
+  next?: Next[];
+  /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
+  state?: State | null;
+  /** One or two plain sentences saying what happened, for people and agents alike. */
+  summary: string;
+};
+
+/** Set a data watchpoint: the core halts when the firmware reads or writes the watched bytes, which finds whatever corrupts a variable. Give an address and length, or the name of a global or static variable. Uses one of the core's data watchpoint comparators; chip.info says how many there are. On ARMv6-M and ARMv7-M cores the length is a power of two and the address is aligned to it; on ARMv8-M cores the length is 1, 2 or 4. The core halts just after the access, with the halt reason "watchpoint". */
+export type WatchpointSet = {
+  /** Which accesses halt the core. */
+  access?: WatchAccess;
+  /** First byte to watch. Give this or `symbol`. */
+  address?: Addr | null;
+  /** Bytes to watch. Defaults to the variable's size, or 4 for an address. */
+  length?: number | null;
+  /** The session. May be left out when exactly one session is open. */
+  session?: SessionHandle | null;
+  /** A global or static variable to watch, by name, such as "g_motor". Needs the session's firmware image. */
+  symbol?: string | null;
+};
+
+/**
+ * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
+ *
+ * On the wire the method's fields sit beside `summary`, `state` and `next` in one object.
+ */
+export type WatchpointsReply = {
+  /** Comparators free. */
+  free_slots: number;
+  /** Data watchpoint comparators on the core. */
+  hardware_slots: number;
+  /** Calls that would likely help next, most useful first. Callers may ignore them. */
+  next?: Next[];
+  /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
+  state?: State | null;
+  /** One or two plain sentences saying what happened, for people and agents alike. */
+  summary: string;
+  /** The watchpoints. */
+  watchpoints: WatchpointInfo[];
+};
+
 /** A 32-bit value: a hex string such as "0x02000000", or an integer. */
 export type Word = string | number;
 
@@ -2026,6 +2129,12 @@ export interface Methods {
   "breakpoint.clear": { params: BreakpointClear; result: ClearedReply };
   /** List breakpoints and free comparators. Tier: observe. */
   "breakpoint.list": { params: BreakpointList; result: BreakpointsReply };
+  /** Halt when memory is read or written: a data watchpoint. Tier: control. */
+  "watchpoint.set": { params: WatchpointSet; result: WatchpointInfoReply };
+  /** Clear one or all data watchpoints. Tier: control. */
+  "watchpoint.clear": { params: WatchpointClear; result: WatchpointsClearedReply };
+  /** List data watchpoints and free comparators. Tier: observe. */
+  "watchpoint.list": { params: WatchpointList; result: WatchpointsReply };
   /** Read memory by address or symbol, bounded. Tier: observe. */
   "mem.read": { params: MemRead; result: MemDataReply };
   /** Write memory as hex bytes or words. Tier: control. */
@@ -2100,6 +2209,9 @@ export const METHOD_INFO: Record<MethodName, { tier: Tier; summary: string; idem
   "breakpoint.set": { tier: "control", summary: "Set a breakpoint by function, file:line or address.", idempotent: false },
   "breakpoint.clear": { tier: "control", summary: "Clear one, some or all breakpoints.", idempotent: true },
   "breakpoint.list": { tier: "observe", summary: "List breakpoints and free comparators.", idempotent: true },
+  "watchpoint.set": { tier: "control", summary: "Halt when memory is read or written: a data watchpoint.", idempotent: true },
+  "watchpoint.clear": { tier: "control", summary: "Clear one or all data watchpoints.", idempotent: true },
+  "watchpoint.list": { tier: "observe", summary: "List data watchpoints and free comparators.", idempotent: true },
   "mem.read": { tier: "observe", summary: "Read memory by address or symbol, bounded.", idempotent: true },
   "mem.write": { tier: "control", summary: "Write memory as hex bytes or words.", idempotent: true },
   "var.inspect": { tier: "observe", summary: "Evaluate a variable expression with types.", idempotent: true },
