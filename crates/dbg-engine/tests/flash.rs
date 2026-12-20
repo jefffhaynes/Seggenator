@@ -146,6 +146,106 @@ async fn flashing_without_reset_leaves_the_core_halted() {
     assert_eq!(read, data[..64]);
 }
 
+/// A system reset of the RP2040 resets only its cores: DMA channels and the watchdog the
+/// firmware started keep running. The driver stops them before calling the boot ROM.
+#[tokio::test]
+async fn rp2040_flashing_stops_dma_and_the_watchdog_first() {
+    let engine = engine();
+    let mut chip = Rp2040Sim::new();
+    // ENABLE and PAUSE_DBG0, with some time left.
+    chip.watchdog_ctrl = (1 << 30) | (1 << 25) | 0x1000;
+    // Channel 3 is transferring; channel 7 is enabled and waiting for its trigger.
+    chip.dma_ctrl[3] = 1 | (1 << 24);
+    chip.dma_ctrl[7] = 1;
+    let (sim, session) = open(&engine, SimChip::Rp2040(chip)).await;
+    let data = pattern(8192);
+    session
+        .flash(
+            FlashImage::from_bin(0x1000_0000, data.clone()),
+            FlashOptions::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    match sim.sim.lock().chip() {
+        SimChip::Rp2040(chip) => {
+            assert!(chip.misuse.is_empty(), "{:?}", chip.misuse);
+            assert_eq!(chip.watchdog_ctrl & (1 << 30), 0, "the watchdog is off");
+            assert_eq!(
+                chip.watchdog_ctrl & (1 << 25),
+                1 << 25,
+                "other bits are kept"
+            );
+            assert!(chip.dma_ctrl.iter().all(|&c| c & (1 | (1 << 24)) == 0));
+            assert_eq!(chip.flash.bytes(0x1000_0000, data.len()), data);
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// The nRF52 watchdog cannot be stopped once started, and survives the soft reset before
+/// flashing. Started by the firmware to keep counting while the CPU is halted, with a
+/// 500 ms timeout, it would run out several times while 16 pages are erased (85 ms each)
+/// and programmed; the driver keeps reloading it instead.
+#[tokio::test]
+async fn nrf52_flashing_keeps_a_running_watchdog_reloaded() {
+    let engine = engine();
+    let mut chip = Nrf52Sim::nrf52840();
+    // CRV for 500 ms, RR0 and RR1 enabled, CONFIG.HALT and CONFIG.SLEEP set to run.
+    chip.wdt.start(16_383, 0b11, (1 << 3) | 1);
+    let (sim, session) = open(&engine, SimChip::Nrf52(chip)).await;
+    let image = |seed: usize| {
+        let data: Vec<u8> = (0..64 * 1024).map(|i| (i * 7 + seed) as u8).collect();
+        FlashImage::from_bin(0, data)
+    };
+    session
+        .flash(image(1), FlashOptions::default(), None)
+        .await
+        .unwrap();
+    // The second image differs everywhere, so every page is erased first.
+    let report = session
+        .flash(image(2), FlashOptions::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(report.sectors_erased, 16);
+    match sim.sim.lock().chip() {
+        SimChip::Nrf52(chip) => {
+            assert_eq!(chip.wdt.timeouts, 0, "the watchdog ran out");
+            assert!(chip.wdt.reloads > 16);
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// A watchdog timeout too short to keep reloaded between two flash operations is
+/// refused before anything is erased, with advice.
+#[tokio::test]
+async fn nrf52_flashing_refuses_a_watchdog_too_quick_to_feed() {
+    let engine = engine();
+    let mut chip = Nrf52Sim::nrf52840();
+    // CRV for 100 ms.
+    chip.wdt.start(3_276, 0b1, 0);
+    let (sim, session) = open(&engine, SimChip::Nrf52(chip)).await;
+    let err = session
+        .flash(
+            FlashImage::from_bin(0, pattern(4096)),
+            FlashOptions::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "flash", "{err}");
+    assert!(err.to_string().contains("100 ms"), "{err}");
+    assert!(err.to_string().contains("power-cycle"), "{err}");
+    match sim.sim.lock().chip() {
+        SimChip::Nrf52(chip) => {
+            assert!(chip.flash.erases.is_empty());
+            assert_eq!(chip.flash.words_programmed, 0);
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[tokio::test]
 async fn guarded_ranges_in_an_image_need_confirmation() {
     let engine = engine();

@@ -603,6 +603,11 @@ pub struct FlashReport {
     /// reset handler begins at.
     #[serde(default)]
     pub entry: Option<u64>,
+    /// `reset_after` was asked for but not done, because a reset would close the chip's
+    /// debug access (the STM32N6): the cores were left halted where the flash routines
+    /// stopped.
+    #[serde(default)]
+    pub reset_skipped: bool,
 }
 
 /// Something that happened.

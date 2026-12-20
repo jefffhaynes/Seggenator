@@ -8,9 +8,11 @@
 //! - [`Stm32F4Sim`]: STM32F4 `DBGMCU_IDCODE`, the flash-size register and the FLASH
 //!   interface (key unlock, sector and mass erase, 32-bit parallelism programming).
 //! - [`Nrf52Sim`]: nRF52 FICR and the NVMC (`CONFIG`, page erase, `ERASEALL`,
-//!   `ERASEUICR`), with code flash and UICR.
+//!   `ERASEUICR`), with code flash and UICR, and the watchdog ([`SimWdt`]), which keeps
+//!   simulated time by the NVMC's erase and write times.
 //! - [`Rp2040Sim`]: RP2040 `CHIP_ID`, a multi-drop debug port, a boot ROM function table
-//!   whose flash functions run natively, and an external QSPI flash behind XIP.
+//!   whose flash functions run natively, an external QSPI flash behind XIP, and the
+//!   watchdog's and DMA channels' control registers, which a system reset leaves alone.
 //! - [`SimChip::Stm32N6`]: the STM32N6 debug port (DPv2 with `TARGETID`) and its access
 //!   ports: an APB-AP first, the Cortex-M55 behind access port 1. Memory is plain RAM.
 
@@ -411,7 +413,91 @@ pub struct Nrf52Sim {
     pub uicr: SimFlash,
     /// Writes to flash or UICR that the NVMC ignored because writing was not enabled.
     pub ignored_writes: u32,
+    /// The watchdog.
+    pub wdt: SimWdt,
     config: u32,
+}
+
+/// The nRF52 watchdog, as far as flashing needs it: started by the firmware, reloaded
+/// through its reload request registers, and counting simulated time, which only NVMC
+/// operations take: 85 ms for a page or UICR erase, made by the debugger with the CPU
+/// halted, and 41 us for a word write, made by the flash copy routine with the CPU
+/// running. A soft reset does not stop it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SimWdt {
+    /// `RUNSTATUS`.
+    pub running: bool,
+    /// `CRV`: it times out after `CRV + 1` cycles of a 32.768 kHz clock.
+    pub crv: u32,
+    /// `RREN`: the reload request registers that must all be written to reload it.
+    pub rren: u32,
+    /// `CONFIG`: bit 3 (`HALT`) set keeps it counting while the CPU is halted.
+    pub config: u32,
+    /// Reloads.
+    pub reloads: u32,
+    /// Times it ran out, each of which would have reset the chip.
+    pub timeouts: u32,
+    elapsed_us: u64,
+    requested: u32,
+}
+
+impl SimWdt {
+    const RUNSTATUS: u32 = 0x4001_0400;
+    const CRV: u32 = 0x4001_0504;
+    const RREN: u32 = 0x4001_0508;
+    const CONFIG: u32 = 0x4001_050C;
+    const RR0: u32 = 0x4001_0600;
+    const RELOAD: u32 = 0x6E52_4635;
+
+    /// Starts it, as firmware would.
+    pub fn start(&mut self, crv: u32, rren: u32, config: u32) {
+        *self = Self {
+            running: true,
+            crv,
+            rren,
+            config,
+            ..Self::default()
+        };
+    }
+
+    fn read(&self, address: u32) -> Option<u32> {
+        match address {
+            Self::RUNSTATUS => Some(u32::from(self.running)),
+            Self::CRV => Some(self.crv),
+            Self::RREN => Some(self.rren),
+            Self::CONFIG => Some(self.config),
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, address: u32, value: u32) -> bool {
+        if !(Self::RR0..Self::RR0 + 32).contains(&address) {
+            return false;
+        }
+        if self.running && value == Self::RELOAD {
+            self.requested |= 1 << ((address - Self::RR0) / 4);
+            if self.requested & self.rren == self.rren {
+                self.requested = 0;
+                self.elapsed_us = 0;
+                self.reloads += 1;
+            }
+        }
+        true
+    }
+
+    /// Lets `us` microseconds pass, which count while the CPU runs, and while it is
+    /// halted if `CONFIG.HALT` says so.
+    fn pass(&mut self, us: u64, cpu_halted: bool) {
+        if !self.running || (cpu_halted && self.config & (1 << 3) == 0) {
+            return;
+        }
+        self.elapsed_us += us;
+        let timeout_us = (u64::from(self.crv) + 1) * 1_000_000 / 32_768;
+        if self.elapsed_us >= timeout_us {
+            self.timeouts += 1;
+            self.elapsed_us = 0;
+        }
+    }
 }
 
 impl Nrf52Sim {
@@ -441,6 +527,7 @@ impl Nrf52Sim {
             flash: SimFlash::new(0, flash_kib * 1024),
             uicr: SimFlash::new(0x1000_1000, 0x1000),
             ignored_writes: 0,
+            wdt: SimWdt::default(),
             config: 0,
         }
     }
@@ -462,7 +549,7 @@ impl Nrf52Sim {
             Self::CONFIG => Some(self.config),
             a if self.flash.contains(a) => Some(self.flash.word(a)),
             a if self.uicr.contains(a) => Some(self.uicr.word(a)),
-            _ => None,
+            a => self.wdt.read(a),
         }
     }
 
@@ -473,6 +560,7 @@ impl Nrf52Sim {
             Self::ERASEPAGE if erase_enabled => {
                 if self.flash.contains(value) && value.is_multiple_of(Self::PAGE) {
                     self.flash.erase(value, Self::PAGE);
+                    self.wdt.pass(85_000, true);
                 }
             }
             Self::ERASEALL if erase_enabled && value & 1 != 0 => {
@@ -481,6 +569,7 @@ impl Nrf52Sim {
             }
             Self::ERASEUICR if erase_enabled && value & 1 != 0 => {
                 self.uicr.erase(self.uicr.base, self.uicr.size);
+                self.wdt.pass(85_000, true);
             }
             Self::ERASEPAGE | Self::ERASEALL | Self::ERASEUICR => {}
             a if self.flash.contains(a) || self.uicr.contains(a) => {
@@ -488,11 +577,13 @@ impl Nrf52Sim {
                     self.ignored_writes += 1;
                 } else if self.flash.contains(a) {
                     self.flash.program(a, value);
+                    self.wdt.pass(41, false);
                 } else {
                     self.uicr.program(a, value);
+                    self.wdt.pass(41, false);
                 }
             }
-            _ => return false,
+            a => return self.wdt.write(a, value),
         }
         true
     }
@@ -525,6 +616,11 @@ pub struct Rp2040Sim {
     /// Calls the real boot ROM would not have carried out, or reads that would have
     /// returned garbage, described in words. A correct driver leaves this empty.
     pub misuse: Vec<String>,
+    /// The watchdog's `CTRL`: bit 30 (`ENABLE`) set means it is counting.
+    pub watchdog_ctrl: u32,
+    /// Each DMA channel's `CTRL`: bit 0 (`EN`) set means it may transfer, bit 24 (`BUSY`)
+    /// that a transfer is under way.
+    pub dma_ctrl: [u32; 12],
     connected: bool,
 }
 
@@ -560,7 +656,40 @@ impl Rp2040Sim {
             xip: XipState::Xip,
             rom_calls: Vec::new(),
             misuse: Vec::new(),
+            watchdog_ctrl: 0,
+            dma_ctrl: [0; 12],
             connected: false,
+        }
+    }
+
+    const WATCHDOG_CTRL: u32 = 0x4005_8000;
+    const DMA_BASE: u32 = 0x5000_0000;
+    const DMA_CHAN_ABORT: u32 = 0x5000_0444;
+    const DMA_EN: u32 = 1;
+    const DMA_BUSY: u32 = 1 << 24;
+
+    /// The DMA channel whose control register (`CTRL_TRIG` or one of its aliases
+    /// `AL1_CTRL`, `AL2_CTRL`, `AL3_CTRL`) is at `address`.
+    fn dma_ctrl_channel(address: u32) -> Option<usize> {
+        let offset = address.checked_sub(Self::DMA_BASE)?;
+        let channel = (offset / 0x40) as usize;
+        (channel < 12 && matches!(offset % 0x40, 0x0C | 0x10 | 0x20 | 0x30)).then_some(channel)
+    }
+
+    /// Records what would go wrong if a boot ROM flash function ran now.
+    fn check_quiet(&mut self, function: &str) {
+        if self.watchdog_ctrl & (1 << 30) != 0 {
+            self.misuse.push(format!(
+                "{function} ran with the watchdog counting, which can reset the chip part way"
+            ));
+        }
+        for (channel, ctrl) in self.dma_ctrl.iter().enumerate() {
+            if ctrl & Self::DMA_EN != 0 && ctrl & Self::DMA_BUSY != 0 {
+                self.misuse.push(format!(
+                    "{function} ran with DMA channel {channel} transferring, which can write \
+                     over RAM the driver uses"
+                ));
+            }
         }
     }
 
@@ -589,6 +718,12 @@ impl Rp2040Sim {
         match address {
             0..=0x3FFF => Some(self.rom(address)),
             Self::CHIP_ID => Some(0x2000_2927),
+            Self::WATCHDOG_CTRL => Some(self.watchdog_ctrl),
+            // Aborts finish at once.
+            Self::DMA_CHAN_ABORT => Some(0),
+            a if Self::dma_ctrl_channel(a).is_some() => {
+                Self::dma_ctrl_channel(a).map(|channel| self.dma_ctrl[channel])
+            }
             a if (Self::XIP_BASE..Self::XIP_BASE + 0x0100_0000).contains(&a) => {
                 if self.xip == XipState::Commands {
                     self.misuse.push(format!(
@@ -603,14 +738,49 @@ impl Rp2040Sim {
         }
     }
 
-    fn write(&mut self, address: u32, _value: u32) -> bool {
-        // The ROM and the XIP window ignore writes.
-        address < 0x4000 || (Self::XIP_BASE..Self::XIP_BASE + 0x0100_0000).contains(&address)
+    fn write(&mut self, address: u32, value: u32) -> bool {
+        match address {
+            Self::WATCHDOG_CTRL => {
+                if value & (1 << 31) != 0 {
+                    self.misuse
+                        .push("the watchdog was triggered, which resets the chip".into());
+                }
+                self.watchdog_ctrl = value & !(1 << 31);
+            }
+            Self::DMA_CHAN_ABORT => {
+                for channel in (0..12).filter(|c| value & (1 << c) != 0) {
+                    if self.dma_ctrl[channel] & Self::DMA_EN != 0 {
+                        self.misuse.push(format!(
+                            "DMA channel {channel} was aborted while still enabled"
+                        ));
+                    }
+                    self.dma_ctrl[channel] &= !Self::DMA_BUSY;
+                }
+            }
+            a if Self::dma_ctrl_channel(a).is_some() => {
+                let channel = Self::dma_ctrl_channel(a).expect("checked");
+                // BUSY is read-only.
+                let busy = self.dma_ctrl[channel] & Self::DMA_BUSY;
+                self.dma_ctrl[channel] = (value & !Self::DMA_BUSY) | busy;
+            }
+            // The ROM and the XIP window ignore writes.
+            a => {
+                return a < 0x4000 || (Self::XIP_BASE..Self::XIP_BASE + 0x0100_0000).contains(&a);
+            }
+        }
+        true
     }
 
     fn call(&mut self, pc: u32, args: [u32; 4], ram: &BTreeMap<u32, u32>) -> Option<u32> {
         let &(name, _) = Self::FUNCTIONS.iter().find(|&&(_, f)| f & !1 == pc & !1)?;
         self.rom_calls.push(name.to_owned());
+        if matches!(name, "RE" | "RP") {
+            self.check_quiet(if name == "RE" {
+                "flash_range_erase"
+            } else {
+                "flash_range_program"
+            });
+        }
         let [a0, a1, a2, _] = args;
         let in_commands = self.xip == XipState::Commands;
         match name {

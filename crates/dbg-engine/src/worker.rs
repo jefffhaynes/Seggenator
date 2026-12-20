@@ -78,6 +78,8 @@ pub(crate) struct Context {
 
 /// `BKPT #0`, the instruction a software breakpoint writes.
 const BKPT: u16 = 0xBE00;
+/// `BKPT 0xAB`: a semihosting call, with the operation in R0 and its argument in R1.
+const SEMIHOSTING_BKPT: u16 = 0xBEAB;
 
 /// Whether a Thumb halfword is a `BKPT` instruction (any immediate).
 fn is_bkpt(halfword: u16) -> bool {
@@ -471,6 +473,7 @@ impl Context {
         track.run = RunState::Halted;
         track.reason = Some(reason);
         track.pc = Some(u64::from(pc));
+        self.rearm_restored_soft_breakpoints();
         if notify {
             self.emit(EventKind::Halted {
                 core: CoreId(index as u8),
@@ -549,6 +552,11 @@ impl Context {
     /// breakpoint is stepped over with its comparator disabled, and a software one with
     /// the original instruction put back for the step. A `BKPT` instruction in the
     /// firmware itself would halt again every time it ran, so PC moves past it.
+    ///
+    /// Semihosting calls (`BKPT 0xAB`) are not serviced: one is moved past with R0, its
+    /// result, set to -1, which semihosting calls return when they fail. Left as it was,
+    /// R0 would still hold the operation number, which the firmware would take for a
+    /// result, such as a valid file handle from `SYS_OPEN`.
     fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
         let Some(pc) = self.cores[index].pc else {
             return Ok(false);
@@ -581,8 +589,14 @@ impl Context {
             .target
             .memory()
             .and_then(|mut m| m.read_bytes(pc, &mut at_pc));
-        if read.is_ok() && is_bkpt(u16::from_le_bytes(at_pc)) {
-            self.with_core(index, |c| c.write_core_reg(CoreRegister::Pc, pc as u32 + 2))?;
+        let instruction = u16::from_le_bytes(at_pc);
+        if read.is_ok() && is_bkpt(instruction) {
+            self.with_core(index, |c| {
+                if instruction == SEMIHOSTING_BKPT {
+                    c.write_core_reg(CoreRegister::R0, u32::MAX)?;
+                }
+                c.write_core_reg(CoreRegister::Pc, pc as u32 + 2)
+            })?;
             return Ok(true);
         }
         Ok(false)
@@ -934,12 +948,52 @@ impl Context {
         }
     }
 
+    /// Checks software breakpoints after the firmware ran, which may have written over
+    /// their `BKPT`s: start-up code copies functions that run from RAM into place after
+    /// every reset. A breakpoint whose original instruction was written back is armed
+    /// again. One whose halfword now holds anything else is forgotten, since it no longer
+    /// marks the instruction it was set on, and writing a `BKPT` there could corrupt
+    /// data. Best effort: memory that cannot be read or written is left alone.
+    fn rearm_restored_soft_breakpoints(&mut self) {
+        let breakpoints: Vec<(u64, u16)> = self
+            .soft_breakpoints
+            .iter()
+            .map(|(&a, &o)| (a, o))
+            .collect();
+        for (address, original) in breakpoints {
+            let Ok(mut memory) = self.target.memory() else {
+                return;
+            };
+            let mut now = [0u8; 2];
+            if memory.read_bytes(address, &mut now).is_err() {
+                continue;
+            }
+            let now = u16::from_le_bytes(now);
+            if now == BKPT {
+                continue;
+            }
+            if now == original {
+                let _ = memory.write_bytes(address, &BKPT.to_le_bytes());
+            } else {
+                self.soft_breakpoints.remove(&address);
+            }
+        }
+    }
+
     /// Shows the original instructions in place of software breakpoints in `data`, read
-    /// from `address`.
+    /// from `address`. A halfword read whole that no longer holds a `BKPT` (the firmware
+    /// wrote over it while running) is shown as it is.
     fn hide_soft_breakpoints(&self, address: u64, data: &mut [u8]) {
         let len = data.len() as u64;
         let first = address.saturating_sub(1);
         for (&at, &original) in self.soft_breakpoints.range(first..address + len) {
+            let whole = at >= address && at + 2 <= address + len;
+            if whole {
+                let offset = (at - address) as usize;
+                if u16::from_le_bytes([data[offset], data[offset + 1]]) != BKPT {
+                    continue;
+                }
+            }
             let bytes = original.to_le_bytes();
             for (offset, i) in halfword_overlap(address, len, at) {
                 data[offset] = bytes[i];
@@ -1223,7 +1277,9 @@ impl Context {
     // Flash.
 
     /// Programs `image`: checks it against the guarded ranges, resets the chip and halts
-    /// every core, runs the chip's flash driver and resets as asked.
+    /// every core, runs the chip's flash driver and resets as asked. Chips that a reset
+    /// would lock out (see [`dbg_core::chips::resets_close_debug`]) are halted instead of
+    /// reset, before and after.
     pub fn flash(
         &mut self,
         image: &FlashImage,
@@ -1278,7 +1334,14 @@ impl Context {
         // watchdog counting, the MPU on, the flash controller locked or busy, the caches
         // on, or the core in a handler or unprivileged, and any of these can make the
         // flash routines fault, fail or be cut off by a reset part way through.
-        self.reset(ResetKind::Halt, None)?;
+        //
+        // A chip that a reset would lock out is only halted. Its "reset" restarts a
+        // program in RAM instead (see `reset`), which is no help here: the flash routines
+        // are about to overwrite RAM, and with no program in RAM it fails outright.
+        let resets_close_debug = dbg_core::chips::resets_close_debug(&description);
+        if !resets_close_debug {
+            self.reset(ResetKind::Halt, None)?;
+        }
         // Nothing may run from flash while it changes.
         for index in 0..self.cores.len() {
             self.halt(CoreId(index as u8))?;
@@ -1321,7 +1384,11 @@ impl Context {
         self.publish();
         let outcome = result.map_err(|e| self.convert(e))?;
         observed?;
-        if let Some(kind) = options.reset_after {
+        // A chip that a reset would lock out stays halted: a real reset would close its
+        // debug access, and restarting whatever program was in RAM would run it over RAM
+        // the flash routines have just used.
+        let reset_skipped = options.reset_after.is_some() && resets_close_debug;
+        if let Some(kind) = options.reset_after.filter(|_| !reset_skipped) {
             self.reset(kind, None)?;
         }
         Ok(FlashReport {
@@ -1332,6 +1399,7 @@ impl Context {
             elapsed_ms: started.elapsed().as_millis() as u64,
             in_ram: false,
             entry: None,
+            reset_skipped,
         })
     }
 
@@ -1408,6 +1476,7 @@ impl Context {
             elapsed_ms: started.elapsed().as_millis() as u64,
             in_ram: true,
             entry,
+            reset_skipped: false,
         })
     }
 

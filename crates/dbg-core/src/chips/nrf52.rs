@@ -10,6 +10,13 @@
 //! the driver runs the copy routine of [`crate::flash::stub`], which waits for `READY`
 //! between words. Some nRF52 engineering samples fail NVMC operations started by the
 //! debugger while the CPU runs (erratum 184), so the core is halted first.
+//!
+//! The watchdog (`WDT` at `0x4001_0000`: `RUNSTATUS` at `+0x400`, `CRV` at `+0x504`,
+//! `RREN` at `+0x508`, reload requests `RR[n]` from `+0x600`) cannot be stopped once
+//! started, and a soft reset leaves it running. When the firmware left it running, the
+//! driver reloads it before each page erase, each program call and each sector read, so
+//! that it does not reset the chip part way through: it counts while the copy routine
+//! runs, and also while the CPU is halted if the firmware set `CONFIG.HALT` to run.
 
 use std::time::Duration;
 
@@ -35,6 +42,15 @@ const NVMC_CONFIG: u32 = 0x4001_E504;
 const NVMC_ERASEPAGE: u32 = 0x4001_E508;
 const NVMC_ERASEALL: u32 = 0x4001_E50C;
 const NVMC_ERASEUICR: u32 = 0x4001_E514;
+
+const WDT_RUNSTATUS: u32 = 0x4001_0400;
+const WDT_CRV: u32 = 0x4001_0504;
+const WDT_RREN: u32 = 0x4001_0508;
+const WDT_RR0: u32 = 0x4001_0600;
+/// The value a reload request register takes to count as written.
+const WDT_RELOAD: u32 = 0x6E52_4635;
+/// Frequency of the clock the watchdog counts.
+const WDT_CLOCK_HZ: u64 = 32_768;
 
 const CONFIG_READ: u32 = 0;
 const CONFIG_WRITE: u32 = 1;
@@ -170,6 +186,10 @@ fn describe(part: u32, flash_size: u32, ram_kib: u32) -> Identity {
 const PAGE_ERASE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Writing a word takes up to 41 us, so 4 KiB takes up to 42 ms.
 const PROGRAM_TIMEOUT: Duration = Duration::from_millis(500);
+/// The shortest watchdog timeout the driver can keep reloaded: between two reloads come
+/// at most one page erase (up to 85 ms) or one program call (up to 42 ms), plus the
+/// debug link's latency.
+const WATCHDOG_MIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The nRF52 flash driver. See the [module docs](self).
 #[derive(Debug)]
@@ -177,12 +197,64 @@ pub struct Nrf52Flash {
     workspace: Workspace,
     /// Code flash size in bytes.
     size: u32,
+    /// When the watchdog is running: the reload request registers (`RREN`) that must all
+    /// be written to reload it.
+    watchdog: Option<u32>,
 }
 
 impl Nrf52Flash {
     /// A driver for `size` bytes of code flash, using RAM at `workspace`.
     pub fn new(workspace: Workspace, size: u32) -> Self {
-        Self { workspace, size }
+        Self {
+            workspace,
+            size,
+            watchdog: None,
+        }
+    }
+
+    /// Finds out whether the watchdog is running and, if so, whether it can be kept
+    /// reloaded; reloads it if it is.
+    fn check_watchdog(&mut self, mem: &mut dyn MemoryAccess) -> Result<()> {
+        self.watchdog = None;
+        if mem.read_u32(u64::from(WDT_RUNSTATUS))? & 1 == 0 {
+            return Ok(());
+        }
+        let crv = mem.read_u32(u64::from(WDT_CRV))?;
+        let requests = mem.read_u32(u64::from(WDT_RREN))? & 0xFF;
+        // It times out after CRV + 1 cycles of its 32.768 kHz clock.
+        let timeout = Duration::from_micros((u64::from(crv) + 1) * 1_000_000 / WDT_CLOCK_HZ);
+        let stuck = "Once started, it keeps running through the soft reset before flashing; \
+                     power-cycle the board and attach under reset (connect: reset_halt), so \
+                     that the firmware cannot start it, then flash again";
+        if requests == 0 {
+            return Err(Error::Flash(format!(
+                "the nRF52's watchdog is running with no reload request register enabled, so \
+                 it cannot be kept from resetting the chip part way through flashing. {stuck}"
+            )));
+        }
+        if timeout < WATCHDOG_MIN_TIMEOUT {
+            return Err(Error::Flash(format!(
+                "the nRF52's watchdog is running with a timeout of {} ms, too short to keep \
+                 it reloaded while flash is erased and programmed (at least {} ms is \
+                 needed). {stuck}",
+                timeout.as_millis(),
+                WATCHDOG_MIN_TIMEOUT.as_millis()
+            )));
+        }
+        self.watchdog = Some(requests);
+        self.reload_watchdog(mem)
+    }
+
+    /// Reloads the watchdog, if it is running, by writing every enabled reload request
+    /// register.
+    fn reload_watchdog(&self, mem: &mut dyn MemoryAccess) -> Result<()> {
+        let Some(requests) = self.watchdog else {
+            return Ok(());
+        };
+        for n in (0..8).filter(|n| requests & (1 << n) != 0) {
+            mem.write_u32(u64::from(WDT_RR0 + 4 * n), WDT_RELOAD)?;
+        }
+        Ok(())
     }
 
     fn wait_ready(&self, mem: &mut dyn MemoryAccess, what: &str) -> Result<()> {
@@ -198,6 +270,7 @@ impl Nrf52Flash {
             return self.erase_uicr(mem);
         }
         if page < self.size {
+            self.reload_watchdog(mem)?;
             mem.write_u32(u64::from(NVMC_ERASEPAGE), page)?;
         } else {
             return Err(Error::Flash(format!(
@@ -216,6 +289,7 @@ impl Nrf52Flash {
     /// allows between erases. Called, and returns, in erase mode.
     fn erase_uicr(&self, mem: &mut dyn MemoryAccess) -> Result<()> {
         let approtect = mem.read_u32(u64::from(UICR_APPROTECT))?;
+        self.reload_watchdog(mem)?;
         mem.write_u32(u64::from(NVMC_ERASEUICR), 1)?;
         self.wait_ready(mem, "erase of the UICR")?;
         if approtect == u32::MAX {
@@ -241,6 +315,7 @@ impl FlashDriver for Nrf52Flash {
 
     fn begin(&mut self, mem: &mut dyn MemoryAccess) -> Result<()> {
         flash::halt(mem)?;
+        self.check_watchdog(mem)?;
         self.wait_ready(mem, "the NVMC to be ready")?;
         mem.write_block_u32(u64::from(self.workspace.code), &stub::CODE)
     }
@@ -265,6 +340,7 @@ impl FlashDriver for Nrf52Flash {
         let ws = self.workspace;
         mem.write_bytes(u64::from(ws.buffer), data)?;
         self.config(mem, CONFIG_WRITE)?;
+        self.reload_watchdog(mem)?;
         let called = flash::call_function(
             mem,
             ws.code + stub::COPY_WAIT_SET,
@@ -279,6 +355,10 @@ impl FlashDriver for Nrf52Flash {
 
     fn end(&mut self, mem: &mut dyn MemoryAccess) -> Result<()> {
         self.config(mem, CONFIG_READ)
+    }
+
+    fn keep_alive(&mut self, mem: &mut dyn MemoryAccess) -> Result<()> {
+        self.reload_watchdog(mem)
     }
 }
 
