@@ -34,6 +34,15 @@ const FLASH_SR: u32 = 0x4002_3C0C;
 const FLASH_CR: u32 = 0x4002_3C10;
 const FLASH_OPTCR: u32 = 0x4002_3C14;
 
+/// `DBGMCU_APB1_FZ`: peripherals that stop while the core is halted.
+const DBGMCU_APB1_FZ: u32 = 0xE004_2008;
+const DBG_WWDG_STOP: u32 = 1 << 11;
+const DBG_IWDG_STOP: u32 = 1 << 12;
+/// `IWDG_KR`: writing `IWDG_RELOAD` restarts the independent watchdog's countdown. It
+/// does nothing to a watchdog that is not running.
+const IWDG_KR: u32 = 0x4000_3000;
+const IWDG_RELOAD: u32 = 0xAAAA;
+
 const KEY1: u32 = 0x4567_0123;
 const KEY2: u32 = 0xCDEF_89AB;
 
@@ -423,6 +432,15 @@ impl FlashDriver for Stm32F4Flash {
 
     fn begin(&mut self, mem: &mut dyn MemoryAccess) -> Result<()> {
         flash::halt(mem)?;
+        // A watchdog started by the option bytes (hardware watchdog) runs from reset, and
+        // one started by firmware runs until the next reset. Stop both while the core is
+        // halted, so that the host's work between flash routines does not count; the
+        // routines themselves reload the independent watchdog before each run.
+        let fz = mem.read_u32(u64::from(DBGMCU_APB1_FZ))?;
+        mem.write_u32(
+            u64::from(DBGMCU_APB1_FZ),
+            fz | DBG_WWDG_STOP | DBG_IWDG_STOP,
+        )?;
         self.wait_idle(mem, SECTOR_ERASE_TIMEOUT, "the previous flash operation")
             .or_else(|e| match e {
                 // Leftover error flags are cleared below; only a busy controller matters.
@@ -483,6 +501,10 @@ impl FlashDriver for Stm32F4Flash {
         let ws = self.workspace;
         mem.write_bytes(u64::from(ws.buffer), data)?;
         mem.write_u32(u64::from(FLASH_CR), CR_PG | CR_PSIZE_X32)?;
+        // The core runs while the routine programs, so the watchdog counts: give it its
+        // full timeout (at least 512 ms with the reset prescaler) for the 16 ms or so the
+        // routine takes.
+        mem.write_u32(u64::from(IWDG_KR), IWDG_RELOAD)?;
         let called = flash::call_function(
             mem,
             ws.code + stub::COPY_WAIT_CLEAR16,

@@ -224,6 +224,33 @@ fn nrf52_programs_pages_and_uicr() {
 }
 
 #[test]
+fn nrf52_writes_approtect_back_first_after_erasing_the_uicr() {
+    let (sim, mut target) = attach(SimChip::Nrf52(Nrf52Sim::nrf52840()));
+    let approtect = [0x5A, 0xFF, 0xFF, 0xFF];
+    match sim.lock().chip_mut() {
+        SimChip::Nrf52(chip) => chip.uicr.load(0x1000_1208, &approtect),
+        _ => unreachable!(),
+    }
+    let nrffw = 0x000F_4000u32.to_le_bytes();
+    program(
+        &mut target,
+        &[(0x1000_1014, &nrffw)],
+        ProgramOptions::default(),
+    )
+    .unwrap();
+    let chip = nrf52(&sim);
+    assert_eq!(chip.uicr.erases, [(0x1000_1000, 0x1000)]);
+    // Nothing else is written between the erase and the rewrite of APPROTECT.
+    assert_eq!(
+        chip.uicr.program_log.first(),
+        Some(&(0x1000_1208, u32::from_le_bytes(approtect)))
+    );
+    assert_eq!(chip.uicr.bytes(0x1000_1208, 4), approtect);
+    assert_eq!(chip.uicr.bytes(0x1000_1014, 4), nrffw);
+    assert_eq!(chip.ignored_writes, 0);
+}
+
+#[test]
 fn rp2040_is_reached_over_multidrop_and_identified() {
     let (_, target) = attach(SimChip::Rp2040(Rp2040Sim::new()));
     let d = target.description();

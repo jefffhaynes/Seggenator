@@ -209,7 +209,7 @@ impl Context {
     /// run unless the session was opened to leave them halted, and turns halting debug off
     /// so that a later fault or `BKPT` does not freeze a board with no debugger attached.
     /// Best effort: a target that no longer answers is still let go.
-    fn detach(&mut self) {
+    pub(crate) fn detach(&mut self) {
         if std::mem::take(&mut self.held_in_reset) {
             let _ = self.target.probe().set_reset(false);
         }
@@ -856,8 +856,8 @@ impl Context {
 
     // Flash.
 
-    /// Programs `image`: checks it against the guarded ranges, halts every core, runs the
-    /// chip's flash driver and resets as asked.
+    /// Programs `image`: checks it against the guarded ranges, resets the chip and halts
+    /// every core, runs the chip's flash driver and resets as asked.
     pub fn flash(
         &mut self,
         image: &FlashImage,
@@ -907,6 +907,12 @@ impl Context {
                 description.name
             )));
         };
+        // Start from a reset that halts core 0 on its first instruction, before any
+        // firmware runs, as other flash tools do. Firmware that ran before can leave a
+        // watchdog counting, the MPU on, the flash controller locked or busy, the caches
+        // on, or the core in a handler or unprivileged, and any of these can make the
+        // flash routines fault, fail or be cut off by a reset part way through.
+        self.reset(ResetKind::Halt)?;
         // Nothing may run from flash while it changes.
         for index in 0..self.cores.len() {
             self.halt(CoreId(index as u8))?;

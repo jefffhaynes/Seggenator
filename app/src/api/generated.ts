@@ -630,7 +630,7 @@ export type FaultRegisters = {
   sfsr?: Word | null;
 };
 
-/** Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program. The cores stay halted afterwards, since the firmware may be gone. */
+/** Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program, and resets the chip first as it does. The cores stay halted afterwards, since the firmware may be gone. */
 export type FlashErase = {
   /** Start of the range to erase, such as "0x08004000". */
   address?: Addr | null;
@@ -678,7 +678,7 @@ export type FlashOutcomeReply = {
   verified?: boolean | null;
 };
 
-/** Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset. */
+/** Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. Before anything is erased, the chip is reset and halted on its first instruction, so no firmware runs while flash changes. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset. */
 export type FlashProgram = {
   /** Where a raw binary goes, such as "0x08000000". Only for raw binaries: ELF and Intel HEX files carry their own addresses. */
   base_address?: Addr | null;

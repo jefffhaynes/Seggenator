@@ -435,6 +435,9 @@ impl Engine {
                     leave_halted: options.leave_halted,
                 };
                 if let Err(e) = ctx.setup(&setup) {
+                    // Setup may have enabled halting debug, set vector catch or halted a
+                    // core before it failed; hand the board back to its firmware.
+                    ctx.detach();
                     let _ = ready_tx.send(Err(e));
                     return;
                 }

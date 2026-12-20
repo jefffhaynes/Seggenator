@@ -158,6 +158,8 @@ pub struct SimFlash {
     pub erases: Vec<(u32, u32)>,
     /// Number of words programmed.
     pub words_programmed: u64,
+    /// Words programmed as (address, value), in order.
+    pub program_log: Vec<(u32, u32)>,
 }
 
 impl SimFlash {
@@ -169,6 +171,7 @@ impl SimFlash {
             words: BTreeMap::new(),
             erases: Vec::new(),
             words_programmed: 0,
+            program_log: Vec::new(),
         }
     }
 
@@ -220,6 +223,7 @@ impl SimFlash {
             self.words.insert(address, word);
         }
         self.words_programmed += 1;
+        self.program_log.push((address, value));
     }
 }
 

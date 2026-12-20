@@ -179,6 +179,11 @@ const RESET_SETTLE: Duration = Duration::from_millis(10);
 
 impl<P: Probe> Target<P> {
     /// Connects through `probe`, finds the cores and identifies the chip.
+    ///
+    /// If any step fails, the board is let go as it was found before the error is
+    /// returned: a reset held for the connection is released, cores already found are
+    /// detached (so none is left halted), the debug power requests are withdrawn and the
+    /// probe disconnects.
     pub fn attach(mut probe: P, options: &AttachOptions) -> Result<Self> {
         if let Some(hz) = options.clock_hz {
             probe.set_clock(hz)?;
@@ -186,44 +191,72 @@ impl<P: Probe> Target<P> {
         if options.connect_under_reset {
             probe.set_reset(true)?;
         }
-        let mut dp = DebugPort::new(probe);
-        let (idr, selected) = chips::connect(&mut dp)?;
-        dp.power_up(POWER_UP_TIMEOUT)?;
         let mut target = Self {
-            dp,
+            dp: DebugPort::new(probe),
             description: TargetDescription {
                 name: String::new(),
                 family: None,
                 vendor: None,
-                dpidr: idr,
+                dpidr: DpIdr(0),
                 cores: Vec::new(),
                 memory: Vec::new(),
                 guarded: Vec::new(),
                 flash_algorithms: Vec::new(),
                 source: None,
             },
-            selected,
+            selected: None,
         };
+        match target.connect(options) {
+            Ok(()) => Ok(target),
+            Err(e) => {
+                target.abandon(options.connect_under_reset);
+                Err(e)
+            }
+        }
+    }
+
+    /// The steps of [`attach`](Self::attach) after the probe is set up.
+    fn connect(&mut self, options: &AttachOptions) -> Result<()> {
+        let (idr, selected) = chips::connect(&mut self.dp)?;
+        self.description.dpidr = idr;
+        self.selected = selected;
+        self.dp.power_up(POWER_UP_TIMEOUT)?;
         let definition = options.definition.as_deref();
-        if let Err(e) = target.find_cores(options.chip.as_deref(), definition) {
-            return Err(chips::explain_core_fault(&mut target, e));
+        if let Err(e) = self.find_cores(options.chip.as_deref(), definition) {
+            return Err(chips::explain_core_fault(self, e));
         }
         if options.connect_under_reset {
-            target.release_reset_halted()?;
+            self.release_reset_halted()?;
         }
         let identity = match definition {
-            Some(definition) => chips::identify_defined(&target, definition)?,
-            None => chips::identify(&mut target, options.chip.as_deref())?,
+            Some(definition) => chips::identify_defined(self, definition)?,
+            None => chips::identify(self, options.chip.as_deref())?,
         };
-        target.description.name = identity.name;
-        target.description.family = identity.family;
-        target.description.vendor = identity.vendor;
-        target.description.memory = identity.memory;
-        target.description.guarded = identity.guarded;
-        target.description.flash_algorithms = identity.flash_algorithms;
-        target.description.source = identity.source;
-        target.description.memory.sort_by_key(|region| region.start);
-        Ok(target)
+        self.description.name = identity.name;
+        self.description.family = identity.family;
+        self.description.vendor = identity.vendor;
+        self.description.memory = identity.memory;
+        self.description.guarded = identity.guarded;
+        self.description.flash_algorithms = identity.flash_algorithms;
+        self.description.source = identity.source;
+        self.description.memory.sort_by_key(|region| region.start);
+        Ok(())
+    }
+
+    /// Lets go of a target whose attach failed part way, ignoring further errors: the
+    /// target may be what failed.
+    fn abandon(&mut self, reset_held: bool) {
+        if reset_held {
+            let _ = self.dp.probe().set_reset(false);
+            std::thread::sleep(RESET_SETTLE);
+            let _ = self.dp.clear_sticky_errors();
+        }
+        if self.description.cores.is_empty() {
+            let _ = self.dp.power_down();
+        } else {
+            let _ = self.detach(false);
+        }
+        let _ = self.dp.probe().disconnect();
     }
 
     /// Wraps a debug port that is already connected and powered, with a known description.

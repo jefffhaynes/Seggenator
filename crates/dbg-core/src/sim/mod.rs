@@ -294,6 +294,16 @@ impl SimTarget {
         self.mem_write(address & !3, value);
     }
 
+    /// Whether the probe holds the reset line asserted.
+    pub fn reset_asserted(&self) -> bool {
+        self.reset_asserted
+    }
+
+    /// Whether the probe is connected to the target's debug port.
+    pub fn is_connected(&self) -> bool {
+        self.connected.is_some()
+    }
+
     /// Whether the simulated core is halted.
     pub fn is_halted(&self) -> bool {
         self.core.halted
