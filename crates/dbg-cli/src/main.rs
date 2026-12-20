@@ -2,6 +2,8 @@
 
 use std::process::ExitCode;
 
+mod rtt;
+
 use clap::{Parser, Subcommand};
 use dbg_core::discovery::{self, UsbDevice};
 use serde_json::json;
@@ -24,15 +26,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Live RTT on every channel, recorded and searchable.
+    Rtt(Box<rtt::RttArgs>),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::List { probes, json } => list(probes, json),
+        Command::List { probes, json } => list(probes, json)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|e| e.to_string()),
+        Command::Rtt(args) => rtt::run(*args),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("dbg: {e}");
             ExitCode::FAILURE

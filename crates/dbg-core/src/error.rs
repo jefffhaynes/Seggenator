@@ -56,6 +56,19 @@ pub enum Error {
     /// USB enumeration failed.
     #[error("USB: {0}")]
     Usb(String),
+    /// The probe, target or memory path does not support the operation.
+    #[error("not supported: {0}")]
+    Unsupported(&'static str),
+    /// No debug port answered: nothing is connected, the target is unpowered, or the wiring
+    /// or clock is wrong.
+    #[error("no debug port answered ({0})")]
+    NoTarget(&'static str),
+    /// The target or probe replied with something that contradicts the protocol.
+    #[error("target: {0}")]
+    Target(String),
+    /// Programming flash failed.
+    #[error("flash: {0}")]
+    Flash(String),
 }
 
 /// Result type of the debug core.

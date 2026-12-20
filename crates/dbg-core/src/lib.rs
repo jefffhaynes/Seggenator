@@ -5,19 +5,31 @@
 //! - [`probe`]: the [`Probe`] trait, the operations every debug probe provides, and
 //!   [`ProtocolProbe`], which implements them over the `dbg-proto` wire protocol on any
 //!   [`Transport`].
+//! - [`cmsis_dap`]: [`CmsisDap`](cmsis_dap::CmsisDap), the [`Probe`] for standard
+//!   CMSIS-DAP probes, over any [`DapTransport`](cmsis_dap::DapTransport); `usb_dap`
+//!   (feature `usb`) carries it on CMSIS-DAP v2 USB bulk endpoints.
+//! - [`recording`]: records CMSIS-DAP traffic to a text log and replays it, so a session
+//!   on a real board becomes a test that runs without it.
 //! - [`adi`]: the Arm Debug Interface. [`DebugPort`](adi::DebugPort) handles the SWD
 //!   connect sequence, debug-port registers, power-up and `SELECT` banking for ADIv5 and
 //!   ADIv6; [`MemAp`](adi::MemAp) gives memory access through a MEM-AP.
 //! - [`memory`]: the [`MemoryAccess`] trait used by everything above the ADI layer.
 //! - [`cortex_m`]: halt, resume, step, reset and core-register access for Cortex-M cores.
-//! - [`flash`]: runs flash algorithms (CMSIS-Pack calling convention) on the target.
+//! - [`target`]: an attached target: [`Target::attach`](target::Target::attach) connects,
+//!   finds the cores and identifies the chip using [`chips`].
+//! - [`chips`]: chip families (STM32F4, nRF52, RP2040): identification, memory maps,
+//!   irreversible ranges and flash drivers.
+//! - [`flash`]: programs images into flash through a chip's driver, keeping the bytes of
+//!   touched sectors outside the image; also runs CMSIS-Pack style flash algorithms.
 //! - [`discovery`] (feature `usb`): finds debug probes and other USB devices.
 //! - [`sim`]: a simulated target behind the [`Probe`] trait, for tests and for
-//!   developing tools without hardware.
+//!   developing tools without hardware, with models of the supported chips.
 
 #![warn(missing_docs)]
 
 pub mod adi;
+pub mod chips;
+pub mod cmsis_dap;
 pub mod cortex_m;
 #[cfg(feature = "usb")]
 pub mod discovery;
@@ -25,9 +37,13 @@ mod error;
 pub mod flash;
 pub mod memory;
 pub mod probe;
+pub mod recording;
 pub mod sim;
+pub mod target;
+#[cfg(feature = "usb")]
+pub mod usb_dap;
 
 pub use dbg_proto as proto;
 pub use error::{Error, Result};
 pub use memory::MemoryAccess;
-pub use probe::{Probe, ProtocolProbe, Transport};
+pub use probe::{Probe, ProbeDetails, ProtocolProbe, Transport};

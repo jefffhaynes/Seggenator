@@ -133,8 +133,15 @@ impl UsbDevice {
 }
 
 /// Lists every USB device the operating system reports, recognised devices first.
+///
+/// A Linux host without a USB subsystem (no `/sys/bus/usb`, as in many containers) has no
+/// devices, so the list is empty rather than an error.
 pub fn list_usb_devices() -> Result<Vec<UsbDevice>> {
     use nusb::MaybeFuture;
+
+    if cfg!(target_os = "linux") && !std::path::Path::new("/sys/bus/usb").exists() {
+        return Ok(Vec::new());
+    }
 
     let devices: Vec<nusb::DeviceInfo> = nusb::list_devices()
         .wait()
