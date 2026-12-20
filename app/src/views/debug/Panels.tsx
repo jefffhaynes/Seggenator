@@ -2,7 +2,7 @@
 // and the chip. Each is a plain client of one or two API methods.
 
 import { ChevronRight, CircleDot, Plus, RefreshCw, Trash2, X, Pause, Radio } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Frame, Variable } from "../../api/generated";
 import { RpcError } from "../../api/rpc";
 import { hex32, hex8, location, parseNumber, toNumber } from "../../lib/format";
@@ -239,6 +239,45 @@ export function Registers() {
 
 const BYTES = 256;
 
+/**
+ * Bytes per hex dump row that fit a panel `width` pixels wide, for a monospace character
+ * `ch` pixels wide: 16 when there is room, else 8 or 4. A row is the address (8
+ * characters), the bytes (2 characters each, 0.7 apart, with a wider gap after the eighth),
+ * the ASCII column (one character a byte), two 14 px gaps and the dump's 20 px padding.
+ */
+function bytesPerRow(width: number, ch: number): number {
+  for (const n of [16, 8]) {
+    const chars = 8 + n * 2 + (n - 1) * 0.7 + 0.6 + n;
+    if (chars * ch + 2 * 14 + 20 <= width) return n;
+  }
+  return 4;
+}
+
+/** How many bytes the hex dump's rows hold, following the width of the element `ref`. */
+function useBytesPerRow(ref: React.RefObject<HTMLElement | null>): number {
+  const [perRow, setPerRow] = useState(16);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      // The width of one character of the dump's font, from a probe of ten of them.
+      const probe = document.createElement("span");
+      probe.className = "mono";
+      probe.style.cssText = "position:absolute;visibility:hidden;font-size:12px";
+      probe.textContent = "0000000000";
+      el.appendChild(probe);
+      const ch = probe.getBoundingClientRect().width / 10;
+      probe.remove();
+      setPerRow(bytesPerRow(el.clientWidth, ch || 7.2));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return perRow;
+}
+
 export function Memory() {
   const [target, setTarget] = useState(() => localStorage.getItem("dbg-mem") ?? "0x20000000");
   const [input, setInput] = useState(target);
@@ -265,6 +304,8 @@ export function Memory() {
   const changed = useChanged(entries);
   const base = toNumber(data?.address) ?? parsedAddr ?? 0;
   const [editing, setEditing] = useState<number>();
+  const box = useRef<HTMLDivElement>(null);
+  const perRow = useBytesPerRow(box);
 
   const go = (t: string) => {
     setTarget(t);
@@ -284,12 +325,12 @@ export function Memory() {
   };
 
   const rows: ReactNode[] = [];
-  for (let r = 0; r < bytes.length; r += 16) {
-    const slice = bytes.slice(r, r + 16);
+  for (let r = 0; r < bytes.length; r += perRow) {
+    const slice = bytes.slice(r, r + perRow);
     rows.push(
       <div className="hexrow" key={r}>
         <span className="addr">{hex32(base + r).slice(2)}</span>
-        <span className="hexbytes">
+        <span className="hexbytes" style={{ gridTemplateColumns: `repeat(${perRow}, 2ch)` }}>
           {slice.map((b, i) => {
             const off = r + i;
             return editing === off ? (
@@ -324,7 +365,7 @@ export function Memory() {
   }
 
   return (
-    <div className="mem">
+    <div className="mem" ref={box}>
       <form
         className="row-form"
         onSubmit={(e) => {
