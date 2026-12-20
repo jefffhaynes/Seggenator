@@ -1,0 +1,20 @@
+[package]
+name = "n6-rtt-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Bench firmware for the STM32N6570-DK: runs from SRAM and logs over RTT"
+license = "MIT OR Apache-2.0"
+
+# Built on its own, for the target in .cargo/config.toml, not as part of the host workspace.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+debug = true
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,3 @@
+# Build output and the logs each bench run writes
+firmware/target/
+logs/

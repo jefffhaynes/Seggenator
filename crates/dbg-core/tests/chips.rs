@@ -1,5 +1,6 @@
 //! Chip detection and flash programming against the simulated chips in `dbg_core::sim`.
 
+use dbg_core::MemoryAccess;
 use dbg_core::chips;
 use dbg_core::flash::{self, Outcome, Phase, ProgramOptions, Progress};
 use dbg_core::sim::{Nrf52Sim, Rp2040Sim, SharedSim, SimChip, SimTarget, Stm32F4Sim, XipState};
@@ -315,4 +316,68 @@ fn image_data_outside_flash_is_refused_before_anything_is_touched() {
     assert!(err.to_string().contains("outside flash"), "{err}");
     assert!(stm32(&sim).is_locked());
     assert!(!sim.lock().is_halted());
+}
+
+#[test]
+fn stm32n6_is_found_from_targetid_with_its_core_behind_access_port_1() {
+    let (sim, mut target) = attach(SimChip::Stm32N6);
+    let d = target.description().clone();
+    assert_eq!(d.name, "STM32N6");
+    assert_eq!(d.family.as_deref(), Some("stm32n6"));
+    assert_eq!(d.cores.len(), 1);
+    assert_eq!(d.cores[0].access.ap, dbg_core::adi::ApAddress::V1(1));
+    assert_eq!(d.cores[0].core_type, "Cortex-M55");
+    assert_eq!(d.cores[0].breakpoints, 8);
+    assert!(
+        d.memory
+            .iter()
+            .any(|r| r.name == "AXISRAM2" && r.start == 0x3410_0000)
+    );
+    assert!(
+        chips::flash_driver(&d).is_none(),
+        "external flash needs a loader"
+    );
+    // Memory goes through the core's access port.
+    target
+        .memory()
+        .unwrap()
+        .write_u32(0x3418_0400, 0x1234_5678)
+        .unwrap();
+    assert_eq!(sim.lock().peek(0x3418_0400), 0x1234_5678);
+}
+
+#[test]
+fn stm32n6_attaches_through_an_emulated_st_link() {
+    use dbg_core::stlink::StLink;
+    use dbg_core::stlink::sim::StLinkSim;
+    let link = StLink::new(
+        StLinkSim::new(SimTarget::with_chip(SimChip::Stm32N6)),
+        Some("STLINK-V3".into()),
+        None,
+    )
+    .unwrap();
+    let options = AttachOptions {
+        clock_hz: Some(8_000_000),
+        ..AttachOptions::default()
+    };
+    let mut target = Target::attach(link, &options).unwrap();
+    assert_eq!(target.description().name, "STM32N6");
+    let words: Vec<u32> = (0..300).map(|i| 0xA5A5_0000 | i).collect();
+    target
+        .memory()
+        .unwrap()
+        .write_block_u32(0x3419_0000, &words)
+        .unwrap();
+    let mut back = vec![0; words.len()];
+    target
+        .memory()
+        .unwrap()
+        .read_block_u32(0x3419_0000, &mut back)
+        .unwrap();
+    assert_eq!(back, words);
+    let mut core = target.core(0).unwrap();
+    core.halt().unwrap();
+    assert!(core.status().unwrap().halted);
+    core.resume().unwrap();
+    target.detach(false).unwrap();
 }

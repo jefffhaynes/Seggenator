@@ -340,8 +340,18 @@ impl Engine {
             }
             #[cfg(feature = "usb")]
             ProbeKind::CmsisDap => crate::usb::open(descriptor)?,
+            #[cfg(feature = "usb")]
+            ProbeKind::StLink => {
+                // Recordings hold CMSIS-DAP packets; an ST-LINK speaks its own protocol.
+                if options.record.is_some() {
+                    return Err(Error::Unsupported(
+                        "sessions can only be recorded through CMSIS-DAP probes".into(),
+                    ));
+                }
+                return crate::usb::open_stlink(descriptor);
+            }
             #[cfg(not(feature = "usb"))]
-            ProbeKind::CmsisDap => {
+            ProbeKind::CmsisDap | ProbeKind::StLink => {
                 return Err(Error::Unsupported("this build has no USB support".into()));
             }
         };

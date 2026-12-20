@@ -17,7 +17,7 @@ use dbg_core::cortex_m::{
 };
 use dbg_core::memory::MemoryAccess;
 use dbg_core::proto::Ack;
-use dbg_core::target::Target;
+use dbg_core::target::{MemoryKind, Target};
 use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
@@ -891,12 +891,22 @@ impl Context {
             segments.push((address, segment.data.as_slice()));
         }
         let description = self.target.description().clone();
-        let mut driver = dbg_core::chips::flash_driver(&description).ok_or_else(|| {
-            Error::Unsupported(format!(
-                "flash programming for {}: no flash driver for this chip",
+        let Some(mut driver) = dbg_core::chips::flash_driver(&description) else {
+            let in_ram = |&(address, data): &(u32, &[u8])| {
+                let end = u64::from(address) + data.len() as u64;
+                description.memory.iter().any(|r| {
+                    r.kind == MemoryKind::Ram && r.contains(u64::from(address)) && end <= r.end()
+                })
+            };
+            if !segments.is_empty() && segments.iter().all(in_ram) {
+                return self.load_into_ram(&segments, options, progress, started);
+            }
+            return Err(Error::Unsupported(format!(
+                "flash programming for {}: no flash driver for this chip (images that lie \
+                 entirely in RAM are loaded and started instead)",
                 description.name
-            ))
-        })?;
+            )));
+        };
         // Nothing may run from flash while it changes.
         for index in 0..self.cores.len() {
             self.halt(CoreId(index as u8))?;
@@ -946,7 +956,137 @@ impl Context {
             sectors_skipped: outcome.sectors_skipped,
             verified: outcome.verified,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            in_ram: false,
+            entry: None,
         })
+    }
+
+    /// Loads an image that lies entirely in RAM, for chips without a flash driver: halts
+    /// every core, writes and (if asked) verifies the segments, then, unless
+    /// `reset_after` is `None`, points core 0 at the image's vector table (the lowest
+    /// segment) and either lets it run (`Run`) or leaves it halted on the first
+    /// instruction (`Halt`). No reset happens: it would lose the program, and on some
+    /// chips (such as the STM32N6) it also closes debug access.
+    fn load_into_ram(
+        &mut self,
+        segments: &[(u32, &[u8])],
+        options: &FlashOptions,
+        progress: Option<&tokio::sync::mpsc::UnboundedSender<FlashProgress>>,
+        started: Instant,
+    ) -> Result<FlashReport> {
+        if options.reset_after == Some(ResetKind::Hold) {
+            return Err(Error::InvalidArgument(
+                "holding the chip in reset would lose an image loaded into RAM".into(),
+            ));
+        }
+        for index in 0..self.cores.len() {
+            self.halt(CoreId(index as u8))?;
+        }
+        let total: u64 = segments.iter().map(|(_, d)| d.len() as u64).sum();
+        let report = |phase, done| {
+            if let Some(tx) = progress {
+                let _ = tx.send(FlashProgress { phase, done, total });
+            }
+        };
+        let mut done = 0;
+        for &(address, data) in segments {
+            let result = self
+                .target
+                .memory()
+                .and_then(|mut m| m.write_bytes(u64::from(address), data));
+            result.map_err(|e| self.fail(e, u64::from(address), data.len() as u64))?;
+            done += data.len() as u64;
+            report(FlashPhase::Program, done);
+        }
+        if options.verify {
+            let mut checked = 0;
+            for &(address, data) in segments {
+                let back = self.read_memory(u64::from(address), data.len())?;
+                if let Some(at) = back.iter().zip(data).position(|(a, b)| a != b) {
+                    return Err(Error::Flash(format!(
+                        "verify failed: RAM at {:#x} reads {:#04x} where the image has {:#04x}",
+                        u64::from(address) + at as u64,
+                        back[at],
+                        data[at]
+                    )));
+                }
+                checked += data.len() as u64;
+                report(FlashPhase::Verify, checked);
+            }
+        }
+        let entry = match options.reset_after {
+            Some(kind @ (ResetKind::Run | ResetKind::Halt)) => {
+                let entry = self.point_at_ram_image(segments)?;
+                if kind == ResetKind::Run {
+                    self.resume(CoreId(0))?;
+                }
+                Some(entry)
+            }
+            _ => None,
+        };
+        Ok(FlashReport {
+            bytes_programmed: total,
+            sectors_erased: 0,
+            sectors_skipped: 0,
+            verified: options.verify,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            in_ram: true,
+            entry,
+        })
+    }
+
+    /// Sets up halted core 0 to start the RAM image whose vector table is at the lowest
+    /// segment's address, as a reset into it would: `VTOR` points at the table, `MSP` and
+    /// `PC` come from its first two words, `xPSR` holds only the Thumb bit, `LR` its reset
+    /// value and `CONTROL` zero (privileged, main stack). Returns the entry address.
+    fn point_at_ram_image(&mut self, segments: &[(u32, &[u8])]) -> Result<u64> {
+        let &(table, data) = segments
+            .iter()
+            .min_by_key(|(address, _)| *address)
+            .ok_or_else(|| Error::Image("the image is empty".into()))?;
+        let word = |i: usize| {
+            data.get(4 * i..4 * i + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let (Some(stack), Some(reset)) = (word(0), word(1)) else {
+            return Err(Error::Image(format!(
+                "the image at {table:#x} is too short to start with a vector table"
+            )));
+        };
+        let entry = reset & !1;
+        let inside = |address: u32| {
+            segments.iter().any(|&(start, d)| {
+                address >= start && u64::from(address) < u64::from(start) + d.len() as u64
+            })
+        };
+        if reset & 1 == 0 || !inside(entry) {
+            return Err(Error::Image(format!(
+                "the image at {table:#x} does not start with a vector table: its reset vector \
+                 {reset:#x} is not a Thumb address inside the image"
+            )));
+        }
+        let description = self.target.description();
+        let stack_in_ram = description.memory.iter().any(|r| {
+            r.kind == MemoryKind::Ram && u64::from(stack) > r.start && u64::from(stack) <= r.end()
+        });
+        if !stack_in_ram {
+            return Err(Error::Image(format!(
+                "the image at {table:#x} does not start with a vector table: its initial \
+                 stack pointer {stack:#x} is not in RAM"
+            )));
+        }
+        let result = self
+            .target
+            .memory()
+            .and_then(|mut m| m.write_u32(u64::from(cortex_m::regs::VTOR), table));
+        result.map_err(|e| self.fail(e, u64::from(cortex_m::regs::VTOR), 4))?;
+        let core = CoreId(0);
+        self.write_register(core, Register(CoreRegister::Control), 0)?;
+        self.write_register(core, Register(CoreRegister::Msp), u64::from(stack))?;
+        self.write_register(core, Register(CoreRegister::Lr), 0xFFFF_FFFF)?;
+        self.write_register(core, Register(CoreRegister::Xpsr), 1 << 24)?;
+        self.write_register(core, Register(CoreRegister::Pc), u64::from(entry))?;
+        Ok(u64::from(entry))
     }
 
     // Faults.

@@ -57,6 +57,8 @@ impl fmt::Display for CoreId {
 pub enum ProbeKind {
     /// A CMSIS-DAP v2 probe over USB bulk endpoints.
     CmsisDap,
+    /// An ST-LINK/V2 or V3, including those built into ST boards, over USB.
+    StLink,
     /// The built-in simulator.
     Simulated,
     /// A recorded USB session played back.
@@ -571,6 +573,15 @@ pub struct FlashReport {
     pub verified: bool,
     /// Wall time in milliseconds.
     pub elapsed_ms: u64,
+    /// The image went into RAM rather than flash: the chip has no flash driver and every
+    /// segment lies in RAM (the way programs run on an STM32N6, which has no internal
+    /// flash).
+    #[serde(default)]
+    pub in_ram: bool,
+    /// For an image loaded into RAM and started (or set up to start), the address its
+    /// reset handler begins at.
+    #[serde(default)]
+    pub entry: Option<u64>,
 }
 
 /// Something that happened.

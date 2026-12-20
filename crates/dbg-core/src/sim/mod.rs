@@ -209,6 +209,12 @@ impl SimTarget {
         }
     }
 
+    /// Makes the debug port answer `dpidr`, to test a host against other debug-port
+    /// versions.
+    pub fn set_dpidr(&mut self, dpidr: u32) {
+        self.config.dpidr = dpidr;
+    }
+
     /// The chip model.
     pub fn chip(&self) -> &SimChip {
         &self.chip
@@ -380,6 +386,7 @@ impl SimTarget {
     fn dp_read(&mut self, address: u8, last_ap_read: u32) -> u32 {
         match address {
             0x0 => self.config.dpidr,
+            0x4 if self.select & 0xF == 2 && self.config.targetid != 0 => self.config.targetid,
             0x4 => {
                 // Mirror each power-up request into its acknowledge, one bit above it.
                 let acks = (self.ctrl_stat & (CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ)) << 1;
@@ -426,10 +433,14 @@ impl SimTarget {
         if self.ctrl_stat & powered != powered {
             return self.fault();
         }
-        let apsel = self.select >> 24;
+        let apsel = (self.select >> 24) as u8;
         let register = (self.select & 0xF0) as u8 | address;
-        if apsel != 0 {
-            return Ok(0);
+        if apsel != self.config.core_ap {
+            let idr = self.config.other_aps.iter().find(|(ap, _)| *ap == apsel);
+            return Ok(match (register, access, idr) {
+                (0xFC, Access::Read, Some(&(_, idr))) => idr,
+                _ => 0,
+            });
         }
         match (register, access) {
             (0x00, Access::Read) => Ok(self.csw),
@@ -444,7 +455,7 @@ impl SimTarget {
             }
             (0x0C, access) => self.drw(access),
             (0xF8, Access::Read) => Ok(0xE00F_F003),
-            (0xFC, Access::Read) => Ok(SIM_AP_IDR),
+            (0xFC, Access::Read) => Ok(self.config.core_ap_idr),
             (_, Access::Read) => Ok(0),
             (_, Access::Write(_)) => Ok(0),
         }

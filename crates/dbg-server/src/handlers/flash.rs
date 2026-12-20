@@ -41,6 +41,9 @@ struct Flashed {
     verified: Option<bool>,
     duration_ms: u64,
     then: String,
+    /// The image went into RAM: the chip has no flash driver and the image lies in RAM.
+    #[serde(default)]
+    in_ram: bool,
 }
 
 /// What a flash job writes.
@@ -181,8 +184,16 @@ async fn flash(
             None
         }
     };
+    let entry = report
+        .entry
+        .map_or_else(|| "?".to_owned(), |e| format!("{e:#x}"));
     let then_text = match then {
         _ if erasing => "the cores are halted".to_owned(),
+        AfterFlash::Run if report.in_ram => format!("running from {entry}"),
+        AfterFlash::ResetHalt if report.in_ram => {
+            format!("halted at its entry point {entry}")
+        }
+        AfterFlash::Halt if report.in_ram => "the cores are halted".to_owned(),
         AfterFlash::Run => "reset and running".to_owned(),
         AfterFlash::ResetHalt => "reset and halted at the reset vector".to_owned(),
         AfterFlash::Halt => "halted where the flash loader left it".to_owned(),
@@ -207,9 +218,15 @@ async fn flash(
         verified: (verify && !matches!(payload, Payload::Erase(None))).then_some(report.verified),
         duration_ms: report.elapsed_ms,
         then: then_text,
+        in_ram: report.in_ram,
     };
     let done = if erasing {
         format!("{} (erase) finished", job.handle)
+    } else if report.in_ram {
+        format!(
+            "{} (flash) finished: {} bytes loaded into RAM",
+            job.handle, report.bytes_programmed
+        )
     } else {
         format!(
             "{} (flash) finished: {} bytes programmed",
@@ -223,6 +240,19 @@ async fn flash(
         json!({"job": job.handle}),
     );
     Ok(serde_json::to_value(flashed).unwrap_or_default())
+}
+
+/// The name of the file a finished flash job wrote.
+fn file_name(f: &Flashed) -> String {
+    let path = f
+        .image
+        .as_ref()
+        .map(|i| i.path.clone())
+        .or_else(|| f.file.clone())
+        .unwrap_or_default();
+    std::path::Path::new(&path)
+        .file_name()
+        .map_or(path.clone(), |n| n.to_string_lossy().into_owned())
 }
 
 fn outcome(info: &JobInfo) -> (FlashOutcome, String) {
@@ -253,6 +283,18 @@ fn outcome(info: &JobInfo) -> (FlashOutcome, String) {
                 f.then
             )
         }
+        (JobState::Done, Some(f)) if f.in_ram => format!(
+            "Loaded {} into RAM: {} bytes{}, in {:.1} s; {}.",
+            file_name(f),
+            f.bytes,
+            match f.verified {
+                Some(true) => ", verified",
+                Some(false) => ", VERIFY FAILED",
+                None => "",
+            },
+            f.duration_ms as f64 / 1000.0,
+            f.then
+        ),
         (JobState::Done, Some(f)) => {
             let path = f
                 .image
