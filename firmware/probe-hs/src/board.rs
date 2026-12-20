@@ -63,7 +63,9 @@ pub const NRST_DRIVE: Pin = Pin::new(Port::C, 8);
 pub const VCOM_TX: Pin = Pin::new(Port::C, 10);
 /// PC11, UART4 RX: VCOM receive, from U8 (pin 17 of the 20-pin header).
 pub const VCOM_RX: Pin = Pin::new(Port::C, 11);
-/// PC12: the red status LED, high is on.
+/// PC12: the blue status LED (D1), high is on. The bootloader keeps it on while it waits
+/// in DFU mode; the application lights it while a debugger holds a session (the
+/// "connected" LED of CMSIS-DAP's `DAP_HostStatus`).
 pub const LED: Pin = Pin::new(Port::C, 12);
 /// PD2: nTRST through U9; low holds the target's TAP in reset.
 pub const NTRST: Pin = Pin::new(Port::D, 2);

@@ -20,5 +20,7 @@ cd firmware/probe-hs && cargo build --release
 A new board has no bootloader, so the first images go in through its debug pads: with a WCH-LinkE, or from a
 Raspberry Pi's GPIO pins with [`pi-funprog`](pi-funprog/).
 
-Neither has run on hardware yet: no board exists. [`probe-hs/README.md`](probe-hs/README.md) has the design, the
-measured flash and RAM use, and what writing this firmware found out about the board.
+Neither has run on hardware yet: the first boards haven't arrived. [`probe-hs/README.md`](probe-hs/README.md) has
+the design, the measured flash and RAM use, and what writing this firmware found out about the board.
+[`docs/probe-hs-bring-up.md`](../docs/probe-hs-bring-up.md) is the checklist for a new board, from first
+programming to debugging a target through it.

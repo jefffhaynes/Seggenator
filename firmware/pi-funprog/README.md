@@ -12,7 +12,8 @@ the code behind the [ESP32](https://github.com/monte-monte/funprog_esp32) and
 pseudo-terminal where it would normally open the programmer's USB serial port.
 
 **Status:** builds for 64-bit and 32-bit Raspberry Pi OS, and passes an end-to-end test against a simulated target
-(`make test`). It has not yet programmed a real chip.
+(`make test`). It has not yet programmed a real chip. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md)
+has the order to bring up a new board in, starting with this.
 
 ## Wiring
 

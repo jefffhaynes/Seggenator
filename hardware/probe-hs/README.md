@@ -17,7 +17,9 @@ board check against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks))
 gerbers, drill, BOM and placement files, and JLCPCB quoted $51.69 for five assembled boards (see
 [Ordering](#ordering)). A pre-order review found and fixed a crystal footprint that put the crystal on the wrong
 pads, and the placement file's rotations, which differ from JLCPCB's footprints for 15 parts (see
-[Ordering](#ordering)). No board has been ordered and no firmware exists.
+[Ordering](#ordering)). The firmware is in [`firmware/probe-hs`](../../firmware/probe-hs/): it builds, but no
+board has run it yet. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the checklist for the
+first boards.
 
 ## The target: J-Link BASE and PLUS
 
@@ -395,14 +397,15 @@ $26.19. Economic assembly is only offered once the finish isn't OSP (the default
 - JLCPCB's placement preview was checked on 19 December 2026 with the upload files: pin 1 of every part the
   script turns and both LEDs' polarity are right. It has no footprint for the 10-pin header J2, so add the
   placement check when ordering.
-- Order, build, and write the firmware (see [Firmware notes](#firmware-notes)).
+- Bring up the first boards with [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md); the firmware,
+  written to the [Firmware notes](#firmware-notes), is in [`firmware/probe-hs`](../../firmware/probe-hs/).
 
 ## Known limits
 
 - Not built or tested.
 - The USB pair isn't impedance-controlled (see Routing). It is short, which is what makes that tolerable at
   480 Mbit/s, but a 4-layer board would do it properly.
-- Download speed and the SWD clock ceiling depend on firmware that doesn't exist yet.
+- Download speed and the SWD clock ceiling depend on firmware that hasn't run on a board yet.
 - No ROM bootloader by pin (see Firmware notes, rule 5).
 - VCOM RX is only on the 20-pin header (and the adapter's STDC14); on the 10-pin header it has to share the SWO pin.
 - Target power is 3.3 V only, about 300 mA, with no current limit beyond the regulator's and the USB port's

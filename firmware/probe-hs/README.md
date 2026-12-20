@@ -1,7 +1,8 @@
 # probe-hs firmware
 
 Firmware for [probe-hs](../../hardware/probe-hs/), written before the first boards were ordered to find anything in
-the hardware that the software would trip over. It builds, but it has not run: there is no board yet. Treat it as a
+the hardware that the software would trip over. It builds, but it has not run: the first boards haven't arrived yet, and
+[`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the checklist for them. Treat it as a
 skeleton whose hot paths (SWD, JTAG, the transfer engine) are written against the real pin map, and whose other
 parts are complete enough to size and to show the shape of the finished firmware.
 
@@ -15,13 +16,14 @@ the netlist in `hardware/probe-hs/Board layout.wpcb`. All 24 I/O pins land on th
 PHY's PLL needs divided by 3 to 4 MHz, a supported reference) and the test pads for first programming (TP1 SWDIO,
 TP2 SWCLK, TP3 NRST, TP4 3.3 V, TP5 GND) all work as designed.
 
-**Worth changing before ordering (resistor values only: same footprints, parts already on the BOM):**
+**Changed before ordering (resistor values only: same footprints, parts already on the BOM).** Both are on the board
+as ordered:
 
-1. **R27 (nTRST series), 22 Ω → 1 kΩ** (C11702, as R3 and R31). U9's direction pin is `TGT_OE`, shared with
+1. **R27 (nTRST series), 22 Ω → 1 kΩ, done** (C11702, as R31). U9's direction pin is `TGT_OE`, shared with
    SWCLK's translator, so the probe drives nTRST high whenever it drives SWCLK, in SWD sessions too. CMSIS-DAP
    leaves nTRST high-impedance in SWD mode, and SWD-only targets often use that pin as a GPIO (PB4 on STM32). If
    the target drives it low, only 22 Ω limits the fight; 1 kΩ keeps it to about 3 mA and nTRST is slow anyway.
-2. **R13 (TDI series), 22 Ω → 220 Ω** (C25091, as R5 and R6). Same cause through U6: TDI is driven in every SWD
+2. **R13 (TDI series), 22 Ω → 220 Ω, done** (C25091, as R5 and R6). Same cause through U6: TDI is driven in every SWD
    session (it is also VCOM TX). 220 Ω keeps a fight with a target using that pin (PA15 on STM32) to about 15 mA
    and still passes 36 MHz JTAG and fast UART edges (about 2 ns into 10 pF).
 
@@ -71,6 +73,15 @@ Rules the code keeps (see the hardware README's firmware notes for the board sid
 - PA4/PA1 and PA8/PC9 share package pins: PA1 and PA4 stay analog, PC9 is never an output.
 - Pins switch between GPIO and SPI by one write of a whole `CFGLR`/`CFGHR` word, with the clock pin high, so a
   switch never makes a clock edge.
+
+### LEDs
+
+| LED | Pin | On while |
+|---|---|---|
+| D1, blue, status | PC12 (`LED`) | the bootloader waits in DFU mode; in the application, a debugger holds a session (CMSIS-DAP's `DAP_HostStatus` "connected", which dbg and most other hosts send on connect and clear on disconnect) |
+| D2, green, target power | follows PB12 (`TPWR_EN`) | firmware asks for 3.3 V on VTREF (vendor command `0x80`); it shows the request, not the output, so the firmware drops `TPWR_EN` when VTREF leaves 3.0 to 3.5 V |
+
+So a probe running the application with no debugger attached shows no light; USB enumeration is the sign it runs.
 
 ### SWD engine (`src/swd.rs`)
 
@@ -164,6 +175,10 @@ to save if it runs short.
 - `DAP_SWJ_Pins` only drives pins the active mode leaves as GPIOs, and reads nRESET through its slow divider.
 - VCOM TX reaches the target only while `TGT_OE` is high; a VCOM-only mode that raises it is not written.
 - Target power waits for the rail without yielding (20 ms), which stalls the other tasks briefly.
+- After a DFU download the bootloader stays in DFU mode until the probe is replugged: it is manifestation-tolerant, and
+  a USB reset in that state doesn't restart it.
+- Neither the bootloader nor the application's DFU runtime interface has WinUSB descriptors, so `dfu-util` on Windows
+  needs a driver bound by hand (Zadig).
 - No tests on hardware, so none of the timing above is measured.
 
 ## Building and flashing
@@ -171,9 +186,16 @@ to save if it runs short.
 ```sh
 cargo build --release                 # target/riscv32imafc-unknown-none-elf/release/probe-hs
 rust-objcopy -O binary target/riscv32imafc-unknown-none-elf/release/probe-hs probe-hs.bin
-dfu-util -D probe-hs.bin              # once the bootloader is on the board
+dfu-util -D probe-hs.bin              # once the bootloader is on the board; replug afterwards
 ```
+
+`rust-objcopy` comes with `cargo install cargo-binutils`; `make images` in [`../pi-funprog`](../pi-funprog/) uses the
+`llvm-objcopy` that the toolchain's `llvm-tools` component installs instead, and builds both images.
 
 The bootloader goes on first, through the test pads: `cargo run --release` in `../probe-hs-boot` calls
 `wlink flash` for a WCH-LinkE. Without one, [`../pi-funprog`](../pi-funprog/) programs both images from a Raspberry
 Pi's GPIO pins.
+
+`cargo run -p dbg-core --example probe-hs-check`, from the repository root, checks a programmed board over CMSIS-DAP:
+its identity, voltages, target power, the status LED and a `DPIDR` read.
+[`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the full checklist for a new board.
