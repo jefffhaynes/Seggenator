@@ -382,12 +382,18 @@ export type CoreRegisters = {
   session?: SessionHandle | null;
 };
 
-/** Reset the target. "run" resets and lets it run, "halt" resets and halts at the reset vector before any code runs, "hold" keeps it in reset until the next reset or resume. */
+/**
+ * Reset the target. "run" resets and lets it run, "halt" resets and halts at the reset vector before any code runs, "hold" keeps it in reset until the next reset or resume.
+ *
+ * A chip that a reset would lock out of debug (the STM32N6, whose programs run from RAM) is not reset: core 0 is started again from a program's vector table in RAM, as a reset into it would, and "hold" is refused. The answer's `restarted_from` says so.
+ */
 export type CoreReset = {
   /** What happens after the reset. */
   mode?: ResetMode;
   /** The session. May be left out when exactly one session is open. */
   session?: SessionHandle | null;
+  /** For chips that are started again instead of reset: the vector table of the program to start. Left out, or holding no valid table, the table `VTOR` points at is used when it lies in RAM, else that of the program flash.program last loaded into RAM. Other chips ignore it. */
+  vector_table?: Addr | null;
 };
 
 /** Resume a halted core. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call. */
@@ -1276,6 +1282,8 @@ export type ResetDoneReply = {
   mode: ResetMode;
   /** Calls that would likely help next, most useful first. Callers may ignore them. */
   next?: Next[];
+  /** Set when the chip was not reset, because a reset would lock it out of debug, and core 0 was started again from the vector table at this address instead. Memory and peripherals other than SysTick and the interrupt controller keep their state. */
+  restarted_from?: Addr | null;
   /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
   state?: State | null;
   /** One or two plain sentences saying what happened, for people and agents alike. */

@@ -1069,7 +1069,7 @@
     },
     "CoreReset": {
       "additionalProperties": false,
-      "description": "Reset the target. \"run\" resets and lets it run, \"halt\" resets and halts at the reset vector before any code runs, \"hold\" keeps it in reset until the next reset or resume.",
+      "description": "Reset the target. \"run\" resets and lets it run, \"halt\" resets and halts at the reset vector before any code runs, \"hold\" keeps it in reset until the next reset or resume.\n\nA chip that a reset would lock out of debug (the STM32N6, whose programs run from RAM) is not reset: core 0 is started again from a program's vector table in RAM, as a reset into it would, and \"hold\" is refused. The answer's `restarted_from` says so.",
       "properties": {
         "mode": {
           "$ref": "#/$defs/ResetMode",
@@ -1086,6 +1086,17 @@
             }
           ],
           "description": "The session. May be left out when exactly one session is open."
+        },
+        "vector_table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Addr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For chips that are started again instead of reset: the vector table of the program to start. Left out, or holding no valid table, the table `VTOR` points at is used when it lies in RAM, else that of the program flash.program last loaded into RAM. Other chips ignore it."
         }
       },
       "type": "object"
@@ -3946,6 +3957,17 @@
             "$ref": "#/$defs/Next"
           },
           "type": "array"
+        },
+        "restarted_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Addr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the chip was not reset, because a reset would lock it out of debug, and core 0 was started again from the vector table at this address instead. Memory and peripherals other than SysTick and the interrupt controller keep their state."
         },
         "state": {
           "anyOf": [
@@ -6900,7 +6922,7 @@
       "tier": "control"
     },
     {
-      "description": "Reset the target. \"run\" resets and lets it run, \"halt\" resets and halts at the reset vector before any code runs, \"hold\" keeps it in reset until the next reset or resume.",
+      "description": "Reset the target. \"run\" resets and lets it run, \"halt\" resets and halts at the reset vector before any code runs, \"hold\" keeps it in reset until the next reset or resume.\n\nA chip that a reset would lock out of debug (the STM32N6, whose programs run from RAM) is not reset: core 0 is started again from a program's vector table in RAM, as a reset into it would, and \"hold\" is refused. The answer's `restarted_from` says so.",
       "idempotent": false,
       "name": "core.reset",
       "params": {

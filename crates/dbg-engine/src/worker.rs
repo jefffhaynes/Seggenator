@@ -71,6 +71,9 @@ pub(crate) struct Context {
     /// Software breakpoints: the address of each `BKPT` written into RAM, and the
     /// halfword it replaced.
     soft_breakpoints: BTreeMap<u64, u16>,
+    /// The vector table of the program last loaded into RAM and started (or set up to
+    /// start), for restarting it on chips that cannot be reset.
+    ram_image: Option<u32>,
 }
 
 /// `BKPT #0`, the instruction a software breakpoint writes.
@@ -141,6 +144,7 @@ impl Context {
             held_in_reset: false,
             leave_halted: false,
             soft_breakpoints: BTreeMap::new(),
+            ram_image: None,
         }
     }
 
@@ -595,8 +599,15 @@ impl Context {
         Ok(self.core_state(index))
     }
 
-    pub fn reset(&mut self, kind: ResetKind) -> Result<SessionState> {
+    /// Resets the target. On chips where a reset would close debug access (the
+    /// STM32N6), core 0 is started again from a program's vector table in RAM instead:
+    /// `vector_table` when given and valid, else the table `VTOR` points at when it lies in
+    /// RAM, else the program last loaded into RAM.
+    pub fn reset(&mut self, kind: ResetKind, vector_table: Option<u64>) -> Result<ResetReport> {
         self.check_alive()?;
+        if dbg_core::chips::resets_close_debug(self.target.description()) {
+            return self.restart_without_reset(kind, vector_table);
+        }
         match kind {
             ResetKind::Hold => {
                 self.target
@@ -635,7 +646,179 @@ impl Context {
             }
         }
         self.publish();
-        Ok(self.snapshot())
+        Ok(ResetReport {
+            state: self.snapshot(),
+            restarted_from: None,
+        })
+    }
+
+    /// The reset of a chip that a reset would lock out: halts every core, then starts core
+    /// 0 from a vector table in RAM as a reset into it would, and halts it there or lets it
+    /// run. Holding the chip in reset is refused.
+    fn restart_without_reset(
+        &mut self,
+        kind: ResetKind,
+        vector_table: Option<u64>,
+    ) -> Result<ResetReport> {
+        let chip = self.target.description().name.clone();
+        if kind == ResetKind::Hold {
+            return Err(Error::Unsupported(format!(
+                "holding the {chip} in reset would close its debug access until the board is \
+                 power-cycled"
+            )));
+        }
+        for index in 0..self.cores.len() {
+            self.halt(CoreId(index as u8))?;
+        }
+        let (table, stack, entry) = self.restart_table(vector_table, &chip)?;
+        self.quiet_interrupts()?;
+        self.start_from_table(table, stack, entry)?;
+        for (register, value) in [
+            (CoreRegister::Primask, 0),
+            (CoreRegister::Basepri, 0),
+            (CoreRegister::Faultmask, 0),
+        ] {
+            let present = self.info.cores[0].registers.iter().any(|r| r.0 == register);
+            if present {
+                self.write_register(CoreId(0), Register(register), value)?;
+            }
+        }
+        self.ram_image = Some(table);
+        self.emit(EventKind::Reset { kind: Some(kind) });
+        self.on_halted(0, Some(HaltReason::ResetCatch), true)?;
+        if kind == ResetKind::Run {
+            self.resume(CoreId(0))?;
+        }
+        self.publish();
+        Ok(ResetReport {
+            state: self.snapshot(),
+            restarted_from: Some(u64::from(table)),
+        })
+    }
+
+    /// The vector table to restart from, with its initial stack pointer and entry point:
+    /// the first of `given`, the table `VTOR` points at, and the program last loaded into
+    /// RAM that holds a valid table in RAM.
+    fn restart_table(&mut self, given: Option<u64>, chip: &str) -> Result<(u32, u32, u32)> {
+        let vtor_address = u64::from(cortex_m::regs::VTOR);
+        let vtor = self
+            .target
+            .memory()
+            .and_then(|mut m| m.read_u32(vtor_address));
+        let vtor = vtor.map_err(|e| self.fail(e, vtor_address, 4))?;
+        let candidates = [
+            (given, "the vector table asked for"),
+            (Some(u64::from(vtor)), "the vector table VTOR points at"),
+            (
+                self.ram_image.map(u64::from),
+                "the program last loaded into RAM",
+            ),
+        ];
+        let mut tried = Vec::new();
+        for (candidate, what) in candidates {
+            let Some(table) = candidate else { continue };
+            match self.vector_table_at(table)? {
+                Ok((stack, entry)) => return Ok((table as u32, stack, entry)),
+                Err(why) => tried.push(format!("{what} ({table:#x}) {why}")),
+            }
+        }
+        Err(Error::Unsupported(format!(
+            "a reset would close the {chip}'s debug access until the board is \
+             power-cycled, so the core is started again from a program's vector table in \
+             RAM instead, and there is none to start: {}. Load a program into RAM first",
+            tried.join("; ")
+        )))
+    }
+
+    /// Whether a valid vector table in RAM is at `table`: aligned as `VTOR` needs, with an
+    /// initial stack pointer in RAM and a Thumb reset vector into RAM. `Ok(Err(why))` when
+    /// there is none; `Err` when the target could not be read.
+    fn vector_table_at(&mut self, table: u64) -> Result<std::result::Result<(u32, u32), String>> {
+        let ram = |description: &dbg_core::target::TargetDescription, address: u64, len: u64| {
+            description.memory.iter().any(|r| {
+                r.kind == MemoryKind::Ram && r.contains(address) && address + len <= r.end()
+            })
+        };
+        if table > u64::from(u32::MAX) || !table.is_multiple_of(128) {
+            return Ok(Err("is not aligned to 128 bytes, as VTOR needs".into()));
+        }
+        if !ram(self.target.description(), table, 8) {
+            return Ok(Err("is not in RAM".into()));
+        }
+        let mut words = [0u8; 8];
+        let read = self
+            .target
+            .memory()
+            .and_then(|mut m| m.read_bytes(table, &mut words));
+        read.map_err(|e| self.fail(e, table, 8))?;
+        let stack = u32::from_le_bytes([words[0], words[1], words[2], words[3]]);
+        let reset = u32::from_le_bytes([words[4], words[5], words[6], words[7]]);
+        let description = self.target.description();
+        let stack_in_ram = description.memory.iter().any(|r| {
+            r.kind == MemoryKind::Ram && u64::from(stack) > r.start && u64::from(stack) <= r.end()
+        });
+        if !stack_in_ram {
+            return Ok(Err(format!(
+                "holds no vector table: its initial stack pointer {stack:#x} is not in RAM"
+            )));
+        }
+        if reset & 1 == 0 || !ram(description, u64::from(reset & !1), 2) {
+            return Ok(Err(format!(
+                "holds no vector table: its reset vector {reset:#x} is not a Thumb address in \
+                 RAM"
+            )));
+        }
+        Ok(Ok((stack, reset & !1)))
+    }
+
+    /// Clears what a reset would clear that could disturb a program started again without
+    /// one: the active state of every exception (`AIRCR.VECTCLRACTIVE`, which also puts the
+    /// core back in Thread mode, so that a restart from a fault handler does not leave the
+    /// program running at HardFault priority), the fault status registers, SysTick, every
+    /// interrupt the NVIC has enabled or pending, and pending SysTick and PendSV exceptions.
+    /// The core must be halted.
+    fn quiet_interrupts(&mut self) -> Result<()> {
+        const SYST_CSR: u64 = 0xE000_E010;
+        const NVIC_ICER: u64 = 0xE000_E180;
+        const NVIC_ICPR: u64 = 0xE000_E280;
+        const ICSR_PENDSVCLR: u32 = 1 << 27;
+        const ICSR_PENDSTCLR: u32 = 1 << 25;
+        const AIRCR_VECTCLRACTIVE: u32 = 1 << 1;
+        // AIRCR's bits 3 to 15 hold settings to keep (PRIGROUP and, with the Security
+        // Extension, SYSRESETREQS, BFHFNMINS and PRIS); bits 0 to 2 are VECTRESET,
+        // VECTCLRACTIVE and SYSRESETREQ, of which only VECTCLRACTIVE is set.
+        let aircr_address = u64::from(cortex_m::regs::AIRCR);
+        let aircr = self
+            .target
+            .memory()
+            .and_then(|mut m| m.read_u32(aircr_address));
+        let aircr = aircr.map_err(|e| self.fail(e, aircr_address, 4))?;
+        let aircr = cortex_m::AIRCR_VECTKEY | (aircr & 0xFFF8) | AIRCR_VECTCLRACTIVE;
+        debug_assert_eq!(aircr & cortex_m::AIRCR_SYSRESETREQ, 0);
+        let mut writes = vec![
+            (aircr_address, aircr),
+            (u64::from(cortex_m::regs::CFSR), u32::MAX),
+            (u64::from(cortex_m::regs::HFSR), u32::MAX),
+            (SYST_CSR, 0),
+            (
+                u64::from(cortex_m::regs::ICSR),
+                ICSR_PENDSVCLR | ICSR_PENDSTCLR,
+            ),
+        ];
+        // 16 registers each cover the 496 interrupts the architecture allows; those a chip
+        // does not implement ignore writes.
+        for n in 0..16u64 {
+            writes.push((NVIC_ICER + 4 * n, u32::MAX));
+            writes.push((NVIC_ICPR + 4 * n, u32::MAX));
+        }
+        for (address, value) in writes {
+            let result = self
+                .target
+                .memory()
+                .and_then(|mut m| m.write_u32(address, value));
+            result.map_err(|e| self.fail(e, address, 4))?;
+        }
+        Ok(())
     }
 
     // Registers.
@@ -1095,7 +1278,7 @@ impl Context {
         // watchdog counting, the MPU on, the flash controller locked or busy, the caches
         // on, or the core in a handler or unprivileged, and any of these can make the
         // flash routines fault, fail or be cut off by a reset part way through.
-        self.reset(ResetKind::Halt)?;
+        self.reset(ResetKind::Halt, None)?;
         // Nothing may run from flash while it changes.
         for index in 0..self.cores.len() {
             self.halt(CoreId(index as u8))?;
@@ -1139,7 +1322,7 @@ impl Context {
         let outcome = result.map_err(|e| self.convert(e))?;
         observed?;
         if let Some(kind) = options.reset_after {
-            self.reset(kind)?;
+            self.reset(kind, None)?;
         }
         Ok(FlashReport {
             bytes_programmed: outcome.bytes_programmed,
@@ -1209,6 +1392,7 @@ impl Context {
         let entry = match options.reset_after {
             Some(kind @ (ResetKind::Run | ResetKind::Halt)) => {
                 let entry = self.point_at_ram_image(segments)?;
+                self.ram_image = segments.iter().map(|&(address, _)| address).min();
                 if kind == ResetKind::Run {
                     self.resume(CoreId(0))?;
                 }
@@ -1267,6 +1451,14 @@ impl Context {
                  stack pointer {stack:#x} is not in RAM"
             )));
         }
+        self.start_from_table(table, stack, entry)?;
+        Ok(u64::from(entry))
+    }
+
+    /// Points halted core 0 at the program whose vector table is at `table`, as a reset
+    /// into it would: `VTOR` at the table, `MSP` and `PC` from it, `xPSR` holding only the
+    /// Thumb bit, `LR` its reset value and `CONTROL` zero (privileged, main stack).
+    fn start_from_table(&mut self, table: u32, stack: u32, entry: u32) -> Result<()> {
         let result = self
             .target
             .memory()
@@ -1278,7 +1470,7 @@ impl Context {
         self.write_register(core, Register(CoreRegister::Lr), 0xFFFF_FFFF)?;
         self.write_register(core, Register(CoreRegister::Xpsr), 1 << 24)?;
         self.write_register(core, Register(CoreRegister::Pc), u64::from(entry))?;
-        Ok(u64::from(entry))
+        Ok(())
     }
 
     // Faults.

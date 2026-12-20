@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Bench-tests dbg on an STM32N6570-DK through the board's own STLINK-V3EC.
+Bench-tests dbg on an STM32N6570-DK through the board's own STLINK-V3EC, or through
+another probe named with -Probe, such as probe-hs.
 
 .DESCRIPTION
 Builds dbg and the bench firmware (firmware/), starts a private dbg daemon, and runs
@@ -31,11 +32,12 @@ Everything the script runs and every answer goes to logs/bench-<time>.log next t
 script, and a JSON copy of the results table to logs/bench-<time>.json.
 
 .PARAMETER Probe
-The ST-LINK to use: its probe id from `dbg call probe.list` or its serial number. Left
-out, the only ST-LINK plugged in.
+The probe to use: its probe id from `dbg call probe.list` or its serial number. A probe
+named here is used whatever its kind, so probe-hs (listed as a CMSIS-DAP probe) works
+too. Left out, the only ST-LINK plugged in.
 
 .PARAMETER SpeedKhz
-SWD clock in kHz. The ST-LINK picks the fastest clock it offers at or below this.
+SWD clock in kHz. The probe picks the fastest clock it offers at or below this.
 
 .PARAMETER SkipBuild
 Use the dbg and firmware builds already in place.
@@ -234,14 +236,21 @@ $probeId = $null
 $serial = $null
 $session = $null
 try {
-    $listed = Test-Step 'The ST-LINK is listed' {
+    # A probe named with -Probe is used whatever its kind; otherwise the bench looks for
+    # the board's ST-LINK.
+    $anyKind = $Probe -and -not $Simulate
+    $listStep = if ($anyKind) { 'The probe is listed' } else { 'The ST-LINK is listed' }
+    $listed = Test-Step $listStep {
         $answer = Invoke-Dbg 'probe.list'
         $wanted = if ($Simulate) { 'simulator' } else { 'st-link' }
-        $candidates = @($answer.probes | Where-Object { $_.kind -eq $wanted })
+        $candidates = @($answer.probes | Where-Object { $anyKind -or $_.kind -eq $wanted })
         if ($Probe) {
             $candidates = @($candidates | Where-Object { $_.probe -eq $Probe -or $_.serial -eq $Probe -or $_.probe -eq "probe:$Probe" })
         }
         $all = ($answer.probes | ForEach-Object { "$($_.probe) ($($_.kind))" }) -join ', '
+        if ($anyKind) {
+            Assert ($candidates.Count -ge 1) "no probe $Probe among the probes: $all. Check the cable, and that no other tool holds the probe."
+        }
         Assert ($candidates.Count -ge 1) "no ST-LINK among the probes: $all. Check the cable, ST's driver, and that no other tool holds the ST-LINK."
         Assert ($candidates.Count -eq 1) "several ST-LINKs: $all; pick one with -Probe"
         $script:probeId = $candidates[0].probe

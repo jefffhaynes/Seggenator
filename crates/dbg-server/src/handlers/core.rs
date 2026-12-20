@@ -10,7 +10,7 @@ use dbg_api::methods::core::{
 use dbg_api::methods::fault::{Diagnosis, FaultDiagnose};
 use dbg_api::reply::{Next, Reply};
 use dbg_api::state::RunState;
-use dbg_api::values::Word;
+use dbg_api::values::{Addr, Word};
 use dbg_engine as engine;
 use serde_json::json;
 
@@ -135,20 +135,42 @@ pub(crate) async fn reset(shared: Shared, _ctx: Ctx, p: CoreReset) -> ApiResult<
         ResetMode::Halt => engine::ResetKind::Halt,
         ResetMode::Hold => engine::ResetKind::Hold,
     };
-    ses.engine.reset(kind).await.map_err(engine_error)?;
+    let report = ses
+        .engine
+        .reset_from(kind, p.vector_table.map(|a| a.0))
+        .await
+        .map_err(engine_error)?;
     let state = ses.state();
-    let summary = match p.mode {
-        ResetMode::Run => "Reset the target; it runs.".to_owned(),
-        ResetMode::Halt => format!(
-            "Reset the target and halted it at the reset vector{}.",
-            state
-                .pc
-                .as_ref()
-                .map_or(String::new(), |l| format!(", {l}"))
+    let at_pc = state
+        .pc
+        .as_ref()
+        .map_or(String::new(), |l| format!(", {l}"));
+    let summary = match (p.mode, report.restarted_from) {
+        (ResetMode::Run, Some(table)) => format!(
+            "Started the program again from its vector table at {table:#x} without a reset, \
+             which would close the {}'s debug access; it runs. Memory and peripherals keep \
+             their state.",
+            ses.chip().name
         ),
-        ResetMode::Hold => "The target is held in reset until the next reset or resume.".to_owned(),
+        (_, Some(table)) => format!(
+            "Started the program again from its vector table at {table:#x} without a reset, \
+             which would close the {}'s debug access, and halted it at its entry point{at_pc}. \
+             Memory and peripherals keep their state.",
+            ses.chip().name
+        ),
+        (ResetMode::Run, None) => "Reset the target; it runs.".to_owned(),
+        (ResetMode::Halt, None) => {
+            format!("Reset the target and halted it at the reset vector{at_pc}.")
+        }
+        (ResetMode::Hold, None) => {
+            "The target is held in reset until the next reset or resume.".to_owned()
+        }
     };
-    let mut reply = Reply::new(summary, ResetDone { mode: p.mode }).with_state(state);
+    let done = ResetDone {
+        mode: p.mode,
+        restarted_from: report.restarted_from.map(Addr),
+    };
+    let mut reply = Reply::new(summary, done).with_state(state);
     if p.mode == ResetMode::Halt {
         reply = reply.next(Next::new(
             "core.run_until",

@@ -300,3 +300,94 @@ async fn ram_images_need_a_vector_table_and_flash_images_a_driver() {
         .unwrap_err();
     assert_eq!(err.code(), "unsupported", "{err}");
 }
+
+/// A reset of an STM32N6 would close its debug access until a power cycle, and would halt
+/// in the boot ROM rather than in the program in RAM. The engine starts the program again
+/// from its vector table instead, and refuses to hold the chip in reset.
+#[tokio::test]
+async fn resets_restart_the_ram_program_on_the_stm32n6() {
+    let engine = engine();
+    let (sim, session) = open(&engine, SimChip::Stm32N6).await;
+
+    // Nothing to start yet: VTOR is 0, outside RAM.
+    let err = session.reset(ResetKind::Halt).await.unwrap_err();
+    assert_eq!(err.code(), "unsupported", "{err}");
+    assert!(err.to_string().contains("Load a program into RAM"), "{err}");
+    assert!(err.to_string().contains("power-cycled"), "{err}");
+    assert!(!sim.sim.lock().debug_closed);
+
+    session
+        .flash(n6_ram_image(), FlashOptions::default(), None)
+        .await
+        .unwrap();
+    {
+        // The program ran a while: moved its stack, turned SysTick on, and left VTOR
+        // pointing somewhere else.
+        let mut sim = sim.sim.lock();
+        sim.poke(0xE000_E010, 0x7);
+        sim.poke(0xE000_ED08, 0x1800_0000);
+    }
+    let resets_before = sim.sim.lock().resets;
+
+    let report = session.reset_from(ResetKind::Halt, None).await.unwrap();
+    assert_eq!(report.restarted_from, Some(0x3418_0400));
+    assert_eq!(report.state.cores[0].run, RunState::Halted);
+    assert_eq!(
+        report.state.cores[0].halt_reason,
+        Some(HaltReason::ResetCatch)
+    );
+    {
+        let sim = sim.sim.lock();
+        assert_eq!(sim.resets, resets_before, "the chip was reset");
+        assert!(!sim.debug_closed);
+        assert_eq!(sim.peek(0xE000_ED08), 0x3418_0400, "VTOR");
+        assert_eq!(sim.peek(0xE000_E010), 0, "SysTick");
+        assert_eq!(sim.core_register(15), 0x3418_0408, "PC");
+        assert_eq!(sim.core_register(17), 0x341F_FD00, "MSP");
+        assert!(sim.is_halted());
+    }
+
+    // A table given explicitly wins over VTOR; one that holds no table is passed over.
+    let mut other = 0x341F_0000u32.to_le_bytes().to_vec();
+    other.extend_from_slice(&0x3410_0011u32.to_le_bytes());
+    sim.sim.lock().poke_bytes(0x3410_0000, &other);
+    let report = session
+        .reset_from(ResetKind::Halt, Some(0x3410_0000))
+        .await
+        .unwrap();
+    assert_eq!(report.restarted_from, Some(0x3410_0000));
+    assert_eq!(sim.sim.lock().core_register(15), 0x3410_0010);
+    let report = session
+        .reset_from(ResetKind::Run, Some(0x3412_0000))
+        .await
+        .unwrap();
+    assert_eq!(report.restarted_from, Some(0x3410_0000), "VTOR's table");
+    assert!(!sim.sim.lock().is_halted());
+
+    let err = session.reset(ResetKind::Hold).await.unwrap_err();
+    assert_eq!(err.code(), "unsupported", "{err}");
+    let sim = sim.sim.lock();
+    assert_eq!(sim.resets, resets_before);
+    assert!(!sim.reset_asserted());
+}
+
+#[tokio::test]
+async fn the_stm32n6_is_not_attached_under_reset() {
+    let engine = engine();
+    let sim = engine.add_simulator(SimTarget::with_chip(SimChip::Stm32N6));
+    let err = engine
+        .open(
+            &sim.id,
+            SessionOptions {
+                chip: Some("STM32N657X0".into()),
+                connect_under_reset: true,
+                ..SessionOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("power-cycled"), "{err}");
+    let sim = sim.sim.lock();
+    assert_eq!(sim.resets, 0);
+    assert!(!sim.reset_asserted() && !sim.debug_closed);
+}
