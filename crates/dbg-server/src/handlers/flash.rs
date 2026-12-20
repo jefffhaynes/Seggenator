@@ -189,6 +189,11 @@ async fn flash(
         .map_or_else(|| "?".to_owned(), |e| format!("{e:#x}"));
     let then_text = match then {
         _ if erasing => "the cores are halted".to_owned(),
+        _ if report.reset_skipped => format!(
+            "halted where the flash loader left it, not reset: a reset would close the {}'s \
+             debug access until the board is power-cycled",
+            ses.engine.target().chip
+        ),
         AfterFlash::Run if report.in_ram => format!("running from {entry}"),
         AfterFlash::ResetHalt if report.in_ram => {
             format!("halted at its entry point {entry}")

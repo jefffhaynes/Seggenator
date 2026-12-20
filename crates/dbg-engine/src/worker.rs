@@ -1223,7 +1223,9 @@ impl Context {
     // Flash.
 
     /// Programs `image`: checks it against the guarded ranges, resets the chip and halts
-    /// every core, runs the chip's flash driver and resets as asked.
+    /// every core, runs the chip's flash driver and resets as asked. Chips that a reset
+    /// would lock out (see [`dbg_core::chips::resets_close_debug`]) are halted instead of
+    /// reset, before and after.
     pub fn flash(
         &mut self,
         image: &FlashImage,
@@ -1278,7 +1280,14 @@ impl Context {
         // watchdog counting, the MPU on, the flash controller locked or busy, the caches
         // on, or the core in a handler or unprivileged, and any of these can make the
         // flash routines fault, fail or be cut off by a reset part way through.
-        self.reset(ResetKind::Halt, None)?;
+        //
+        // A chip that a reset would lock out is only halted. Its "reset" restarts a
+        // program in RAM instead (see `reset`), which is no help here: the flash routines
+        // are about to overwrite RAM, and with no program in RAM it fails outright.
+        let resets_close_debug = dbg_core::chips::resets_close_debug(&description);
+        if !resets_close_debug {
+            self.reset(ResetKind::Halt, None)?;
+        }
         // Nothing may run from flash while it changes.
         for index in 0..self.cores.len() {
             self.halt(CoreId(index as u8))?;
@@ -1321,7 +1330,11 @@ impl Context {
         self.publish();
         let outcome = result.map_err(|e| self.convert(e))?;
         observed?;
-        if let Some(kind) = options.reset_after {
+        // A chip that a reset would lock out stays halted: a real reset would close its
+        // debug access, and restarting whatever program was in RAM would run it over RAM
+        // the flash routines have just used.
+        let reset_skipped = options.reset_after.is_some() && resets_close_debug;
+        if let Some(kind) = options.reset_after.filter(|_| !reset_skipped) {
             self.reset(kind, None)?;
         }
         Ok(FlashReport {
@@ -1332,6 +1345,7 @@ impl Context {
             elapsed_ms: started.elapsed().as_millis() as u64,
             in_ram: false,
             entry: None,
+            reset_skipped,
         })
     }
 
@@ -1408,6 +1422,7 @@ impl Context {
             elapsed_ms: started.elapsed().as_millis() as u64,
             in_ram: true,
             entry,
+            reset_skipped: false,
         })
     }
 
