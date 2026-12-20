@@ -1,0 +1,15 @@
+diff --git a/minichlink/serial_dev.c b/minichlink/serial_dev.c
+index 5facd76..d278a72 100644
+--- a/minichlink/serial_dev.c
++++ b/minichlink/serial_dev.c
+@@ -156,6 +156,10 @@ int serial_dev_do_dtr_reset(serial_dev_t *dev) {
+ 	int argp = TIOCM_DTR;
+ 	// Arduino DTR reset.
+ 	if (ioctl(dev->fd, TIOCMBIC, &argp) == -1) {
++		// A pseudo-terminal (for example a programmer running as a local process) has no
++		// modem-control lines, so there is no DTR to pulse and nothing to reset.
++		if (errno == ENOTTY || errno == EINVAL)
++			return 0;
+ 		perror("ioctl");
+ 		return -1;
+ 	}

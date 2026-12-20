@@ -122,8 +122,8 @@ update. They are left to a change in that crate.
 ### Bootloader (`../probe-hs-boot`)
 
 The QFN-28 package ties BOOT0 low inside, so WCH's ROM bootloader can't be reached from a pin. The first programming
-goes through the test pads with a WCH-LinkE (`wlink`), once, and puts on this bootloader; after that, updates go
-over USB with standard DFU (`dfu-util`).
+goes through the test pads with a WCH-LinkE (`wlink`) or a Raspberry Pi ([`../pi-funprog`](../pi-funprog/)), once,
+and puts on this bootloader; after that, updates go over USB with standard DFU (`dfu-util`).
 
 - At reset the bootloader stays in DFU mode if the application asked for it (a magic value in backup registers 1
   and 2, which survive a reset but not a power cycle), if BOOT (PC3) is held, or if the application area doesn't
@@ -175,4 +175,5 @@ dfu-util -D probe-hs.bin              # once the bootloader is on the board
 ```
 
 The bootloader goes on first, through the test pads: `cargo run --release` in `../probe-hs-boot` calls
-`wlink flash`.
+`wlink flash` for a WCH-LinkE. Without one, [`../pi-funprog`](../pi-funprog/) programs both images from a Raspberry
+Pi's GPIO pins.
