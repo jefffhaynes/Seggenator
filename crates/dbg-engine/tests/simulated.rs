@@ -552,11 +552,12 @@ async fn closing_without_a_runtime_returns_after_the_detach() {
     session.close_blocking(WAIT).unwrap();
 
     // Everything a detach does is already done, so a program may exit now.
-    let mut sim = sim.sim.lock();
-    assert!(!sim.is_halted());
-    assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
-    assert!(!sim.debug_power_requested());
-    drop(sim);
+    {
+        let mut sim = sim.sim.lock();
+        assert!(!sim.is_halted());
+        assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
+        assert!(!sim.debug_power_requested());
+    }
     assert!(
         engine
             .open(&session.probe().id, Default::default())
