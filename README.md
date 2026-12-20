@@ -12,7 +12,7 @@ existing debug stacks or vendor libraries.
 
 ## Architecture
 
-The project has five layers. Each one talks only to the layer next to it.
+The project is built in layers. Each one talks only to the layers next to it.
 
 | Layer | What it is | Where |
 |-------|------------|-------|
@@ -22,7 +22,10 @@ The project has five layers. Each one talks only to the layer next to it.
 | 4. Host core library | Probe abstraction, CMSIS-DAP v2 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
-| 5. AI-first surface | A CLI with machine-readable output, and an MCP server so that agents can run debug sessions. | [`crates/dbg-cli`](crates/dbg-cli), [`crates/dbg-mcp`](crates/dbg-mcp) |
+| 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
+| 4e. Symbols | ELF and DWARF: functions, inlined frames, source lines, CFI unwinding, local and global variables, and C expressions over them. | [`crates/dbg-sym`](crates/dbg-sym) |
+| 5. The API | One typed, versioned API for every client: 43 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
+| 6. Clients | An MCP server for AI agents, and a command line tool that people and scripts use the same way. | [`crates/dbg-mcp`](crates/dbg-mcp), [`crates/dbg-cli`](crates/dbg-cli) |
 
 ### Design notes
 
@@ -38,8 +41,12 @@ The project has five layers. Each one talks only to the layer next to it.
   controllers behave like the real ones, plus a loopback transport that serves
   wire-protocol frames the way probe firmware would. Recorded sessions on real boards
   replay as tests.
-- **Agent-friendly output.** Commands print tables for people and JSON (`--json`) for
-  programs and agents.
+- **Agents first.** Every client, the MCP server and the command line included, goes
+  through the same API, so anything a person can do an agent can do, and the other way
+  round. Answers are bounded and say what happened in one line; long operations block
+  until something happens instead of being polled; every error carries a hint and the
+  calls that would fix it. Commands print summaries for people and JSON (`--json`) for
+  programs.
 
 ## Repository layout
 
@@ -47,11 +54,16 @@ The project has five layers. Each one talks only to the layer next to it.
 crates/
   dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
   dbg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
-  dbg-engine/  the engine: probes, shared sessions, events, safety guard
+  dbg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
+  dbg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
+               and replays the recordings as tests
   dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
+  dbg-sym/     ELF and DWARF: symbols, source lines, unwinding, variables, expressions
+  dbg-api/     the public API: method types, JSON schema (schema/), JSON-RPC transport
+  dbg-server/  the debug server: the API on the engine, with leases, journal and events
+  dbg-mcp/     MCP server over the API
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
-  dbg-cli/     the `dbg` command line tool
-  dbg-mcp/     MCP server (placeholder)
+  dbg-cli/     the `dbg` command line tool, including `dbg daemon` and `dbg mcp`
 firmware/      probe firmware (to come)
 hardware/      Waffle EDA projects: probe boards (probe-lite, probe-hs), target-adapter
 ```
@@ -95,6 +107,51 @@ by symbol and decodes defmt). Typed lines go to down channel 0; `--telnet` serve
 on J-Link's port 19021 so existing scripts keep working; `--until` and `--fail-on` turn it
 into a CI step with an exit status. `dbg rtt --help` lists the rest.
 
+### The debug server, `dbg call` and MCP
+
+`dbg daemon` owns the probes and serves the API on a per-user socket (a named pipe on
+Windows). Every other command starts it when it is not running. `--sim` adds a simulated
+STM32F407 running real firmware, with its ELF and sources loaded when a session opens: it
+logs over RTT, then hard-faults on a division by zero and is reset by its watchdog, every
+twelve seconds of run time. Everything works on it without hardware, source lines,
+backtraces and variables included:
+
+```
+cargo run -p dbg-cli -- daemon --sim &
+cargo run -p dbg-cli -- call session.open
+cargo run -p dbg-cli -- call core.run_until '{"until": [{"fault": true}], "timeout_ms": 20000}'
+cargo run -p dbg-cli -- call fault.diagnose            # cause, faulting line, call stack, last logs
+cargo run -p dbg-cli -- call core.backtrace '{"locals": true}'
+cargo run -p dbg-cli -- call var.inspect '{"expression": "g_motor"}'
+cargo run -p dbg-cli -- schema --list                   # every method, by tier
+cargo run -p dbg-cli -- schema --method core.run_until  # one method's schema
+```
+
+`--sim demo` and `--sim steady` offer a generic Cortex-M4F instead, without symbols.
+
+Each answer starts with a one-line summary and ends with suggested next calls, written as
+`dbg call` commands. Calls that cannot be undone, such as writing option bytes, stop with a
+confirmation request that only a person can grant, with `dbg confirm` at a terminal or in
+an app. The journal (`--journal`, or `dbg call record.query`) shows who did what.
+
+`dbg mcp` serves the same API to an AI agent over MCP on stdin and stdout, as task-level
+tools (`--full` offers every method). To add it to Claude Code:
+
+```
+cargo install --path crates/dbg-cli
+claude mcp add dbg -- dbg mcp
+```
+
+or, for any MCP client that reads a JSON configuration:
+
+```json
+{ "mcpServers": { "dbg": { "command": "dbg", "args": ["mcp"] } } }
+```
+
+`dbg mcp` uses the daemon that is running, so to try it without hardware start
+`dbg daemon --sim` first. The agent and a person at `dbg call` share the target: one of them controls it at a time,
+a person can always take control from an agent, and the agent is told who has it.
+
 Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 `crates/dbg-capi/examples/list_devices.c` shows the C API in use.
 
@@ -103,8 +160,10 @@ Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 Early. The protocol types, the debug-port, access-port, memory, Cortex-M, chip and flash
 layers and the engine exist and are tested against the simulator. The CMSIS-DAP v2 path
 is written for off-the-shelf probes but has not yet been run against real hardware, and
-our own probe firmware does not exist yet. `dbg list` enumerates real USB devices. RTT
-runs end to end against the engine's simulator.
+our own probe firmware does not exist yet. `dbg list` enumerates real USB devices. RTT,
+the debug server, `dbg call` and `dbg mcp` run end to end against the engine's simulator,
+including flashing, faults, backtraces and variables on a simulated STM32F4 with real
+firmware symbols.
 
 ## License
 
