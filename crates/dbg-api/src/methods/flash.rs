@@ -16,7 +16,9 @@ use super::session::ImageInfo;
 /// returns the result if it finished, or the job handle and its progress if not (then call
 /// job.wait). Calling again with the same idempotency key returns the same job instead of
 /// flashing twice. An ELF also becomes the session's image for symbols; other formats
-/// leave the session's image as it is.
+/// leave the session's image as it is. On a chip with no flash driver (such as the
+/// STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded
+/// there instead and started from its vector table without a reset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlashProgram {

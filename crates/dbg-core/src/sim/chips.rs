@@ -11,6 +11,8 @@
 //!   `ERASEUICR`), with code flash and UICR.
 //! - [`Rp2040Sim`]: RP2040 `CHIP_ID`, a multi-drop debug port, a boot ROM function table
 //!   whose flash functions run natively, and an external QSPI flash behind XIP.
+//! - [`SimChip::Stm32N6`]: the STM32N6 debug port (DPv2 with `TARGETID`) and its access
+//!   ports: an APB-AP first, the Cortex-M55 behind access port 1. Memory is plain RAM.
 
 use std::collections::BTreeMap;
 
@@ -26,6 +28,8 @@ pub enum SimChip {
     Nrf52(Nrf52Sim),
     /// An RP2040.
     Rp2040(Rp2040Sim),
+    /// An STM32N6 in development boot.
+    Stm32N6,
 }
 
 /// Debug-port and core identification of a simulated chip.
@@ -38,6 +42,14 @@ pub(crate) struct CoreConfig {
     pub mvfr0: u32,
     /// `TARGETSEL` that selects the debug port on a multi-drop bus.
     pub targetsel: Option<u32>,
+    /// `TARGETID`, read with `DPBANKSEL` 2; 0 when not modelled.
+    pub targetid: u32,
+    /// The access port in front of the core and memory.
+    pub core_ap: u8,
+    /// `IDR` of the core's access port.
+    pub core_ap_idr: u32,
+    /// `IDR` of other access ports, whose other registers read as zero.
+    pub other_aps: &'static [(u8, u32)],
 }
 
 /// A Cortex-M4F with FPB revision 1 (six code comparators) and four DWT comparators.
@@ -48,6 +60,26 @@ pub(crate) const CORTEX_M4F: CoreConfig = CoreConfig {
     dwt_ctrl: super::SIM_DWT_CTRL,
     mvfr0: super::SIM_MVFR0,
     targetsel: None,
+    targetid: 0,
+    core_ap: 0,
+    core_ap_idr: super::SIM_AP_IDR,
+    other_aps: &[],
+};
+
+/// An STM32N6: a Cortex-M55 r1p1 with FPB revision 2 (eight code comparators) and four
+/// DWT comparators, behind access port 1 of a DPv2 debug port. Access port 0 is an
+/// APB-AP and access port 2 an AXI-AP.
+pub(crate) const STM32N6: CoreConfig = CoreConfig {
+    dpidr: 0x6BA0_2477,
+    cpuid: 0x411F_D221,
+    fp_ctrl: 0x1000_0080,
+    dwt_ctrl: 0x4000_0000,
+    mvfr0: super::SIM_MVFR0,
+    targetsel: None,
+    targetid: crate::chips::stm32n6::TARGETID,
+    core_ap: crate::chips::stm32n6::CORE_AP,
+    core_ap_idr: 0x8477_0001,
+    other_aps: &[(0, 0x5477_0002), (2, 0x9477_0004)],
 };
 
 impl SimChip {
@@ -63,7 +95,9 @@ impl SimChip {
                 dwt_ctrl: 0x2000_0000,
                 mvfr0: 0,
                 targetsel: Some(Rp2040Sim::TARGETSEL_CORE0),
+                ..CORTEX_M4F
             },
+            SimChip::Stm32N6 => STM32N6,
             _ => CORTEX_M4F,
         }
     }
@@ -71,7 +105,7 @@ impl SimChip {
     /// Value of a modelled register or memory word, or `None` for plain RAM.
     pub(crate) fn read(&mut self, address: u32) -> Option<u32> {
         match self {
-            SimChip::Generic => None,
+            SimChip::Generic | SimChip::Stm32N6 => None,
             SimChip::Stm32F4(chip) => chip.read(address),
             SimChip::Nrf52(chip) => chip.read(address),
             SimChip::Rp2040(chip) => chip.read(address),
@@ -81,7 +115,7 @@ impl SimChip {
     /// Handles a write to a modelled address. Returns `false` for plain RAM.
     pub(crate) fn write(&mut self, address: u32, value: u32) -> bool {
         match self {
-            SimChip::Generic => false,
+            SimChip::Generic | SimChip::Stm32N6 => false,
             SimChip::Stm32F4(chip) => chip.write(address, value),
             SimChip::Nrf52(chip) => chip.write(address, value),
             SimChip::Rp2040(chip) => chip.write(address, value),
@@ -104,7 +138,7 @@ impl SimChip {
     /// Returns the chip to its power-on state, keeping flash contents.
     pub(crate) fn reset(&mut self) {
         match self {
-            SimChip::Generic => {}
+            SimChip::Generic | SimChip::Stm32N6 => {}
             SimChip::Stm32F4(chip) => chip.reset(),
             SimChip::Nrf52(chip) => chip.reset(),
             SimChip::Rp2040(chip) => chip.reset(),

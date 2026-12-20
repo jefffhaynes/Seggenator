@@ -44,6 +44,10 @@ pub enum SimScenario {
     Demo,
     /// A generic Cortex-M4F that only logs, on two RTT channels.
     Steady,
+    /// A simulated STM32N6 in development boot, with no firmware running: its Cortex-M55
+    /// sits behind access port 1 and it has SRAM only, so images load into RAM. For trying
+    /// the STM32N6 bench script without a board.
+    Stm32n6,
 }
 
 #[derive(Debug, Args)]
@@ -152,6 +156,11 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
             None => None,
             Some(SimScenario::Steady) => Some(Demo::with_engine(engine.clone(), Scenario::Steady)),
             Some(SimScenario::Demo) => Some(Demo::with_engine(engine.clone(), Scenario::Demo)),
+            Some(SimScenario::Stm32n6) => {
+                use dbg_engine::sim::{SimChip, SimTarget};
+                engine.add_simulator(SimTarget::with_chip(SimChip::Stm32N6));
+                None
+            }
             Some(SimScenario::Stm32f4) => {
                 let dir = std::env::temp_dir().join(format!("dbg-demo-{}", std::process::id()));
                 let demo = Demo::stm32f4(engine.clone(), Scenario::Demo, &dir)
@@ -359,7 +368,10 @@ pub fn call(args: CallArgs) -> Result<ExitCode, String> {
             std::io::stdin()
                 .read_to_string(&mut text)
                 .map_err(|e| format!("cannot read parameters from stdin: {e}"))?;
-            serde_json::from_str(&text).map_err(|e| format!("the parameters are not JSON: {e}"))?
+            // Windows PowerShell starts what it pipes to a program with a byte order mark
+            // when the console uses UTF-8.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            serde_json::from_str(text).map_err(|e| format!("the parameters are not JSON: {e}"))?
         }
         Some(text) => serde_json::from_str(text).map_err(|e| {
             format!("the parameters are not JSON: {e}; write them as an object, such as '{{\"core\": 0}}'")

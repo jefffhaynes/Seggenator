@@ -544,6 +544,29 @@ async fn closing_lets_the_target_run_without_a_debugger() {
 }
 
 #[tokio::test]
+async fn closing_without_a_runtime_returns_after_the_detach() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    session.halt(CORE).await.unwrap();
+    // The session's worker is its own thread, so blocking this one is fine.
+    session.close_blocking(WAIT).unwrap();
+
+    // Everything a detach does is already done, so a program may exit now.
+    {
+        let mut sim = sim.sim.lock();
+        assert!(!sim.is_halted());
+        assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
+        assert!(!sim.debug_power_requested());
+    }
+    assert!(
+        engine
+            .open(&session.probe().id, Default::default())
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn closing_can_leave_halted_cores_halted() {
     let engine = engine();
     let sim = engine.add_simulator(SimTarget::free_running());

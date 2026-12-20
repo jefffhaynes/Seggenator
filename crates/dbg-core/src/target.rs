@@ -189,10 +189,8 @@ impl<P: Probe> Target<P> {
             },
             selected,
         };
-        let layout = chips::core_layout(&mut target, options.chip.as_deref())?;
-        for (index, access) in layout.into_iter().enumerate() {
-            let core = target.describe_core(index, access)?;
-            target.description.cores.push(core);
+        if let Err(e) = target.find_cores(options.chip.as_deref()) {
+            return Err(chips::explain_core_fault(&mut target, e));
         }
         if options.connect_under_reset {
             target.release_reset_halted()?;
@@ -311,6 +309,16 @@ impl<P: Probe> Target<P> {
         }
     }
 
+    /// Finds the cores and describes each, into the description.
+    fn find_cores(&mut self, chip: Option<&str>) -> Result<()> {
+        let layout = chips::core_layout(self, chip)?;
+        for (index, access) in layout.into_iter().enumerate() {
+            let core = self.describe_core(index, access)?;
+            self.description.cores.push(core);
+        }
+        Ok(())
+    }
+
     fn describe_core(&mut self, index: usize, access: CoreAccess) -> Result<CoreDescription> {
         let mut mem = self.memory_via(access)?;
         let mut core = CortexM::new(&mut mem);
@@ -395,7 +403,8 @@ impl<P: Probe> Target<P> {
                 }
             }
         }
-        if !any_left_halted {
+        // Some chips close debug access when the debug domain powers down.
+        if !any_left_halted && !chips::keeps_debug_powered(&self.description) {
             let mut ports: Vec<Option<u32>> = self
                 .description
                 .cores

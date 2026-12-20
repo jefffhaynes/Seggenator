@@ -7,6 +7,8 @@
 //! - [`stm32f4`]: STM32F4 lines, from `DBGMCU_IDCODE`.
 //! - [`nrf52`]: nRF52805 to nRF52840, from `FICR.INFO.PART`.
 //! - [`rp2040`]: RP2040, from `CHIP_ID`, with both cores on the multi-drop bus.
+//! - [`stm32n6`]: STM32N6, from the debug port's `TARGETID`, with its core behind access
+//!   port 1; SRAM only, as its external flash needs a loader.
 //!
 //! A chip no family recognises gets the architectural Cortex-M memory map and no flash
 //! driver.
@@ -14,6 +16,7 @@
 pub mod nrf52;
 pub mod rp2040;
 pub mod stm32f4;
+pub mod stm32n6;
 
 use dbg_proto::Ack;
 
@@ -25,7 +28,7 @@ use crate::target::{
 use crate::{Error, Probe, Result};
 
 /// Chip families, by the key [`Identity::family`] uses.
-pub const FAMILIES: &[&str] = &["stm32f4", "nrf52", "rp2040"];
+pub const FAMILIES: &[&str] = &["stm32f4", "nrf52", "rp2040", "stm32n6"];
 
 /// What identification found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,16 +86,22 @@ pub fn connect<P: Probe>(dp: &mut DebugPort<P>) -> Result<(DpIdr, Option<u32>)> 
 /// `TARGETSEL` values tried on multi-drop buses, in order.
 const MULTIDROP_TARGETS: &[u32] = &[rp2040::TARGETSEL_CORE0];
 
-/// The cores of the connected chip and how each is reached: the core behind access port
-/// 0 of the connected debug port, plus the RP2040's second core when it answers.
+/// The cores of the connected chip and how each is reached: the core behind the system
+/// MEM-AP of the connected debug port (see [`core_ap`]), plus the RP2040's second core
+/// when it answers.
 pub fn core_layout<P: Probe>(
     target: &mut Target<P>,
     chip: Option<&str>,
 ) -> Result<Vec<CoreAccess>> {
     let _ = chip;
     let selected = target.multidrop_target();
+    let ap = if selected.is_none() {
+        core_ap(target)?
+    } else {
+        ApAddress::V1(0)
+    };
     let mut cores = vec![CoreAccess {
-        ap: ApAddress::V1(0),
+        ap,
         targetsel: selected,
     }];
     if selected == Some(rp2040::TARGETSEL_CORE0)
@@ -104,6 +113,85 @@ pub fn core_layout<P: Probe>(
         });
     }
     Ok(cores)
+}
+
+/// `IDR.CLASS` of a MEM-AP.
+const AP_CLASS_MEM: u32 = 0b1000;
+
+/// `IDR.TYPE` values of MEM-APs onto AHB: AHB3, AHB5, and AHB5 with enhanced `HPROT`.
+const AP_TYPES_AHB: [u32; 3] = [0x1, 0x5, 0x8];
+
+/// The access port that reaches the core: access port 0, unless that is a MEM-AP onto a
+/// bus other than AHB (such as the APB-AP for debug components that comes first on the
+/// STM32N6), in which case the first AHB MEM-AP among access ports 1 to 7. ADIv6 debug
+/// ports keep access port 0.
+pub fn core_ap<P: Probe>(target: &mut Target<P>) -> Result<ApAddress> {
+    let first = ApAddress::V1(0);
+    if target.description().dpidr.version() >= 3 {
+        return Ok(first);
+    }
+    let is_mem = |idr: u32| (idr >> 13) & 0xF == AP_CLASS_MEM;
+    let is_ahb = |idr: u32| AP_TYPES_AHB.contains(&(idr & 0xF));
+    match ap_idr(target, 0)? {
+        Some(idr) if is_mem(idr) && !is_ahb(idr) => {}
+        _ => return Ok(first),
+    }
+    for apsel in 1..=7 {
+        if let Some(idr) = ap_idr(target, apsel)?
+            && is_mem(idr)
+            && is_ahb(idr)
+        {
+            return Ok(ApAddress::V1(apsel));
+        }
+    }
+    Ok(first)
+}
+
+/// Explains a fault met while finding the cores, when the chip is one known to close
+/// debug access: an STM32N6 out of development boot, or reset since it entered it,
+/// answers on its debug port (so `TARGETID` still identifies it) but faults every
+/// access-port transfer. Other errors come back unchanged.
+pub(crate) fn explain_core_fault<P: Probe>(target: &mut Target<P>, error: Error) -> Error {
+    if !matches!(
+        error,
+        Error::Ack {
+            ack: Ack::Fault,
+            ..
+        }
+    ) || target.description().dpidr.version() < 2
+    {
+        return error;
+    }
+    let dp = target.debug_port();
+    if dp.clear_sticky_errors().is_err() {
+        return error;
+    }
+    match dp.read_dp(crate::adi::DpRegister::TARGETID) {
+        Ok(targetid) if stm32n6::is_stm32n6(targetid) => Error::NoTarget(stm32n6::DEBUG_CLOSED),
+        _ => error,
+    }
+}
+
+/// Whether detaching should leave the debug domain powered. On the STM32N6, the debug
+/// access the boot ROM opened in development boot does not survive a reset and may not
+/// survive the debug domain powering down, after which every attach faults until the
+/// board is power-cycled; leaving it powered keeps the next attach working.
+pub fn keeps_debug_powered(description: &TargetDescription) -> bool {
+    description.family.as_deref() == Some("stm32n6")
+}
+
+/// Reads an ADIv5 access port's `IDR`, treating a fault as "no access port there".
+fn ap_idr<P: Probe>(target: &mut Target<P>, apsel: u8) -> Result<Option<u32>> {
+    let dp = target.debug_port();
+    match dp.read_ap(ApAddress::V1(apsel), 0xFC) {
+        Ok(0) => Ok(None),
+        Ok(idr) => Ok(Some(idr)),
+        Err(Error::Ack { .. }) => {
+            dp.clear_sticky_errors()?;
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Identifies the chip, or falls back to the generic Cortex-M description.
@@ -122,8 +210,8 @@ pub fn identify<P: Probe>(target: &mut Target<P>, chip: Option<&str>) -> Result<
             .find(|f| lower.starts_with(*f))
             .ok_or_else(|| {
                 Error::Target(format!(
-                    "no support for chip {name}; known families: STM32F4, nRF52, RP2040 \
-                     (or \"generic\")"
+                    "no support for chip {name}; known families: STM32F4, STM32N6, nRF52, \
+                     RP2040 (or \"generic\")"
                 ))
             })?;
         return identify_family(target, family)?.ok_or_else(|| {
@@ -133,12 +221,13 @@ pub fn identify<P: Probe>(target: &mut Target<P>, chip: Option<&str>) -> Result<
         });
     }
     let multidrop = target.multidrop_target().is_some();
+    // The STM32N6 check reads only a debug-port register, so it comes first.
     let order: &[&str] = if multidrop || target.description().dpidr.0 == rp2040::DPIDR {
-        &["rp2040", "stm32f4", "nrf52"]
+        &["stm32n6", "rp2040", "stm32f4", "nrf52"]
     } else {
-        // STM32 first: on other chips its ID register faults or reads as zero, while
-        // the nRF52 FICR address is ordinary RAM on some STM32s.
-        &["stm32f4", "nrf52", "rp2040"]
+        // STM32F4 before nRF52: on other chips its ID register faults or reads as zero,
+        // while the nRF52 FICR address is ordinary RAM on some STM32s.
+        &["stm32n6", "stm32f4", "nrf52", "rp2040"]
     };
     for family in order {
         if let Some(identity) = identify_family(target, family)? {
@@ -153,6 +242,7 @@ fn identify_family<P: Probe>(target: &mut Target<P>, family: &str) -> Result<Opt
         "stm32f4" => stm32f4::identify(target),
         "nrf52" => nrf52::identify(target),
         "rp2040" => rp2040::identify(target),
+        "stm32n6" => stm32n6::identify(target),
         _ => Ok(None),
     }
 }

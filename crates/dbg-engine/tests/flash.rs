@@ -198,3 +198,80 @@ async fn flash_errors_carry_the_flash_code() {
     session.halt(CoreId(0)).await.unwrap();
     session.reset(ResetKind::Run).await.unwrap();
 }
+
+/// A RAM image for the STM32N6 the way ST lays one out: a vector table at 0x3418_0400 in
+/// AXISRAM2 (initial stack 0x341F_FD00, reset handler at 0x3418_0408 in Thumb state),
+/// then code.
+fn n6_ram_image() -> FlashImage {
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x341F_FD00u32.to_le_bytes());
+    data.extend_from_slice(&0x3418_0409u32.to_le_bytes());
+    data.extend(pattern(1000));
+    FlashImage::from_bin(0x3418_0400, data)
+}
+
+#[tokio::test]
+async fn ram_images_load_and_start_on_chips_without_flash() {
+    let engine = engine();
+    let (sim, session) = open(&engine, SimChip::Stm32N6).await;
+    assert_eq!(session.target().chip, "STM32N6");
+    let resets_before = sim.sim.lock().resets;
+    let report = session
+        .flash(
+            n6_ram_image(),
+            FlashOptions {
+                reset_after: Some(ResetKind::Halt),
+                ..FlashOptions::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(report.in_ram && report.verified);
+    assert_eq!(report.entry, Some(0x3418_0408));
+    assert_eq!(report.bytes_programmed, 1008);
+    {
+        let sim = sim.sim.lock();
+        assert_eq!(sim.peek(0xE000_ED08), 0x3418_0400, "VTOR");
+        assert_eq!(sim.core_register(15), 0x3418_0408, "PC");
+        assert_eq!(sim.core_register(17), 0x341F_FD00, "MSP");
+        assert_eq!(sim.core_register(16), 1 << 24, "xPSR");
+        assert!(sim.is_halted());
+        assert_eq!(sim.resets, resets_before, "a reset would lose the image");
+    }
+
+    // Run starts it.
+    session
+        .flash(n6_ram_image(), FlashOptions::default(), None)
+        .await
+        .unwrap();
+    assert!(!sim.sim.lock().is_halted());
+}
+
+#[tokio::test]
+async fn ram_images_need_a_vector_table_and_flash_images_a_driver() {
+    let engine = engine();
+    let (_sim, session) = open(&engine, SimChip::Stm32N6).await;
+    // A reset vector outside the image.
+    let mut data = 0x341F_FD00u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&0x0800_0001u32.to_le_bytes());
+    let err = session
+        .flash(
+            FlashImage::from_bin(0x3418_0400, data),
+            FlashOptions::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("vector table"), "{err}");
+    // External flash needs a loader.
+    let err = session
+        .flash(
+            FlashImage::from_bin(0x7000_0000, vec![0; 16]),
+            FlashOptions::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "unsupported", "{err}");
+}

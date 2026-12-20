@@ -160,6 +160,13 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
             }
             SimScenario::Demo => Demo::start(Scenario::Demo),
             SimScenario::Steady => Demo::start(Scenario::Steady),
+            SimScenario::Stm32n6 => {
+                return Err(
+                    "the simulated STM32N6 runs no firmware, so the app has nothing to show; \
+                     use it with `dbg daemon --sim stm32n6`"
+                        .into(),
+                );
+            }
         };
         let images = demo
             .image

@@ -19,7 +19,7 @@ The project is built in layers. Each one talks only to the layers next to it.
 | 1. Probe hardware | The physical probe: target connector, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
 | 2. Probe firmware | Runs on the probe. Drives SWD/JTAG and SWO, and serves the wire protocol over USB. | [`firmware/`](firmware/) |
 | 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
-| 4. Host core library | Probe abstraction, CMSIS-DAP v2 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
+| 4. Host core library | Probe abstraction, CMSIS-DAP v2 and ST-LINK/V2 and V3 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
@@ -67,6 +67,8 @@ crates/
   dbg-web/     serves the app, and the API over a WebSocket, on localhost
   dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp` and `dbg app`
 app/           the desktop app's front end (TypeScript, React)
+bench/         hardware bench runs on boards: stm32n6/ runs dbg on an STM32N6570-DK through
+               its on-board ST-LINK
 firmware/      probe firmware (to come)
 docs/          the support matrix in full
 hardware/      Waffle EDA projects: probe boards (probe-lite, probe-hs), target-adapter

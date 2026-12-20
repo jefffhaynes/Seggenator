@@ -365,7 +365,12 @@ struct Target {
 
 impl Drop for Target {
     fn drop(&mut self) {
-        self.session.close();
+        // Wait for the session to detach and release the probe: the process usually
+        // exits right after this, and a probe cut off in the middle of a command (an
+        // ST-LINK in particular) can stop answering until it is unplugged.
+        if let Err(e) = self.session.close_blocking(Duration::from_secs(5)) {
+            eprintln!("dbg: closing the session: {e}");
+        }
     }
 }
 

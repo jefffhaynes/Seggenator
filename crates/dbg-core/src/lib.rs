@@ -8,6 +8,10 @@
 //! - [`cmsis_dap`]: [`CmsisDap`](cmsis_dap::CmsisDap), the [`Probe`] for standard
 //!   CMSIS-DAP probes, over any [`DapTransport`](cmsis_dap::DapTransport); `usb_dap`
 //!   (feature `usb`) carries it on CMSIS-DAP v2 USB bulk endpoints.
+//! - [`stlink`]: [`StLink`](stlink::StLink), the [`Probe`] for ST-LINK/V2 and V3 probes
+//!   (including those on ST evaluation boards), over any
+//!   [`StLinkTransport`](stlink::StLinkTransport); `usb_stlink` (feature `usb`) carries
+//!   it on the probe's USB bulk endpoints.
 //! - [`recording`]: records CMSIS-DAP traffic to a text log and replays it, so a session
 //!   on a real board becomes a test that runs without it.
 //! - [`adi`]: the Arm Debug Interface. [`DebugPort`](adi::DebugPort) handles the SWD
@@ -39,9 +43,12 @@ pub mod memory;
 pub mod probe;
 pub mod recording;
 pub mod sim;
+pub mod stlink;
 pub mod target;
 #[cfg(feature = "usb")]
 pub mod usb_dap;
+#[cfg(feature = "usb")]
+pub mod usb_stlink;
 
 pub use dbg_proto as proto;
 pub use error::{Error, Result};

@@ -628,7 +628,7 @@ export type FlashOutcomeReply = {
   verified?: boolean | null;
 };
 
-/** Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. */
+/** Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is. On a chip with no flash driver (such as the STM32N6, which has no internal flash), an image that lies entirely in RAM is loaded there instead and started from its vector table without a reset. */
 export type FlashProgram = {
   /** Where a raw binary goes, such as "0x08000000". Only for raw binaries: ELF and Intel HEX files carry their own addresses. */
   base_address?: Addr | null;
@@ -1063,7 +1063,7 @@ export type ProbeInfo = {
   capabilities?: string[];
   /** Probe firmware version, when known. */
   firmware?: string | null;
-  /** Protocol family, such as "probe-hs" or "cmsis-dap". */
+  /** Protocol family, such as "probe-hs", "cmsis-dap" or "st-link". */
   kind: string;
   /** Product name, such as "probe-hs" or "Raspberry Pi Debug Probe". */
   name: string;

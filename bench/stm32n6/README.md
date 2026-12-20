@@ -1,0 +1,60 @@
+# STM32N6570-DK bench
+
+A first hardware run of `dbg` without probe-hs: the STM32N6570-DK's on-board STLINK-V3EC
+is the probe, and a small firmware image (`firmware/`) runs from SRAM and talks over RTT.
+Nothing is written to flash or fuses, and the chip is never reset.
+
+## Setting up the board
+
+1. Set BOOT1 to 1 (development boot) and BOOT0 to 0, then power-cycle the board. In
+   development boot the boot ROM opens debug access and waits for a debugger.
+2. Plug the USB cable into the board's ST-LINK USB-C port.
+3. On Windows, install ST's ST-LINK USB driver (STM32CubeProgrammer installs it). The
+   ST-LINK firmware must be V3J2 or later; STM32CubeProgrammer can update it.
+4. Close STM32CubeIDE and STM32CubeProgrammer so that the ST-LINK is free.
+
+If the board was reset since it was powered (the reset button, or a tool's reset), debug
+access is closed again on recent N6 silicon: power-cycle it.
+
+## Running
+
+From the repository root, in PowerShell:
+
+```
+.\bench\stm32n6\bench.ps1
+```
+
+It builds `dbg` and the firmware, starts a private `dbg daemon`, runs the checks, and
+prints a table of results. The firmware needs the `thumbv8m.main-none-eabihf` target,
+which `rust-toolchain.toml` installs. `-SkipBuild` reuses earlier builds, `-SpeedKhz`
+sets the SWD clock (8000 by default), `-Probe` picks an ST-LINK when several are plugged
+in, and `-Simulate` runs against a simulated STM32N6 to try the script without a board.
+
+Each run writes `logs/bench-<time>.log` (every call and answer), `logs/bench-<time>.json`
+(the results table) and the daemon's journal.
+
+## What it checks
+
+| Check | What it shows |
+|---|---|
+| The ST-LINK is listed | USB discovery and the ST-LINK driver |
+| A session opens and finds an STM32N6 | SWD through the ST-LINK, `TARGETID` identification, the Cortex-M55 behind access port 1 |
+| chip.info describes the N6 | Core features (TrustZone, FPU, comparators) and the memory map |
+| SRAM writes read back | Memory access through the ST-LINK's memory commands |
+| SRAM throughput | 64 KiB written and read back, timed in the engine |
+| Halt, registers, step, resume | Run control on the M55 |
+| The bench firmware loads into SRAM and starts | `flash.program` of an ELF into RAM, started from its vector table without a reset |
+| The firmware runs | Reads by symbol, and a variable that changes while the core runs |
+| RTT lines arrive, and a line comes back echoed | RTT up and down channels through the daemon |
+| A breakpoint in the running loop | FPB revision 2 on the M55 |
+| The session closes and leaves the firmware running | Detach without a reset |
+| `dbg rtt` and `dbg rtt send` | The standalone RTT tools on the same board |
+
+## The firmware
+
+`firmware/` is a dependency-free `no_std` program linked to run from AXISRAM2 at
+0x3418_0400, where ST's tools load first-stage programs in development boot. It sets up
+nothing but SysTick, prints `tick=N counter=N echoed=N` lines on RTT channel 0, echoes
+lines received on down channel 0 as `echo: <line>`, and keeps `BENCH_COUNTER` rising and
+`BENCH_MAGIC` at 0x4E36_B00F for checks by symbol. Build it on its own with
+`cargo build --release` in `firmware/`.

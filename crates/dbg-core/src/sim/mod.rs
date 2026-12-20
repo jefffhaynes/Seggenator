@@ -143,6 +143,10 @@ pub struct SimTarget {
     pub resets: u32,
     /// What resuming the core does.
     pub run_mode: RunMode,
+    /// Debug access is closed, as on an STM32N6 after a reset or after the debug domain
+    /// powered down: access-port transfers fault while the debug port still answers.
+    /// Only a new simulator (a power cycle) opens it again.
+    pub debug_closed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -189,6 +193,7 @@ impl SimTarget {
             call_result: 0,
             resets: 0,
             run_mode: RunMode::CallReturn,
+            debug_closed: false,
         }
     }
 
@@ -207,6 +212,12 @@ impl SimTarget {
             chip,
             ..Self::free_running()
         }
+    }
+
+    /// Makes the debug port answer `dpidr`, to test a host against other debug-port
+    /// versions.
+    pub fn set_dpidr(&mut self, dpidr: u32) {
+        self.config.dpidr = dpidr;
     }
 
     /// The chip model.
@@ -380,6 +391,7 @@ impl SimTarget {
     fn dp_read(&mut self, address: u8, last_ap_read: u32) -> u32 {
         match address {
             0x0 => self.config.dpidr,
+            0x4 if self.select & 0xF == 2 && self.config.targetid != 0 => self.config.targetid,
             0x4 => {
                 // Mirror each power-up request into its acknowledge, one bit above it.
                 let acks = (self.ctrl_stat & (CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ)) << 1;
@@ -409,6 +421,10 @@ impl SimTarget {
                 self.ctrl_stat &= !clear;
             }
             0x4 => {
+                let powered = CTRL_CDBGPWRUPREQ;
+                if self.closes_debug() && self.ctrl_stat & powered != 0 && value & powered == 0 {
+                    self.debug_closed = true;
+                }
                 let sticky = CTRL_STICKYERR | CTRL_STICKYCMP | CTRL_STICKYORUN | CTRL_WDATAERR;
                 self.ctrl_stat = (value & !sticky) | (self.ctrl_stat & sticky);
             }
@@ -422,14 +438,21 @@ impl SimTarget {
         if self.ctrl_stat & CTRL_STICKYERR != 0 {
             return Err(Ack::Fault);
         }
+        if self.debug_closed {
+            return self.fault();
+        }
         let powered = CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ;
         if self.ctrl_stat & powered != powered {
             return self.fault();
         }
-        let apsel = self.select >> 24;
+        let apsel = (self.select >> 24) as u8;
         let register = (self.select & 0xF0) as u8 | address;
-        if apsel != 0 {
-            return Ok(0);
+        if apsel != self.config.core_ap {
+            let idr = self.config.other_aps.iter().find(|(ap, _)| *ap == apsel);
+            return Ok(match (register, access, idr) {
+                (0xFC, Access::Read, Some(&(_, idr))) => idr,
+                _ => 0,
+            });
         }
         match (register, access) {
             (0x00, Access::Read) => Ok(self.csw),
@@ -444,7 +467,7 @@ impl SimTarget {
             }
             (0x0C, access) => self.drw(access),
             (0xF8, Access::Read) => Ok(0xE00F_F003),
-            (0xFC, Access::Read) => Ok(SIM_AP_IDR),
+            (0xFC, Access::Read) => Ok(self.config.core_ap_idr),
             (_, Access::Read) => Ok(0),
             (_, Access::Write(_)) => Ok(0),
         }
@@ -662,8 +685,16 @@ impl SimTarget {
         }
     }
 
+    /// Whether the chip closes debug access on a reset or a debug power-down.
+    fn closes_debug(&self) -> bool {
+        matches!(self.chip, SimChip::Stm32N6)
+    }
+
     fn system_reset(&mut self) {
         self.resets += 1;
+        if self.closes_debug() {
+            self.debug_closed = true;
+        }
         self.chip.reset();
         self.core.regs = [0; 21];
         self.core.regs[13] = self.peek(0x0);

@@ -29,7 +29,7 @@ pub struct ProbeInfo {
     pub name: String,
     /// Serial number.
     pub serial: String,
-    /// Protocol family, such as "probe-hs" or "cmsis-dap".
+    /// Protocol family, such as "probe-hs", "cmsis-dap" or "st-link".
     pub kind: String,
     /// Probe firmware version, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]

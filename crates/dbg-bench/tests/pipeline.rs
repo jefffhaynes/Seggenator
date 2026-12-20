@@ -37,7 +37,7 @@ impl Reference for SimReference {
                 SimChip::Stm32F4(chip) => &mut chip.flash,
                 SimChip::Nrf52(chip) => &mut chip.flash,
                 SimChip::Rp2040(chip) => &mut chip.flash,
-                SimChip::Generic => return Err("no flash".into()),
+                SimChip::Generic | SimChip::Stm32N6 => return Err("no flash".into()),
             };
             flash.erase(address, segment.data.len() as u32);
             flash.load(address, &segment.data);
