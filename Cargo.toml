@@ -11,6 +11,7 @@ members = [
     "crates/dbg-sym",
     "crates/dbg-rtt",
     "crates/dbg-server",
+    "crates/dbg-web",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ dbg-mcp = { path = "crates/dbg-mcp", version = "0.1.0" }
 dbg-rtt = { path = "crates/dbg-rtt", version = "0.1.0" }
 dbg-sym = { path = "crates/dbg-sym", version = "0.1.0" }
 dbg-server = { path = "crates/dbg-server", version = "0.1.0" }
+dbg-web = { path = "crates/dbg-web", version = "0.1.0" }
 gimli = { version = "0.34", default-features = false, features = ["read", "std", "endian-reader"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
 cbindgen = { version = "0.29", default-features = false }
