@@ -469,6 +469,7 @@ impl Endpoint {
             Endpoint::Pipe(name) => {
                 use tokio::net::windows::named_pipe::ClientOptions;
                 let pipe = ClientOptions::new().open(name)?;
+                pipe_owner::check(&pipe, name)?;
                 let (r, w) = tokio::io::split(pipe);
                 Ok(RpcClient::new(r, w))
             }
@@ -581,6 +582,83 @@ impl Endpoint {
                 }
             }
         }
+    }
+}
+
+/// Checks that a named pipe's server runs as the same Windows user as this process.
+///
+/// Pipe names are global: when the debug server is not running, another user's program
+/// could create a pipe with its name first and receive what a client sends, or answer in
+/// its place. `first_pipe_instance` only protects a server that is already listening.
+#[cfg(windows)]
+mod pipe_owner {
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+
+    use tokio::net::windows::named_pipe::NamedPipeClient;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// Fails with `PermissionDenied` unless the server end of `pipe` belongs to this user.
+    pub(super) fn check(pipe: &NamedPipeClient, name: &str) -> io::Result<()> {
+        let mut pid = 0u32;
+        // SAFETY: the handle is the open pipe's, and `pid` outlives the call.
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as HANDLE, &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: OpenProcess takes no pointers; a null result is checked below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let theirs = token_user(process);
+        // SAFETY: `process` was opened above and is closed once.
+        unsafe { CloseHandle(process) };
+        let theirs = theirs?;
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing.
+        let ours = token_user(unsafe { GetCurrentProcess() })?;
+        // SAFETY: both buffers hold a TOKEN_USER filled in by GetTokenInformation, whose
+        // SID pointer points into the same buffer, and both outlive the call.
+        let same = unsafe {
+            let theirs = &*(theirs.as_ptr() as *const TOKEN_USER);
+            let ours = &*(ours.as_ptr() as *const TOKEN_USER);
+            EqualSid(theirs.User.Sid, ours.User.Sid) != 0
+        };
+        if same {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{name} is served by another user's program, not your debug server"),
+            ))
+        }
+    }
+
+    /// The `TOKEN_USER` of `process`, in a buffer aligned for it.
+    fn token_user(process: HANDLE) -> io::Result<Vec<u64>> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: `token` outlives the call; a failure is checked.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0u32;
+        // SAFETY: a null buffer of length 0 asks only for the size, written to `len`.
+        unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len) };
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buffer` holds at least `len` bytes, aligned for TOKEN_USER.
+        let ok = unsafe {
+            GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len)
+        };
+        let error = io::Error::last_os_error();
+        // SAFETY: `token` was opened above and is closed once.
+        unsafe { CloseHandle(token) };
+        if ok == 0 { Err(error) } else { Ok(buffer) }
     }
 }
 
