@@ -22,7 +22,7 @@ use crate::convert::engine_error;
 use crate::session::Ses;
 use crate::shared::Shared;
 use crate::stepping::TempBreakpoints;
-use crate::symbolic::brief;
+use crate::symbolic::{brief, whereabouts};
 
 /// Longest run_until may wait.
 const MAX_TIMEOUT_MS: u32 = 600_000;
@@ -275,6 +275,9 @@ pub(crate) async fn run_until(
     let result = run(&shared, &ses, core, &p, timeout, &mut temps).await;
     temps.clear().await;
     let (stop, elapsed) = result?;
+    if ses.is_halted(core) {
+        ses.drain_rtt().await;
+    }
 
     let mut outcome = RunOutcome {
         stopped_by: stop.kind,
@@ -292,6 +295,18 @@ pub(crate) async fn run_until(
         .and_then(|c| c.pc)
         .map(|pc| ses.location(pc));
     let after = format_elapsed(elapsed);
+    if matches!(stop.kind, StopKind::Rtt | StopKind::Variable) && place.is_some() {
+        next.push(Next::new(
+            "core.backtrace",
+            json!({"session": ses.handle, "locals": true}),
+            "See where the core stopped and its local variables.",
+        ));
+        next.push(Next::new(
+            "core.resume",
+            json!({"session": ses.handle}),
+            "Let it run again.",
+        ));
+    }
     let summary = match stop.kind {
         StopKind::Fault => {
             let diagnosis = crate::fault::diagnose(&ses, core, false, 5).await;
@@ -322,7 +337,7 @@ pub(crate) async fn run_until(
                 "Stopped at a breakpoint{which} after {after}{}.",
                 place
                     .as_ref()
-                    .map_or(String::new(), |l| format!(", in {l}"))
+                    .map_or(String::new(), |l| format!(", {}", whereabouts(l)))
             )
         }
         StopKind::Rtt => {
@@ -336,7 +351,8 @@ pub(crate) async fn run_until(
                 place
                     .as_ref()
                     .map_or("; the core keeps running".to_owned(), |l| format!(
-                        "; halted in {l}"
+                        "; halted {}",
+                        whereabouts(l)
                     ))
             )
         }
@@ -350,14 +366,17 @@ pub(crate) async fn run_until(
                 place
                     .as_ref()
                     .map_or("; the core keeps running".to_owned(), |l| format!(
-                        "; halted in {l}"
+                        "; halted {}",
+                        whereabouts(l)
                     ))
             )
         }
         StopKind::Reset => format!("The target reset after {after}."),
         StopKind::Halt => format!(
             "The core halted after {after}{}, not at a requested condition: {}.",
-            place.as_ref().map_or(String::new(), |l| format!(" in {l}")),
+            place
+                .as_ref()
+                .map_or(String::new(), |l| format!(" {}", whereabouts(l))),
             stop.event
                 .as_ref()
                 .map_or("unknown reason", |e| e.summary.as_str())
@@ -372,7 +391,9 @@ pub(crate) async fn run_until(
             match p.on_timeout {
                 OnTimeout::Halt => format!(
                     "No condition was met within {after}; halted{}.",
-                    place.as_ref().map_or(String::new(), |l| format!(" in {l}"))
+                    place
+                        .as_ref()
+                        .map_or(String::new(), |l| format!(" {}", whereabouts(l)))
                 ),
                 OnTimeout::KeepRunning => {
                     format!("No condition was met within {after}; the core keeps running.")

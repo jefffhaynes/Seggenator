@@ -376,6 +376,17 @@ impl Ses {
         }
     }
 
+    /// Reads what the firmware has written to RTT but capture has not read yet, waiting
+    /// up to a quarter of a second. Called when the core halts, so that the last lines
+    /// before the halt, such as a fault handler's message, are in the log.
+    pub async fn drain_rtt(self: &Arc<Self>) {
+        let ses = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            ses.with_rtt(|s| s.drain(Duration::from_millis(250)))
+        })
+        .await;
+    }
+
     /// Runs `f` on the RTT service, if capture is running.
     pub fn with_rtt<R>(&self, f: impl FnOnce(&RttService) -> R) -> Option<R> {
         lock(&self.rtt).as_ref().map(f)

@@ -177,6 +177,12 @@ impl DemoFirmware {
         (self.rng >> 11) as f64 / (1u64 << 53) as f64
     }
 
+    /// Whether the firmware is in its fault handler: it has hard-faulted and the
+    /// watchdog has not reset it yet.
+    pub fn in_fault(&self) -> bool {
+        self.next.iter().any(|e| e.0 == Task::ResetNow)
+    }
+
     /// Makes the firmware fault and reset on its next step, as if told to by the shell.
     pub fn fault_now(&mut self) {
         if let Some(e) = self.next.iter_mut().find(|e| e.0 == Task::Fault) {
