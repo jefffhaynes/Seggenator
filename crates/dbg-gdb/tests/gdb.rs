@@ -460,6 +460,16 @@ async fn gdb_sees_a_fault_with_the_diagnosis_and_loads_flash() {
 
     // `load`: GDB erases and writes flash with vFlash packets; the server programs the
     // image with flash.program when GDB says it is done, and resets the core halted.
+    // A first load leaves data past where the second one ends.
+    let earlier = vec![0x5Au8; 512];
+    assert_eq!(gdb.request("vFlashErase:080e0000,00020000").await, "OK");
+    let mut write = b"vFlashWrite:80e0000:".to_vec();
+    write.extend_from_slice(&escape(&earlier));
+    gdb.send(&write).await;
+    assert_eq!(gdb.reply().await, "OK");
+    assert_eq!(gdb.request("vFlashDone").await, "OK");
+    assert_eq!(gdb.read(0x080e_0000, 512).await, earlier);
+
     let image: Vec<u8> = (0..256u32).map(|i| (i * 7 + 3) as u8).collect();
     assert_eq!(gdb.request("vFlashErase:080e0000,00020000").await, "OK");
     let mut write = b"vFlashWrite:80e0000:".to_vec();
@@ -468,6 +478,8 @@ async fn gdb_sees_a_fault_with_the_diagnosis_and_loads_flash() {
     assert_eq!(gdb.reply().await, "OK");
     assert_eq!(gdb.request("vFlashDone").await, "OK");
     assert_eq!(gdb.read(0x080e_0000, 256).await, image);
+    // What GDB erased and did not write reads as erased.
+    assert_eq!(gdb.read(0x080e_0100, 256).await, [0xFF; 256]);
     assert!(
         logged(&log).contains("GDB loaded 256 bytes"),
         "{}",

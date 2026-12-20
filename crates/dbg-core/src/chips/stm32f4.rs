@@ -6,7 +6,9 @@
 //!
 //! Main flash has sectors of 16, 16, 16, 16, 64 and then 128 KiB. Parts with 2 MiB have two
 //! banks of 1 MiB with that layout each; sectors 12 to 23 (bank 2) are encoded in
-//! `FLASH_CR.SNB` as `0b1_0000` plus the sector's index within the bank.
+//! `FLASH_CR.SNB` as `0b1_0000` plus the sector's index within the bank. The 1 MiB
+//! STM32F42x/43x and STM32F469/479 can be set to two banks of 512 KiB by the `DB1M` option
+//! bit, with the same layout and encoding per bank (sectors 0-7 and 12-19).
 //!
 //! The driver programs with 32-bit parallelism (`PSIZE` = x32), which needs a supply of
 //! 2.7 to 3.6 V; at lower voltages programming fails with `PGPERR`.
@@ -68,6 +70,11 @@ const CR_PSIZE_X32: u32 = 0b10 << 8;
 const CR_MER1: u32 = 1 << 15;
 const CR_STRT: u32 = 1 << 16;
 const CR_LOCK: u32 = 1 << 31;
+
+/// `FLASH_OPTCR.DB1M`: a 1 MiB part is organised as two banks of 512 KiB.
+const OPTCR_DB1M: u32 = 1 << 30;
+/// Parts that have the `DB1M` option: STM32F42x/43x and STM32F469/479.
+const DB1M_PARTS: [u16; 2] = [0x419, 0x434];
 
 /// One STM32F4 line.
 struct Part {
@@ -168,12 +175,16 @@ pub fn identify<P: Probe>(target: &mut Target<P>) -> Result<Option<Identity>> {
         Some(kib) if kib > 0 && kib <= part.max_flash_kib => kib,
         _ => part.max_flash_kib,
     };
-    Ok(Some(describe(part, flash_kib)))
+    let db1m = flash_kib == 1024
+        && DB1M_PARTS.contains(&dev_id)
+        && try_read(target, FLASH_OPTCR)?.is_some_and(|optcr| optcr & OPTCR_DB1M != 0);
+    Ok(Some(describe(part, flash_kib, db1m)))
 }
 
-fn describe(part: &Part, flash_kib: u32) -> Identity {
+/// The chip's identity. `db1m` says a 1 MiB part is set to two banks by `FLASH_OPTCR.DB1M`.
+fn describe(part: &Part, flash_kib: u32, db1m: bool) -> Identity {
     let flash_size = flash_kib * 1024;
-    let dual_bank = flash_size > 1536 * 1024;
+    let dual_bank = flash_size > 1536 * 1024 || db1m;
     let mut memory = Vec::new();
     if dual_bank {
         let bank = flash_size / 2;
@@ -333,16 +344,34 @@ pub struct Stm32F4Flash {
     workspace: Workspace,
     /// Main flash size in bytes.
     size: u32,
+    /// Main flash is two banks of half the size each.
+    dual_bank: bool,
 }
 
 impl Stm32F4Flash {
-    /// A driver for `size` bytes of main flash, using RAM at `workspace`.
-    pub fn new(workspace: Workspace, size: u32) -> Self {
-        Self { workspace, size }
+    /// A driver for `size` bytes of main flash, using RAM at `workspace`. `dual_bank`
+    /// says the flash is two banks of half the size each: always so with 2 MiB, and with
+    /// 1 MiB when the `DB1M` option is set.
+    pub fn new(workspace: Workspace, size: u32, dual_bank: bool) -> Self {
+        Self {
+            workspace,
+            size,
+            dual_bank,
+        }
+    }
+
+    /// Whether `memory`, a chip's memory map as [`identify`] describes it, has main
+    /// flash of `size` bytes in two banks: the second bank starts at half the size with
+    /// a 16 KiB sector, where a single bank has a 128 KiB sector.
+    pub fn is_dual_bank(memory: &[MemoryRegion], size: u32) -> bool {
+        let bank_2 = u64::from(FLASH_BASE + size / 2);
+        memory.iter().any(|r| {
+            r.kind == MemoryKind::Flash && r.start == bank_2 && r.erase_size == Some(0x4000)
+        })
     }
 
     fn dual_bank(&self) -> bool {
-        self.size > 1536 * 1024
+        self.dual_bank
     }
 
     /// `FLASH_CR.SNB` for the sector at `address`, and the sector's size.
@@ -535,7 +564,7 @@ mod tests {
 
     #[test]
     fn single_bank_layout() {
-        let id = describe(part(0x413), 1024);
+        let id = describe(part(0x413), 1024, false);
         let flash: Vec<_> = id
             .memory
             .iter()
@@ -554,7 +583,7 @@ mod tests {
 
     #[test]
     fn small_parts_have_no_128k_sectors() {
-        let id = describe(part(0x458), 128);
+        let id = describe(part(0x458), 128, false);
         let names: Vec<_> = id
             .memory
             .iter()
@@ -566,13 +595,13 @@ mod tests {
 
     #[test]
     fn dual_bank_sectors_are_encoded_from_16() {
-        let driver = Stm32F4Flash::new(Workspace::at(0x2000_0000), 2048 * 1024);
+        let driver = Stm32F4Flash::new(Workspace::at(0x2000_0000), 2048 * 1024, true);
         assert_eq!(driver.sector(0x0800_0000).unwrap(), (0, 0x4000));
         assert_eq!(driver.sector(0x0801_0000).unwrap(), (4, 0x1_0000));
         assert_eq!(driver.sector(0x080E_0000).unwrap(), (11, 0x2_0000));
         assert_eq!(driver.sector(0x0810_0000).unwrap(), (0x10, 0x4000));
         assert_eq!(driver.sector(0x081E_0000).unwrap(), (0x1B, 0x2_0000));
-        let id = describe(part(0x419), 2048);
+        let id = describe(part(0x419), 2048, false);
         assert!(
             id.memory
                 .iter()
@@ -583,6 +612,41 @@ mod tests {
                 .iter()
                 .any(|r| r.name == "FLASH bank 2 sectors 17-23")
         );
+    }
+
+    #[test]
+    fn db1m_splits_a_1_mib_part_into_two_banks() {
+        let single = describe(part(0x419), 1024, false);
+        assert!(!Stm32F4Flash::is_dual_bank(&single.memory, 1024 * 1024));
+        let id = describe(part(0x419), 1024, true);
+        let flash: Vec<_> = id
+            .memory
+            .iter()
+            .filter(|r| r.erase_size.is_some() && r.start < 0x1000_0000)
+            .map(|r| (r.name.as_str(), r.start, r.size, r.erase_size.unwrap()))
+            .collect();
+        assert_eq!(
+            flash,
+            [
+                ("FLASH bank 1 sectors 0-3", 0x0800_0000, 0x1_0000, 0x4000),
+                ("FLASH bank 1 sector 4", 0x0801_0000, 0x1_0000, 0x1_0000),
+                ("FLASH bank 1 sectors 5-7", 0x0802_0000, 0x6_0000, 0x2_0000),
+                ("FLASH bank 2 sectors 12-15", 0x0808_0000, 0x1_0000, 0x4000),
+                ("FLASH bank 2 sector 16", 0x0809_0000, 0x1_0000, 0x1_0000),
+                (
+                    "FLASH bank 2 sectors 17-19",
+                    0x080A_0000,
+                    0x6_0000,
+                    0x2_0000
+                ),
+            ]
+        );
+        assert!(Stm32F4Flash::is_dual_bank(&id.memory, 1024 * 1024));
+        let driver = Stm32F4Flash::new(Workspace::at(0x2000_0000), 1024 * 1024, true);
+        assert_eq!(driver.sector(0x0806_0000).unwrap(), (7, 0x2_0000));
+        assert_eq!(driver.sector(0x0808_0000).unwrap(), (0x10, 0x4000));
+        // Sector 19 is the bank's eighth: 0b1_0000 + 7.
+        assert_eq!(driver.sector(0x080E_0000).unwrap(), (0x17, 0x2_0000));
     }
 
     #[test]

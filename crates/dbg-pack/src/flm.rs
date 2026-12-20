@@ -75,23 +75,23 @@ pub fn parse(data: &[u8]) -> Result<CmsisAlgorithm, String> {
         image[at..at + bytes.len()].copy_from_slice(bytes);
     }
 
-    let entry = |name: &str| {
-        file.symbols()
-            .find(|s| s.name() == Ok(name))
-            .map(|s| ((s.address() & !1) - base) as u32)
+    // An entry point's offset in the image, or an error if the symbol lies outside it.
+    let entry = |name: &str| -> std::result::Result<Option<u32>, String> {
+        let Some(symbol) = file.symbols().find(|s| s.name() == Ok(name)) else {
+            return Ok(None);
+        };
+        match (symbol.address() & !1).checked_sub(base) {
+            Some(offset) if offset < image.len() as u64 => Ok(Some(offset as u32)),
+            _ => Err(format!("the entry point {name} lies outside PrgCode")),
+        }
     };
     let entries = Entries {
-        init: entry("Init"),
-        uninit: entry("UnInit"),
-        erase_chip: entry("EraseChip"),
-        erase_sector: entry("EraseSector").ok_or("there is no EraseSector function")?,
-        program_page: entry("ProgramPage").ok_or("there is no ProgramPage function")?,
+        init: entry("Init")?,
+        uninit: entry("UnInit")?,
+        erase_chip: entry("EraseChip")?,
+        erase_sector: entry("EraseSector")?.ok_or("there is no EraseSector function")?,
+        program_page: entry("ProgramPage")?.ok_or("there is no ProgramPage function")?,
     };
-    for offset in [entries.erase_sector, entries.program_page] {
-        if offset as usize >= image.len() {
-            return Err("an entry point lies outside PrgCode".into());
-        }
-    }
 
     let descriptor = named(&file, "DevDscr")
         .next()

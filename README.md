@@ -41,8 +41,8 @@ The project is built in layers. Each one talks only to the layers next to it.
   the Cortex-M debug registers, with chip models (STM32F4, nRF52, RP2040) whose flash
   controllers behave like the real ones and an ARMv6-M interpreter that runs vendors'
   flash algorithms against them, plus a loopback transport that serves
-  wire-protocol frames the way probe firmware would. Recorded sessions on real boards
-  replay as tests.
+  wire-protocol frames the way probe firmware would. Sessions that the bench records on
+  real boards replay as tests; none are checked in yet.
 - **Agents first.** Every client, the MCP server and the command line included, goes
   through the same API, so anything a person can do an agent can do, and the other way
   round. Answers are bounded and say what happened in one line; long operations block
@@ -59,7 +59,7 @@ crates/
   dbg-pack/    CMSIS-Packs: chips by name, with their memory maps and flash algorithms (FLM)
   dbg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
   dbg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
-               and replays the recordings as tests
+               and replays the recordings as tests (none checked in yet)
   dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
   dbg-sym/     ELF and DWARF: symbols, source lines, unwinding, variables, expressions
   dbg-api/     the public API: method types, JSON schema (schema/), JSON-RPC transport

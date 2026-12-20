@@ -27,7 +27,9 @@ async fn slots(ses: &Ses) -> (u8, u8) {
         .engine
         .breakpoints(engine::CoreId(0))
         .await
-        .map_or(0, |b| b.len() as u8);
+        .map_or(0, |b| {
+            b.iter().filter(|b| b.comparator.is_some()).count() as u8
+        });
     (total, total.saturating_sub(used))
 }
 

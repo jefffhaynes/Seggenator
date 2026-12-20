@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use dbg_api::methods::breakpoint::{BreakpointClear, BreakpointList, BreakpointSet};
@@ -49,9 +48,6 @@ const SIGINT: u8 = 2;
 const SIGTRAP: u8 = 5;
 const SIGKILL: u8 = 9;
 const SIGSEGV: u8 = 11;
-
-/// Names temporary files of `load`, so that two loads never share one.
-static LOADS: AtomicU32 = AtomicU32::new(0);
 
 /// What to do after a packet.
 enum Flow {
@@ -120,6 +116,53 @@ impl FlashLoad {
 
     fn is_empty(&self) -> bool {
         self.data.is_empty() && self.erase.is_empty()
+    }
+
+    /// What to program: the bytes GDB wrote, with the bytes of the ranges it erased that
+    /// it did not write as 0xFF, so that they end up erased as GDB expects rather than
+    /// keeping their old contents. Entries are sorted and do not overlap.
+    fn image(&self) -> BTreeMap<u64, Vec<u8>> {
+        let mut erase = self.erase.clone();
+        erase.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (start, len) in erase {
+            let end = start.saturating_add(len);
+            match merged.last_mut() {
+                Some((_, last_end)) if start <= *last_end => *last_end = (*last_end).max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        let mut image: BTreeMap<u64, Vec<u8>> = merged
+            .iter()
+            .map(|&(start, end)| (start, vec![0xFF; (end - start) as usize]))
+            .collect();
+        for (&start, bytes) in &self.data {
+            let end = start + bytes.len() as u64;
+            // The parts of this block outside every erased range, as (start, end).
+            let mut outside = vec![(start, end)];
+            for &(e_start, e_end) in &merged {
+                let from = start.max(e_start);
+                let to = end.min(e_end);
+                if from >= to {
+                    continue;
+                }
+                let fill = image.get_mut(&e_start).expect("an entry per erased range");
+                fill[(from - e_start) as usize..(to - e_start) as usize]
+                    .copy_from_slice(&bytes[(from - start) as usize..(to - start) as usize]);
+                outside = outside
+                    .into_iter()
+                    .flat_map(|(a, b)| [(a, b.min(from)), (a.max(to), b)])
+                    .filter(|&(a, b)| a < b)
+                    .collect();
+            }
+            for (a, b) in outside {
+                image.insert(
+                    a,
+                    bytes[(a - start) as usize..(b - start) as usize].to_vec(),
+                );
+            }
+        }
+        image
     }
 }
 
@@ -1333,7 +1376,9 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
 
     /// vFlashDone: programs what vFlashWrite sent with flash.program, which erases only
     /// the sectors the image touches, verifies, and resets the core halted at the reset
-    /// vector. Erases with nothing to program are carried out with flash.erase.
+    /// vector. Bytes of the erased ranges that GDB did not write are programmed as 0xFF,
+    /// so they read as erased afterwards. Erases with nothing to program are carried out
+    /// with flash.erase.
     async fn flash_done(&mut self) -> ApiResult<Flow> {
         let load = std::mem::take(&mut self.load);
         if load.is_empty() {
@@ -1359,18 +1404,25 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
             return Ok(Flow::ok());
         }
         let bytes: usize = load.data.values().map(Vec::len).sum();
-        let path = std::env::temp_dir().join(format!(
-            "dbg-gdb-load-{}-{}.hex",
-            std::process::id(),
-            LOADS.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::write(&path, intel_hex(&load.data))
-            .map_err(|e| ApiError::internal(format!("cannot write {}: {e}", path.display())))?;
+        // A new file of its own, readable only by this user, under an unpredictable name:
+        // the temporary directory may be shared with other users, who must not be able to
+        // plant a link at the name or swap the image before the debug server reads it.
+        // It is removed when `file` is dropped.
+        let mut file = tempfile::Builder::new()
+            .prefix("dbg-gdb-load-")
+            .suffix(".hex")
+            .tempfile()
+            .map_err(|e| ApiError::internal(format!("cannot create the image file: {e}")))?;
+        std::io::Write::write_all(&mut file, intel_hex(&load.image()).as_bytes())
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|e| {
+                ApiError::internal(format!("cannot write {}: {e}", file.path().display()))
+            })?;
         let programmed = self
             .inner
             .call(FlashProgram {
                 session,
-                image: Some(path.to_string_lossy().into_owned()),
+                image: Some(file.path().to_string_lossy().into_owned()),
                 base_address: None,
                 verify: true,
                 then: AfterFlash::ResetHalt,
@@ -1384,7 +1436,7 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                 .map(|()| r.summary),
             Err(e) => Err(e),
         };
-        let _ = std::fs::remove_file(&path);
+        drop(file);
         match result {
             Ok(summary) => {
                 self.inner
@@ -1523,6 +1575,28 @@ fn intel_hex(data: &BTreeMap<u64, Vec<u8>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erased_ranges_gdb_did_not_write_are_programmed_erased() {
+        let mut load = FlashLoad::default();
+        load.erase.push((0x0800_4000, 0x4000));
+        load.erase.push((0x0800_0000, 0x4000));
+        load.write(0x0800_0010, &[1, 2, 3]);
+        // Runs past the second erased range.
+        load.write(0x0800_7FFE, &[4, 5, 6, 7]);
+        load.write(0x0900_0000, &[8]);
+        let image = load.image();
+        let starts: Vec<u64> = image.keys().copied().collect();
+        assert_eq!(starts, [0x0800_0000, 0x0800_8000, 0x0900_0000]);
+        let erased = &image[&0x0800_0000];
+        assert_eq!(erased.len(), 0x8000);
+        assert_eq!(erased[0x10..0x13], [1, 2, 3]);
+        assert_eq!(erased[0x7FFE..], [4, 5]);
+        assert!(erased[..0x10].iter().all(|&b| b == 0xFF));
+        assert!(erased[0x13..0x7FFE].iter().all(|&b| b == 0xFF));
+        assert_eq!(image[&0x0800_8000], [6, 7]);
+        assert_eq!(image[&0x0900_0000], [8]);
+    }
 
     #[test]
     fn intel_hex_splits_at_64k_boundaries() {

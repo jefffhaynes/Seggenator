@@ -393,7 +393,13 @@ impl<P: Probe> Target<P> {
         let mem = core.memory();
         let fpb = fpb::info(mem)?;
         let watchpoints = dwt::comparator_count(mem)?;
-        let (core_type, arch) = cpuid.core().unwrap_or(("Cortex-M", cpuid.arch()));
+        let (core_type, arch) = match cpuid.core() {
+            Some(known) => known,
+            None => (
+                "Cortex-M",
+                cpuid.arch_given_dwt_devarch(self.dwt_devarch(access)?),
+            ),
+        };
         Ok(CoreDescription {
             name: format!("core{index}"),
             access,
@@ -405,6 +411,22 @@ impl<P: Probe> Target<P> {
             breakpoints: fpb.code_comparators,
             watchpoints,
         })
+    }
+
+    /// Reads `DWT_DEVARCH` of the core behind `access`, or 0 where the read faults (the
+    /// register is reserved before ARMv8-M).
+    fn dwt_devarch(&mut self, access: CoreAccess) -> Result<u32> {
+        let read = self
+            .memory_via(access)
+            .and_then(|mut m| m.read_u32(u64::from(dwt::DWT_DEVARCH)));
+        match read {
+            Ok(value) => Ok(value),
+            Err(Error::Ack { .. }) => {
+                self.dp.clear_sticky_errors()?;
+                Ok(0)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Reads a word through the first core's access port.

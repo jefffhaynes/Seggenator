@@ -17,6 +17,15 @@ async fn every_recording_replays() {
         .filter(|p| p.extension().is_some_and(|e| e == "dbgrec"))
         .collect();
     paths.sort();
+    if paths.is_empty() {
+        // Passing here proves nothing about real hardware; say so where the test output
+        // shows it, rather than look like a check that ran.
+        eprintln!(
+            "no recordings in {}: nothing was replayed (see its README to add some)",
+            dir.display()
+        );
+        return;
+    }
     for path in paths {
         count += 1;
         let expectations: Expectations = match std::fs::read_to_string(path.with_extension("json"))

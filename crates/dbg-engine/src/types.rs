@@ -371,13 +371,16 @@ pub struct RegisterValue {
     pub value: u64,
 }
 
-/// A hardware breakpoint.
+/// A breakpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Breakpoint {
     /// Instruction address.
     pub address: u64,
-    /// The comparator holding it.
-    pub comparator: u8,
+    /// The FPB comparator holding it, or `None` for a software breakpoint: a `BKPT`
+    /// instruction written over the code in RAM, used where the FPB cannot match (FPB
+    /// revision 1, as on the Cortex-M3 and M4, only matches code below `0x2000_0000`).
+    /// Software breakpoints live in shared memory, so any core that runs the code stops.
+    pub comparator: Option<u8>,
 }
 
 /// Which accesses a watchpoint catches.
