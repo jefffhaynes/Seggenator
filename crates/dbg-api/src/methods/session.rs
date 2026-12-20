@@ -232,7 +232,8 @@ pub struct SessionLoadImage {
 pub struct ImageInfo {
     /// Path it was loaded from.
     pub path: String,
-    /// First 16 hex digits of the SHA-256 of the file.
+    /// A fingerprint of the file's contents, such as "fnv1a64:238542276b5c24af": tells
+    /// builds apart, but is not a cryptographic hash.
     pub hash: String,
     /// Entry point.
     pub entry: Addr,

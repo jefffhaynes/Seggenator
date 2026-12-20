@@ -200,7 +200,17 @@ pub(crate) async fn write(shared: Shared, ctx: Ctx, p: MemWrite) -> ApiResult<Re
             "mem.write takes at most 65536 bytes",
         ));
     }
-    let end = address + data.len() as u64;
+    let Some(end) = address.checked_add(data.len() as u64) else {
+        return Err(ApiError::new(
+            ErrorKind::OutOfRange,
+            format!(
+                "writing {} byte(s) at {} runs past the end of the address space",
+                data.len(),
+                p.address
+            ),
+        )
+        .hint("chip.info lists the target's memory map."));
+    };
     let target = ses.engine.target();
     let guarded: Vec<engine::GuardedRange> = target
         .guarded

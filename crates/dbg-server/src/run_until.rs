@@ -266,13 +266,12 @@ pub(crate) async fn run_until(
     ctx: Ctx,
     p: CoreRunUntil,
 ) -> ApiResult<Reply<RunOutcome>> {
-    let _ = ctx;
     let ses = shared.session(p.session)?;
     let core = ses.core(p.core)?;
     let timeout = Duration::from_millis(u64::from(p.timeout_ms.min(MAX_TIMEOUT_MS)));
     let _control = ses.control.lock().await;
     let mut temps = TempBreakpoints::new(&ses, core);
-    let result = run(&shared, &ses, core, &p, timeout, &mut temps).await;
+    let result = run(&shared, &ses, core, &p, timeout, &mut temps, ctx.client.id).await;
     temps.clear().await;
     let (stop, elapsed) = result?;
     if ses.is_halted(core) {
@@ -422,7 +421,13 @@ async fn run(
     p: &CoreRunUntil,
     timeout: Duration,
     temps: &mut TempBreakpoints,
+    caller: u64,
 ) -> ApiResult<(Stop, Duration)> {
+    // The caller controls the session now: the lease check before the call gave it control.
+    // If it loses control while waiting (a person takes over, or the caller disconnects),
+    // the wait ends at once, so the call never acts for a client that no longer controls
+    // the core and never holds up the new holder's run control.
+    let held = ses.lease_holder() == Some(caller);
     let watches = prepare(shared, ses, core, &p.until, temps).await?;
     let polls = watches
         .iter()
@@ -439,8 +444,29 @@ async fn run(
         EventKind::Fault,
         EventKind::Reset,
         EventKind::ProbeDetached,
+        EventKind::Lease,
     ];
     loop {
+        if held && ses.lease_holder() != Some(caller) {
+            let holder = ses
+                .state()
+                .controlled_by
+                .unwrap_or_else(|| "nobody".to_owned());
+            return Err(ApiError::new(
+                dbg_api::ErrorKind::LeaseHeld,
+                format!(
+                    "run_until stopped waiting after {:.1} s: control of {} passed to {holder}",
+                    started.elapsed().as_secs_f64(),
+                    ses.handle
+                ),
+            )
+            .hint("The core was left as it was. Reading still works; to run it again, wait until control is free or ask whoever holds it.")
+            .next(Next::new(
+                "lease.status",
+                json!({"session": ses.handle}),
+                "See who controls the session.",
+            )));
+        }
         let now = Instant::now();
         if now >= deadline {
             if p.on_timeout == OnTimeout::Halt {

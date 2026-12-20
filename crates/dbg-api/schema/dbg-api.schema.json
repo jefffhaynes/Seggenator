@@ -2300,7 +2300,7 @@
           "type": "integer"
         },
         "hash": {
-          "description": "First 16 hex digits of the SHA-256 of the file.",
+          "description": "A fingerprint of the file's contents, such as \"fnv1a64:238542276b5c24af\": tells builds apart, but is not a cryptographic hash.",
           "type": "string"
         },
         "load_size": {
@@ -2354,7 +2354,7 @@
           "type": "integer"
         },
         "hash": {
-          "description": "First 16 hex digits of the SHA-256 of the file.",
+          "description": "A fingerprint of the file's contents, such as \"fnv1a64:238542276b5c24af\": tells builds apart, but is not a cryptographic hash.",
           "type": "string"
         },
         "load_size": {
@@ -2705,7 +2705,7 @@
           "description": "The holder's kind."
         },
         "idle_s": {
-          "description": "Seconds since the holder's last control call.",
+          "description": "Seconds since the holder's last control call ended. Absent while one of its calls is still running, such as a long core.run_until: the holder is busy, not idle.",
           "format": "double",
           "type": [
             "number",

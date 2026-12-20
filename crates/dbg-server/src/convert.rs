@@ -28,6 +28,7 @@ pub(crate) fn engine_error(e: engine::Error) -> ApiError {
         engine::Error::Timeout(_) => ErrorKind::Timeout,
         engine::Error::Image(_) => ErrorKind::InvalidParams,
         engine::Error::Flash(_) => ErrorKind::TargetNotResponding,
+        engine::Error::Core(c) => core_error_kind(c),
         _ => ErrorKind::Internal,
     };
     let mut error = ApiError::new(kind, message);
@@ -53,6 +54,25 @@ pub(crate) fn engine_error(e: engine::Error) -> ApiError {
             "See the breakpoints that hold the comparators.",
         )),
         _ => error,
+    }
+}
+
+/// The kind of a chip-layer error. Most say something about the probe, the target or the
+/// request, not about the server, so few of them are `internal`: callers read that kind as
+/// a bug in the server that retrying or changing the call cannot fix.
+fn core_error_kind(e: &dbg_core::Error) -> ErrorKind {
+    use dbg_core::Error as E;
+    match e {
+        E::Transport(_) | E::Protocol(_) | E::ProbeStatus(_) | E::UnexpectedResponse { .. } => {
+            ErrorKind::Transport
+        }
+        E::Usb(_) => ErrorKind::ProbeDisconnected,
+        E::Ack { .. } | E::NoTarget(_) | E::Target(_) => ErrorKind::TargetNotResponding,
+        E::Flash(_) | E::FlashAlgorithm { .. } => ErrorKind::TargetNotResponding,
+        E::Timeout(_) => ErrorKind::Timeout,
+        E::Unaligned { .. } | E::InvalidArgument(_) => ErrorKind::InvalidParams,
+        E::AddressOutOfRange(_) => ErrorKind::OutOfRange,
+        E::Unsupported(_) => ErrorKind::Unsupported,
     }
 }
 
@@ -164,6 +184,22 @@ pub(crate) fn unhex(text: &str) -> Result<Vec<u8>, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chip_layer_errors_are_not_reported_as_server_bugs() {
+        let e = engine_error(engine::Error::Core(dbg_core::Error::AddressOutOfRange(
+            0xffff_fff0,
+        )));
+        assert_eq!(e.kind, ErrorKind::OutOfRange);
+        let e = engine_error(engine::Error::Core(dbg_core::Error::Unaligned {
+            address: 1,
+            align: 4,
+        }));
+        assert_eq!(e.kind, ErrorKind::InvalidParams);
+        let e = engine_error(engine::Error::Core(dbg_core::Error::Timeout("a halt")));
+        assert_eq!(e.kind, ErrorKind::Timeout);
+        assert!(e.retryable);
+    }
 
     #[test]
     fn hex_round_trips() {

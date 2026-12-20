@@ -126,11 +126,19 @@ impl Hooks<Shared> for Policy {
             if call.tier < Tier::Control || LEASE_EXEMPT.contains(&call.method) {
                 return Ok(());
             }
+            // A control call read just before its client disconnected must not take control
+            // after the disconnect released it: nobody would be left to give it back.
+            if shared.is_gone(call.ctx.client.id) {
+                return Err(ApiError::new(
+                    dbg_api::ErrorKind::NotFound,
+                    format!("{} has disconnected", call.ctx.client.label()),
+                ));
+            }
             // An unknown or ambiguous session is the handler's to report.
             let Some(ses) = shared.session_of_params(call.params) else {
                 return Ok(());
             };
-            if let Some(change) = ses.claim(&call.ctx.client, shared.config.lease_idle)? {
+            if let Some(change) = ses.claim(&call.ctx.client, shared.config.lease_idle, true)? {
                 shared.events.push(
                     Some(ses.handle),
                     EventKind::Lease,
@@ -158,6 +166,13 @@ impl Hooks<Shared> for Policy {
         outcome: &'a ApiResult<Value>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // The control call `before` counted on the lease has finished.
+            if call.tier >= Tier::Control
+                && !LEASE_EXEMPT.contains(&call.method)
+                && let Some(ses) = shared.session_of_params(call.params)
+            {
+                ses.end_call(call.ctx.client.id);
+            }
             let session = match outcome {
                 Ok(v) => v
                     .pointer("/state/session")

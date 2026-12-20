@@ -29,6 +29,10 @@ pub(crate) struct Inner {
     pub jobs: Jobs,
     pub confirms: Confirmations,
     next_breakpoint: AtomicU32,
+    /// Held while session.open finds or opens a session, so that two clients opening the
+    /// same probe at once share one session instead of one of them failing with
+    /// probe_busy.
+    pub opening: tokio::sync::Mutex<()>,
     /// Clients whose connection has closed. Their long polls can still finish afterwards,
     /// and must not list them as users of a session again.
     gone: Mutex<HashSet<u64>>,
@@ -56,6 +60,7 @@ impl Inner {
             events: EventLog::new(),
             jobs: Jobs::new(),
             next_breakpoint: AtomicU32::new(1),
+            opening: tokio::sync::Mutex::new(()),
             gone: Mutex::new(HashSet::new()),
         }
     }

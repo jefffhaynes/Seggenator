@@ -65,6 +65,24 @@ struct Inner {
     tools: Vec<tools::ResolvedTool>,
     client: Mutex<Arc<ClientInfo>>,
     identified: tokio::sync::OnceCell<()>,
+    /// Confirmations this server asked the person about, by handle, with the API method
+    /// and arguments of the tool call that needed each. A retry that carries a person's
+    /// answer must name one of these for the same call; anything else in its
+    /// `requestState` could otherwise grant some other client's pending confirmation.
+    asked: Mutex<BTreeMap<String, (String, Value)>>,
+}
+
+/// Tool arguments as compared between a call and its retry: without `_meta`.
+fn comparable(args: &Value) -> Value {
+    match args {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(k, _)| k.as_str() != "_meta")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 impl std::fmt::Debug for McpServer {
@@ -95,6 +113,7 @@ impl McpServer {
                     ClientKind::Agent,
                 ))),
                 identified: tokio::sync::OnceCell::new(),
+                asked: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -192,6 +211,45 @@ impl McpServer {
             .map(|t| t.name.as_str())
     }
 
+    /// `text` with every API method name that is offered as a tool replaced by the tool's
+    /// name, so that hints such as "Halt it with core.halt" name what the agent can call.
+    fn tool_names_in(&self, text: &str) -> String {
+        let mut methods: Vec<(&str, &str)> = self
+            .inner
+            .tools
+            .iter()
+            .filter(|t| t.method.name != t.name)
+            .map(|t| (t.method.name, t.name.as_str()))
+            .collect();
+        // Longest first, so that no name is replaced inside a longer one.
+        methods.sort_by_key(|(m, _)| std::cmp::Reverse(m.len()));
+        let part_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+        let mut out = text.to_owned();
+        for (method, tool) in methods {
+            let mut result = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(at) = rest.find(method) {
+                let before = rest[..at].chars().next_back();
+                let after = rest[at + method.len()..].chars().next();
+                let whole = !before.is_some_and(part_of_name)
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                result.push_str(&rest[..at]);
+                result.push_str(if whole { tool } else { method });
+                rest = &rest[at + method.len()..];
+            }
+            result.push_str(rest);
+            out = result;
+        }
+        out
+    }
+
+    /// Rewrites the string member `key` of `value` with [`Self::tool_names_in`].
+    fn rename_in(&self, value: &mut Value, key: &str) {
+        if let Some(Value::String(text)) = value.get_mut(key) {
+            *text = self.tool_names_in(text);
+        }
+    }
+
     /// Rewrites `next` suggestions to name tools; drops ones for methods not offered.
     fn retarget(&self, value: &mut Value) {
         let Some(Value::Array(next)) = value.get_mut("next") else {
@@ -218,6 +276,7 @@ impl McpServer {
 
     fn success(&self, mut value: Value) -> CallToolResult {
         self.retarget(&mut value);
+        self.rename_in(&mut value, "summary");
         CallToolResult::structured(value)
     }
 
@@ -225,6 +284,16 @@ impl McpServer {
         let mut error =
             serde_json::to_value(error).unwrap_or_else(|_| json!({"message": error.message}));
         self.retarget(&mut error);
+        if error.get("kind").and_then(Value::as_str) == Some("invalid_params")
+            && let Some(Value::String(hint)) = error.get_mut("hint")
+            && hint.contains("api.describe")
+        {
+            // The API's hint points at api.describe, which is not a tool; the tool's own
+            // input schema is what an agent can check its arguments against.
+            *hint = "Check the arguments against this tool's input schema.".to_owned();
+        }
+        self.rename_in(&mut error, "message");
+        self.rename_in(&mut error, "hint");
         CallToolResult::error(vec![ContentBlock::text(
             json!({"error": error}).to_string(),
         )])
@@ -273,6 +342,14 @@ impl McpServer {
             ));
             return Ok(self.failure(&error).into());
         }
+        self.inner
+            .asked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                request.confirmation.to_string(),
+                (method.to_owned(), comparable(&args)),
+            );
         let params = confirm_elicitation(&request);
         let stateless = context
             .protocol_version()
@@ -315,6 +392,19 @@ impl McpServer {
         method: &str,
         mut args: Value,
     ) -> Result<CallToolResponse, McpError> {
+        let asked = self
+            .inner
+            .asked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(confirmation);
+        if asked.is_none_or(|(m, a)| m != method || a != comparable(&args)) {
+            let e = ApiError::invalid_params(format!(
+                "{confirmation} is not a confirmation this server asked the person about for this call"
+            ))
+            .hint("Make the call again without a request state; if it needs a person's confirmation, they will be asked.");
+            return Ok(self.failure(&e).into());
+        }
         if let Err(e) = self.decide(confirmation, granted).await {
             return Ok(self.failure(&e).into());
         }
