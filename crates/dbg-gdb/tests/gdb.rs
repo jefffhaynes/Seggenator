@@ -565,3 +565,81 @@ async fn gdb_shares_the_target_with_agents_and_people() {
         .unwrap();
     assert!(lease["holder"].is_null(), "{lease}");
 }
+
+/// On an STM32N6 a reset would close debug access until the board is power-cycled, and
+/// programs run from RAM. GDB's `load` writes the program with `X` packets, and `run` and
+/// `monitor reset` start it again from its vector table without a reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gdb_loads_into_ram_and_restarts_without_a_reset_on_the_stm32n6() {
+    use dbg_engine::sim::{SimChip, SimTarget};
+
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let sim = engine.add_simulator(SimTarget::with_chip(SimChip::Stm32N6));
+    let server = Arc::new(Server::new(engine.clone(), ServerConfig::default()));
+    let me = gdb_client();
+    let opened = call(&server, &me, "session.open", json!({})).await.unwrap();
+    assert_eq!(opened["chip"]["name"], "STM32N6", "{opened}");
+    let session: SessionHandle = serde_json::from_value(opened["session"].clone()).unwrap();
+    let api: Arc<dyn Api> = server.clone();
+    let gdb_server = GdbServer::new(api, me, session).await.unwrap();
+    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    let _served = tokio::spawn(async move { gdb_server.serve_connection(theirs).await });
+    let mut gdb = Gdb {
+        stream: ours,
+        buffer: Vec::new(),
+        acks: false,
+        console: String::new(),
+    };
+    assert!(gdb.request("?").await.starts_with("T05"));
+
+    // Before anything is loaded there is nothing to start, and the chip is not reset.
+    let said = gdb.monitor("reset halt").await;
+    assert!(said.contains("Load a program into RAM"), "{said}");
+
+    // `load` of a program in two sections: data in DTCM, which is not a vector table,
+    // then the vector table and code in AXISRAM2. GDB then points PC at the entry.
+    let data = [0x11u8; 128];
+    let mut write = b"X30000000,80:".to_vec();
+    write.extend_from_slice(&escape(&data));
+    gdb.send(&write).await;
+    assert_eq!(gdb.reply().await, "OK");
+    let mut program = Vec::new();
+    program.extend_from_slice(&0x341F_FD00u32.to_le_bytes());
+    program.extend_from_slice(&0x3418_0441u32.to_le_bytes());
+    program.resize(0x40, 0);
+    program.extend_from_slice(&[0xFE, 0xE7]); // b .
+    program.resize(0x80, 0);
+    let mut write = format!("X34180400,{:x}:", program.len()).into_bytes();
+    write.extend_from_slice(&escape(&program));
+    gdb.send(&write).await;
+    assert_eq!(gdb.reply().await, "OK");
+    assert_eq!(gdb.request("Pf=40041834").await, "OK");
+
+    // `run`: the program starts again from its table, halted at its entry.
+    let stop = gdb.request(&format!("vRun;{}", hex(b"firmware.elf"))).await;
+    assert!(stop.starts_with("T05"), "{stop}");
+    assert_eq!(gdb.register(PC).await, 0x3418_0440);
+    {
+        let sim = sim.sim.lock();
+        assert_eq!(sim.resets, 0, "the chip was reset");
+        assert!(!sim.debug_closed);
+        assert_eq!(sim.peek(0xE000_ED08), 0x3418_0400, "VTOR");
+        assert_eq!(sim.core_register(17), 0x341F_FD00, "MSP");
+    }
+
+    // `monitor reset` does the same and says so; `monitor reset hold` is refused.
+    let said = gdb.monitor("reset halt").await;
+    assert!(said.contains("without a reset"), "{said}");
+    assert!(said.contains("0x34180400"), "{said}");
+    let said = gdb.monitor("reset hold").await;
+    assert!(said.contains("error"), "{said}");
+    assert!(said.contains("power-cycled"), "{said}");
+    let said = gdb.monitor("reset run").await;
+    assert!(said.contains("it runs"), "{said}");
+    let sim = sim.sim.lock();
+    assert_eq!(sim.resets, 0);
+    assert!(!sim.reset_asserted());
+}

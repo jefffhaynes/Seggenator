@@ -195,9 +195,24 @@ impl Session {
         self.call(move |ctx| ctx.step(core)).await
     }
 
-    /// Resets the target. See [`ResetKind`].
+    /// Resets the target. See [`ResetKind`]. A chip that a reset would lock out of debug
+    /// (the STM32N6) is not reset: core 0 is started again from a program's vector table
+    /// in RAM instead, as [`reset_from`](Self::reset_from) does with no table given.
     pub async fn reset(&self, kind: ResetKind) -> Result<SessionState> {
-        self.call(move |ctx| ctx.reset(kind)).await
+        self.reset_from(kind, None).await.map(|r| r.state)
+    }
+
+    /// Resets the target, and says whether it was really reset. On a chip that a reset
+    /// would lock out of debug (the STM32N6), core 0 is started again from the vector
+    /// table at `vector_table` instead, or when that holds none (or is `None`), from the
+    /// table `VTOR` points at or the program last loaded into RAM; see
+    /// [`ResetReport::restarted_from`]. Other chips ignore `vector_table`.
+    pub async fn reset_from(
+        &self,
+        kind: ResetKind,
+        vector_table: Option<u64>,
+    ) -> Result<ResetReport> {
+        self.call(move |ctx| ctx.reset(kind, vector_table)).await
     }
 
     // Registers.

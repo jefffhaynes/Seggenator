@@ -1,0 +1,17 @@
+{
+  "name": "dbg-n6-cortex-debug-bench",
+  "displayName": "dbg STM32N6 Cortex-Debug bench",
+  "description": "Drives a Cortex-Debug session against `dbg gdb` on an STM32N6570-DK; run by ../vscode.ps1",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "publisher": "dbg",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "extensionDependencies": [
+    "marus25.cortex-debug"
+  ],
+  "activationEvents": [],
+  "main": "./extension.js"
+}

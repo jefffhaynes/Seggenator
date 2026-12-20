@@ -1,6 +1,6 @@
 //! One GDB connection: the packets GDB sends, answered with calls to the debug API.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -188,7 +188,22 @@ struct Conn<W> {
     breakpoints: BTreeMap<u64, Point<BreakpointHandle>>,
     watchpoints: BTreeMap<u64, Point<Watch>>,
     load: FlashLoad,
+    /// Where GDB wrote blocks of at least [`VECTOR_TABLE_MIN`] bytes with `X` or `M`, at
+    /// addresses aligned as a vector table must be: where `load` put the sections of a
+    /// program in RAM, one of which starts with its vector table. Resets look for the
+    /// table there, for chips that cannot be reset and start the program again from it.
+    ram_loads: BTreeSet<u64>,
 }
+
+/// The smallest Cortex-M vector table: the stack pointer and 15 exception vectors. Smaller
+/// writes are variables and the like, not a program.
+const VECTOR_TABLE_MIN: u64 = 64;
+
+/// The alignment `VTOR` needs at the least.
+const VECTOR_TABLE_ALIGN: u64 = 128;
+
+/// The most places [`Conn::ram_loads`] remembers; a program has a few sections.
+const RAM_LOADS_MAX: usize = 32;
 
 /// Serves one connection until GDB leaves or the server shuts down.
 pub(crate) async fn serve<S>(inner: Arc<Inner>, stream: S) -> std::io::Result<()>
@@ -227,6 +242,7 @@ where
         breakpoints: BTreeMap::new(),
         watchpoints: BTreeMap::new(),
         load: FlashLoad::default(),
+        ram_loads: BTreeSet::new(),
     };
     let result = conn.run().await;
     conn.clean_up().await;
@@ -494,7 +510,12 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
     /// hides the real message and aborts IDE launch sequences over a command
     /// as harmless as an unsupported reset mode.
     async fn monitor(&mut self, command: &str) -> Flow {
-        let output = match crate::monitor::run(&self.inner, command).await {
+        let vector_table = if command.trim_start().starts_with("reset") {
+            self.loaded_vector_table().await
+        } else {
+            None
+        };
+        let output = match crate::monitor::run(&self.inner, command, vector_table).await {
             Ok(output) => output,
             Err(e) => format!("error: {}", e.message),
         };
@@ -610,11 +631,51 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
             .map(|_| ())
     }
 
+    /// The vector table of the program GDB loaded into RAM, if it did: the lowest place
+    /// in [`ram_loads`](Self::ram_loads) whose first two words could be a stack pointer and
+    /// a Thumb reset vector. The debug server checks it further before using it.
+    async fn loaded_vector_table(&self) -> Option<Addr> {
+        for &address in &self.ram_loads {
+            let Ok(reply) = self
+                .inner
+                .call(MemRead {
+                    session: Some(self.inner.session),
+                    address: Some(Addr(address)),
+                    symbol: None,
+                    length: Some(8),
+                    format: MemFormat::Hex,
+                })
+                .await
+            else {
+                continue;
+            };
+            let Some(bytes) = reply.data.data.and_then(|h| unhex(h.as_bytes())) else {
+                continue;
+            };
+            let word = |i: usize| {
+                bytes
+                    .get(4 * i..4 * i + 4)
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            };
+            if let (Some(stack), Some(reset)) = (word(0), word(1))
+                && stack != 0
+                && stack.is_multiple_of(4)
+                && reset & 1 == 1
+                && reset != u32::MAX
+            {
+                return Some(Addr(address));
+            }
+        }
+        None
+    }
+
     async fn reset_halt(&self) -> ApiResult<()> {
+        let vector_table = self.loaded_vector_table().await;
         self.inner
             .call(CoreReset {
                 session: Some(self.inner.session),
                 mode: ResetMode::Halt,
+                vector_table,
             })
             .await
             .map(|_| ())
@@ -769,7 +830,7 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
         Ok(Flow::text(hex(&out)))
     }
 
-    async fn write_memory(&self, args: &[u8], binary: bool) -> ApiResult<Flow> {
+    async fn write_memory(&mut self, args: &[u8], binary: bool) -> ApiResult<Flow> {
         let colon = args
             .iter()
             .position(|&b| b == b':')
@@ -800,6 +861,12 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                 verify: false,
             })
             .await?;
+        if length >= VECTOR_TABLE_MIN
+            && address.is_multiple_of(VECTOR_TABLE_ALIGN)
+            && self.ram_loads.len() < RAM_LOADS_MAX
+        {
+            self.ram_loads.insert(address);
+        }
         Ok(Flow::ok())
     }
 

@@ -161,15 +161,51 @@ impl Image {
             .map_err(crate::convert::engine_error)
     }
 
-    /// Compares the image's loadable segments with target memory, up to a limit.
+    /// Compares the image's loadable segments with target memory, up to a limit. An
+    /// image that lies entirely in RAM (a program that runs from RAM, as on an STM32N6) is
+    /// compared by its functions' code alone: its variables change as it runs.
     pub async fn compare(&self, session: &dbg_engine::Session) -> ImageStatus {
+        let segments = self.symbols.summary().segments;
+        let memory = &session.target().memory;
+        let in_ram = |address: u64, len: u64| {
+            memory.iter().any(|r| {
+                r.kind == dbg_engine::MemoryKind::Ram
+                    && address >= r.start
+                    && address + len <= r.start + r.size
+            })
+        };
+        let ram_only = !segments.is_empty()
+            && segments
+                .iter()
+                .all(|s| in_ram(s.address, s.data.len() as u64));
+        // (address, bytes) ranges to compare.
+        let ranges: Vec<(u64, &[u8])> = if ram_only {
+            self.symbols
+                .functions()
+                .iter()
+                .filter(|f| f.size > 0)
+                .filter_map(|f| {
+                    let segment = segments.iter().find(|s| {
+                        f.address >= s.address
+                            && f.address + f.size <= s.address + s.data.len() as u64
+                    })?;
+                    let at = (f.address - segment.address) as usize;
+                    Some((f.address, &segment.data[at..at + f.size as usize]))
+                })
+                .collect()
+        } else {
+            segments
+                .iter()
+                .map(|s| (s.address, s.data.as_slice()))
+                .collect()
+        };
         let mut budget = COMPARE_LIMIT;
-        for segment in self.symbols.summary().segments {
-            for (i, chunk) in segment.data.chunks(4096).enumerate() {
+        for (start, data) in ranges {
+            for (i, chunk) in data.chunks(4096).enumerate() {
                 if budget == 0 {
                     return ImageStatus::Matches;
                 }
-                let address = segment.address + (i * 4096) as u64;
+                let address = start + (i * 4096) as u64;
                 match session.read_memory(address, chunk.len()).await {
                     Ok(bytes) if bytes == chunk => {}
                     Ok(_) => return ImageStatus::Differs,
