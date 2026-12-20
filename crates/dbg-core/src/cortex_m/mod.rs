@@ -813,25 +813,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_parts_are_placed_by_their_dwt() {
-        // Arm China Star-MC1: implementer 0x63, part 0x132, Architecture 0xF.
-        let star = CpuId(0x631F_1320);
-        assert_eq!(star.core(), None);
-        assert_eq!(star.arch(), Arch::V7M);
-        assert_eq!(star.arch_given_dwt_devarch(0x4770_1A02), Arch::V8MMain);
-        assert_eq!(star.arch_given_dwt_devarch(0), Arch::V7M);
-        // An unknown Baseline part.
-        let baseline = CpuId(0x630C_0010);
-        assert_eq!(baseline.arch_given_dwt_devarch(0x4770_1A02), Arch::V8MBase);
-        assert_eq!(baseline.arch_given_dwt_devarch(0), Arch::V6M);
-        // A known part keeps its own architecture.
-        assert_eq!(
-            CpuId(SIM_CPUID).arch_given_dwt_devarch(0x4770_1A02),
-            CpuId(SIM_CPUID).arch()
-        );
-    }
-
-    #[test]
     fn reset_and_run_leaves_the_core_running() {
         let mut dp = connected();
         dp.probe().poke(0x0000_0004, 0x0800_0201);
@@ -859,6 +840,25 @@ mod tests {
             core.vector_catch()
                 .unwrap()
                 .contains(VectorCatch::HARD_FAULT)
+        );
+    }
+
+    #[test]
+    fn unknown_parts_are_placed_by_their_dwt() {
+        // Arm China Star-MC1: implementer 0x63, part 0x132, Architecture 0xF.
+        let star = CpuId(0x631F_1320);
+        assert_eq!(star.core(), None);
+        assert_eq!(star.arch(), Arch::V7M);
+        assert_eq!(star.arch_given_dwt_devarch(0x4770_1A02), Arch::V8MMain);
+        assert_eq!(star.arch_given_dwt_devarch(0), Arch::V7M);
+        // An unknown Baseline part.
+        let baseline = CpuId(0x630C_0010);
+        assert_eq!(baseline.arch_given_dwt_devarch(0x4770_1A02), Arch::V8MBase);
+        assert_eq!(baseline.arch_given_dwt_devarch(0), Arch::V6M);
+        // A known part keeps its own architecture.
+        assert_eq!(
+            CpuId(SIM_CPUID).arch_given_dwt_devarch(0x4770_1A02),
+            CpuId(SIM_CPUID).arch()
         );
     }
 }
