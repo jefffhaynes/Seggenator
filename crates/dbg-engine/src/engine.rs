@@ -9,7 +9,7 @@ use std::time::Duration;
 use dbg_core::cmsis_dap::CmsisDap;
 use dbg_core::cmsis_dap::sim::DapSim;
 use dbg_core::recording::{Recorder, Recording, Replay};
-use dbg_core::sim::{SharedSim, SimTarget};
+use dbg_core::sim::{SharedSim, SimChip, SimTarget};
 use dbg_core::target::{self, AttachOptions, Target};
 use tokio::sync::{broadcast, oneshot};
 
@@ -93,6 +93,10 @@ pub struct Engine {
     inner: Arc<EngineInner>,
 }
 
+/// How long [`Engine::open`] waits for a just-closed session to let go of the probe; a
+/// session closed during a long job (such as flashing) finishes the job first.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Debug)]
 pub(crate) struct EngineInner {
     config: EngineConfig,
@@ -105,7 +109,8 @@ struct Registry {
     simulators: BTreeMap<ProbeId, SharedSim>,
     replays: BTreeMap<ProbeId, Recording>,
     sessions: BTreeMap<SessionId, Session>,
-    /// Probes with an open (or opening) session.
+    /// Probes in use: by an open or opening session, or by a closed session whose worker
+    /// thread has not let go of the probe yet.
     open: BTreeMap<ProbeId, SessionId>,
     next_session: u32,
     next_simulator: u32,
@@ -117,10 +122,24 @@ impl EngineInner {
         self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Removes a closed session.
+    /// Removes a session that failed to open, together with its claim on the probe.
     pub(crate) fn forget(&self, session: SessionId, probe: &ProbeId) {
         let mut registry = self.registry();
         registry.sessions.remove(&session);
+        if registry.open.get(probe) == Some(&session) {
+            registry.open.remove(probe);
+        }
+    }
+
+    /// Removes a closed session. Its claim on the probe stays until its worker thread
+    /// lets go of the probe and calls [`release`](Self::release).
+    pub(crate) fn close(&self, session: SessionId) {
+        self.registry().sessions.remove(&session);
+    }
+
+    /// Drops a session's claim on its probe; called by the worker thread as it ends.
+    pub(crate) fn release(&self, session: SessionId, probe: &ProbeId) {
+        let mut registry = self.registry();
         if registry.open.get(probe) == Some(&session) {
             registry.open.remove(probe);
         }
@@ -158,10 +177,12 @@ impl Engine {
 
     /// Registers a simulated probe with `sim` behind it and returns its handle.
     ///
-    /// Use [`SimTarget::free_running`] for a core that keeps running when resumed. The
-    /// simulated chip has 512 KiB of flash at 0, 128 KiB of RAM at `0x2000_0000`, and 16
-    /// bytes of guarded "option bytes" at `0x1FFF_C000` for exercising the irreversible-write
-    /// guard.
+    /// Use [`SimTarget::free_running`] for a core that keeps running when resumed. Without
+    /// a chip model, the simulated chip is described as having 512 KiB of flash at 0 (with
+    /// no flash driver), 128 KiB of RAM at `0x2000_0000`, and 16 bytes of guarded "option
+    /// bytes" at `0x1FFF_C000` for exercising the irreversible-write guard. With a chip
+    /// model ([`SimTarget::with_chip`]), the chip is identified, and flashed, like the
+    /// real one.
     pub fn add_simulator(&self, sim: SimTarget) -> Simulator {
         let mut registry = self.inner.registry();
         let id = ProbeId(format!("sim-{}", registry.next_simulator));
@@ -239,18 +260,33 @@ impl Engine {
             .into_iter()
             .find(|p| &p.id == probe)
             .ok_or_else(|| Error::ProbeNotFound(probe.clone()))?;
-        let id = {
-            let mut registry = self.inner.registry();
-            if let Some(&session) = registry.open.get(probe) {
-                return Err(Error::ProbeBusy {
-                    probe: probe.clone(),
-                    session,
-                });
+        // A session that was just closed may still be letting go of the probe.
+        let deadline = tokio::time::Instant::now() + RELEASE_TIMEOUT;
+        let id = loop {
+            {
+                let mut registry = self.inner.registry();
+                match registry.open.get(probe) {
+                    None => {
+                        registry.next_session += 1;
+                        let id = SessionId(registry.next_session);
+                        registry.open.insert(probe.clone(), id);
+                        break id;
+                    }
+                    Some(&session) if registry.sessions.contains_key(&session) => {
+                        return Err(Error::ProbeBusy {
+                            probe: probe.clone(),
+                            session,
+                        });
+                    }
+                    Some(_) => {}
+                }
             }
-            registry.next_session += 1;
-            let id = SessionId(registry.next_session);
-            registry.open.insert(probe.clone(), id);
-            id
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Error::Timeout(format!(
+                    "the closed session on `{probe}` to let go of the probe"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         };
         let result = self.start(id, descriptor, options).await;
         if result.is_err() {
@@ -315,7 +351,15 @@ impl Engine {
         options: SessionOptions,
     ) -> Result<Session> {
         let probe = self.open_probe(&descriptor, &options)?;
-        let simulated = descriptor.kind == ProbeKind::Simulated;
+        // A simulator without a chip model gets a made-up chip description; one with a
+        // model is identified like real hardware.
+        let simulated = descriptor.kind == ProbeKind::Simulated
+            && self
+                .inner
+                .registry()
+                .simulators
+                .get(&descriptor.id)
+                .is_some_and(|sim| matches!(sim.lock().chip(), SimChip::Generic));
         let poll = match descriptor.kind {
             ProbeKind::Replay => None,
             _ => Some(self.inner.config.poll_interval),
@@ -334,6 +378,8 @@ impl Engine {
         let (ready_tx, ready_rx) = oneshot::channel();
         let events = self.inner.events.clone();
         let thread_shared = shared.clone();
+        let engine = Arc::downgrade(&self.inner);
+        let probe_id = descriptor.id.clone();
         std::thread::Builder::new()
             .name(format!("dbg-session-{id}"))
             .spawn(move || {
@@ -358,6 +404,10 @@ impl Engine {
                     return;
                 }
                 ctx.run(jobs_rx, poll);
+                // `run` consumed the context, so the probe is closed by now.
+                if let Some(engine) = engine.upgrade() {
+                    engine.release(id, &probe_id);
+                }
             })
             .map_err(|e| Error::Unsupported(format!("cannot start a session thread: {e}")))?;
         let (probe_info, target) = ready_rx

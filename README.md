@@ -19,7 +19,7 @@ The project has five layers. Each one talks only to the layer next to it.
 | 1. Probe hardware | The physical probe: target connector, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
 | 2. Probe firmware | Runs on the probe. Drives SWD/JTAG and SWO, and serves the wire protocol over USB. | [`firmware/`](firmware/) |
 | 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
-| 4. Host core library | Probe abstraction, ADIv5/ADIv6 debug and access ports, memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, flash algorithms, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
+| 4. Host core library | Probe abstraction, CMSIS-DAP v2 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 5. AI-first surface | A CLI with machine-readable output, and an MCP server so that agents can run debug sessions. | [`crates/dbg-cli`](crates/dbg-cli), [`crates/dbg-mcp`](crates/dbg-mcp) |
@@ -34,8 +34,10 @@ The project has five layers. Each one talks only to the layer next to it.
   buffers without allocating, so the same code runs in the probe firmware and on the host.
 - **Testable without hardware.** `dbg-core` ships a simulated target (`dbg_core::sim`)
   that models DP banking, power-up acknowledges, sticky errors, MEM-AP auto-increment and
-  the Cortex-M debug registers, plus a loopback transport that serves wire-protocol frames
-  the way probe firmware would.
+  the Cortex-M debug registers, with chip models (STM32F4, nRF52, RP2040) whose flash
+  controllers behave like the real ones, plus a loopback transport that serves
+  wire-protocol frames the way probe firmware would. Recorded sessions on real boards
+  replay as tests.
 - **Agent-friendly output.** Commands print tables for people and JSON (`--json`) for
   programs and agents.
 
@@ -98,10 +100,11 @@ Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 
 ## Status
 
-Early. The protocol types, the debug-port, access-port, memory, Cortex-M and flash-loader
-layers exist and are tested against the simulator; none of it has run against probe
-firmware yet, because the firmware does not exist yet. `dbg list` enumerates real USB
-devices. RTT runs end to end against the engine's simulator.
+Early. The protocol types, the debug-port, access-port, memory, Cortex-M, chip and flash
+layers and the engine exist and are tested against the simulator. The CMSIS-DAP v2 path
+is written for off-the-shelf probes but has not yet been run against real hardware, and
+our own probe firmware does not exist yet. `dbg list` enumerates real USB devices. RTT
+runs end to end against the engine's simulator.
 
 ## License
 

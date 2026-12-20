@@ -261,6 +261,33 @@ impl<P: Probe> Target<P> {
         Ok(CortexM::new(MemAp::new(&mut self.dp, access.ap)))
     }
 
+    /// On a multi-drop bus, the `TARGETSEL` of the debug port currently selected.
+    pub fn multidrop_target(&self) -> Option<u32> {
+        self.selected
+    }
+
+    /// Whether a debug port answers to `targetsel` on the multi-drop bus. One that answers
+    /// has its debug domain powered up. Afterwards the previously selected port is
+    /// selected again.
+    pub fn probe_multidrop(&mut self, targetsel: u32) -> Result<bool> {
+        let found = match self.dp.select_multidrop(targetsel) {
+            Ok(_) => {
+                self.dp.power_up(POWER_UP_TIMEOUT)?;
+                true
+            }
+            Err(Error::Ack { .. }) => false,
+            Err(e) => return Err(e),
+        };
+        match self.selected {
+            Some(previous) => {
+                self.dp.select_multidrop(previous)?;
+            }
+            None if found => self.selected = Some(targetsel),
+            None => {}
+        }
+        Ok(found)
+    }
+
     /// Memory through a given access path, selecting its debug port first.
     pub fn memory_via(&mut self, access: CoreAccess) -> Result<MemAp<'_, P>> {
         self.select(access.targetsel)?;

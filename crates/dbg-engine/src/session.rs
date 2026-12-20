@@ -330,19 +330,23 @@ impl Session {
 
     /// Programs an image into flash, sending progress to `progress` if given.
     ///
-    /// Not available yet on any chip: chip flash drivers land in a later commit, and until
-    /// then this returns [`Error::Unsupported`].
+    /// Every core is halted first. Only the sectors the image touches are erased (unless
+    /// [`FlashOptions::erase_all`]), and bytes of those sectors outside the image are
+    /// kept. The chip's flash driver uses the first 8 KiB of RAM at `0x2000_0000`, so RAM
+    /// contents there are lost.
+    ///
+    /// Fails with [`Error::Guarded`] if the image touches a guarded range not listed in
+    /// [`FlashOptions::allow_guarded`], with [`Error::Unsupported`] for chips without a
+    /// flash driver (supported: STM32F4, nRF52, RP2040), and with [`Error::Flash`] when the
+    /// controller reports an error or the read-back differs.
     pub async fn flash(
         &self,
         image: FlashImage,
         options: FlashOptions,
         progress: Option<tokio::sync::mpsc::UnboundedSender<FlashProgress>>,
     ) -> Result<FlashReport> {
-        let _ = (&image, &options, &progress);
-        Err(Error::Unsupported(format!(
-            "flash programming for {} is not implemented yet",
-            self.target().chip
-        )))
+        self.call(move |ctx| ctx.flash(&image, &options, progress.as_ref()))
+            .await
     }
 
     // Lifetime.
@@ -356,7 +360,7 @@ impl Session {
             .unwrap_or_else(|p| p.into_inner())
             .take();
         if let Some(engine) = self.inner.engine.upgrade() {
-            engine.forget(self.inner.id, &self.inner.probe.id);
+            engine.close(self.inner.id);
         }
     }
 
