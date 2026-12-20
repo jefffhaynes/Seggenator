@@ -33,6 +33,7 @@ pub static METHODS: &[MethodInfo] = &[
     MethodInfo::of::<sym::SymLookup>(),
     MethodInfo::of::<sym::SymSource>(),
     MethodInfo::of::<flash::FlashProgram>(),
+    MethodInfo::of::<flash::FlashErase>(),
     MethodInfo::of::<rtt::RttRead>(),
     MethodInfo::of::<rtt::RttQuery>(),
     MethodInfo::of::<rtt::RttSend>(),

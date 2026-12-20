@@ -908,3 +908,207 @@ async fn a_closed_client_is_not_listed_again_when_its_long_poll_ends() {
         .unwrap();
     assert!(!status["clients"].to_string().contains("jeff"), "{status}");
 }
+
+/// One Intel HEX record.
+fn ihex_record(kind: u8, address: u16, data: &[u8]) -> String {
+    let mut bytes = vec![data.len() as u8, (address >> 8) as u8, address as u8, kind];
+    bytes.extend_from_slice(data);
+    let sum = bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+    bytes.push(sum.wrapping_neg());
+    let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+    format!(":{hex}\n")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flash_raw_binaries_intel_hex_and_erase() {
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    engine.add_simulator(SimTarget::with_chip(SimChip::Stm32F4(
+        Stm32F4Sim::stm32f407(),
+    )));
+    let server = Server::new(
+        engine,
+        ServerConfig {
+            rtt: false,
+            ..Default::default()
+        },
+    );
+    let agent = agent();
+    call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("dbg-server-flash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let read = |address: &str, length: u32| {
+        let (server, agent, address) = (server.clone(), agent.clone(), address.to_owned());
+        async move {
+            let r = call(
+                &server,
+                &agent,
+                "mem.read",
+                json!({"address": address, "length": length, "format": "hex"}),
+            )
+            .await
+            .unwrap();
+            r["data"].as_str().unwrap().to_owned()
+        }
+    };
+
+    // A raw binary needs to be told where it goes; the error says where flash starts.
+    let pattern: Vec<u8> = (0..64u8).collect();
+    let bin = dir.join("app.bin");
+    std::fs::write(&bin, &pattern).unwrap();
+    let e = call(
+        &server,
+        &agent,
+        "flash.program",
+        json!({"image": bin.display().to_string()}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::InvalidParams, "{e:?}");
+    assert_eq!(e.next[0].params["base_address"], "0x08000000");
+    let flashed = call(
+        &server,
+        &agent,
+        "flash.program",
+        json!({"image": bin.display().to_string(), "base_address": "0x08020000", "then": "halt"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(flashed["verified"], true, "{flashed}");
+    assert_eq!(flashed["file"], bin.display().to_string());
+    assert!(
+        flashed["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Flashed app.bin: 64 bytes")
+    );
+    let hex_of = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(read("0x08020000", 64).await, hex_of(&pattern));
+
+    // Intel HEX carries its own addresses.
+    let hex = dir.join("app.hex");
+    std::fs::write(
+        &hex,
+        ihex_record(4, 0, &[0x08, 0x04])
+            + &ihex_record(0, 0x0010, &[0xDE, 0xAD, 0xBE, 0xEF])
+            + &ihex_record(1, 0, &[]),
+    )
+    .unwrap();
+    let e = call(
+        &server,
+        &agent,
+        "flash.program",
+        json!({"image": hex.display().to_string(), "base_address": "0x08000000"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::InvalidParams);
+    call(
+        &server,
+        &agent,
+        "flash.program",
+        json!({"image": hex.display().to_string(), "then": "halt"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read("0x08040010", 4).await, "deadbeef");
+
+    // Erasing a range keeps the bytes around it, even in the same sector.
+    let erased = call(
+        &server,
+        &agent,
+        "flash.erase",
+        json!({"address": "0x08020010", "length": 16}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(erased["erased"], "0x08020010..0x08020020", "{erased}");
+    assert!(
+        erased["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Erased 0x08020010..0x08020020")
+    );
+    let mut expected = pattern.clone();
+    expected[16..32].fill(0xFF);
+    assert_eq!(read("0x08020000", 64).await, hex_of(&expected));
+
+    for bad in [
+        json!({}),
+        json!({"all": true, "address": "0x08000000", "length": 4}),
+        json!({"address": "0x08000000"}),
+    ] {
+        let e = call(&server, &agent, "flash.erase", bad).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidParams);
+    }
+    let e = call(
+        &server,
+        &agent,
+        "flash.erase",
+        json!({"address": "0x20000000", "length": 4}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::OutOfRange, "{e:?}");
+
+    let all = call(&server, &agent, "flash.erase", json!({"all": true}))
+        .await
+        .unwrap();
+    assert_eq!(all["erased"], "all", "{all}");
+    assert_eq!(read("0x08020000", 4).await, "ffffffff");
+    assert_eq!(read("0x08040010", 4).await, "ffffffff");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_until_says_why_it_halted() {
+    let demo = Demo::start(Scenario::Steady);
+    let server = Server::new(demo.engine.clone(), ServerConfig::default());
+    let agent = agent();
+    call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    wait_for_rtt(&server, &agent).await;
+
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"fault": true}, {"rtt": {"match": "rpm=", "halt": true}}], "timeout_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "rtt", "{ran}");
+    let reason = &ran["state"]["halt_reason"];
+    assert_eq!(reason["kind"], "rtt_match", "{ran}");
+    assert_eq!(reason["condition"], 1);
+    assert_eq!(reason["seq"], ran["rtt_match"]["seq"]);
+    // It stays the reason while the core is halted, for every client.
+    let status = call(&server, &person(), "session.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"]["halt_reason"]["kind"], "rtt_match");
+    // A timeout that halts says so; a plain halt afterwards is a request again.
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"rtt": {"match": "no such line"}}], "timeout_ms": 200, "on_timeout": "halt"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "timeout", "{ran}");
+    assert_eq!(ran["state"]["halt_reason"]["kind"], "timeout", "{ran}");
+    call(&server, &agent, "core.resume", json!({}))
+        .await
+        .unwrap();
+    let halted = call(&server, &agent, "core.halt", json!({})).await.unwrap();
+    assert_eq!(
+        halted["state"]["halt_reason"]["kind"], "request",
+        "{halted}"
+    );
+}

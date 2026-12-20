@@ -1,4 +1,4 @@
-//! flash.program, run as a job.
+//! flash.program and flash.erase, run as jobs.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use dbg_api::api::Ctx;
 use dbg_api::client::ClientKind;
 use dbg_api::error::{ApiError, ApiResult};
 use dbg_api::methods::events::EventKind;
-use dbg_api::methods::flash::{AfterFlash, FlashOutcome, FlashProgram};
+use dbg_api::methods::flash::{AfterFlash, FlashErase, FlashOutcome, FlashProgram};
 use dbg_api::methods::job::{JobInfo, JobState, Progress};
 use dbg_api::methods::session::ImageInfo;
 use dbg_api::reply::{Next, Reply};
@@ -32,13 +32,59 @@ const MAX_WAIT_MS: u32 = 600_000;
 /// What a finished flash job reports.
 #[derive(Serialize, Deserialize)]
 struct Flashed {
-    image: ImageInfo,
+    image: Option<ImageInfo>,
+    file: Option<String>,
+    erased: Option<String>,
     bytes: u64,
     sectors_erased: u32,
     sectors_skipped: u32,
     verified: Option<bool>,
     duration_ms: u64,
     then: String,
+}
+
+/// What a flash job writes.
+enum Payload {
+    /// An ELF, which also becomes the session's image.
+    Elf(Arc<Image>),
+    /// An Intel HEX file or a raw binary.
+    File {
+        path: PathBuf,
+        data: engine::FlashImage,
+    },
+    /// Nothing: erase all of flash (`None`) or a range of bytes, as (address, length).
+    Erase(Option<(u64, u32)>),
+}
+
+impl Payload {
+    fn data(&self) -> ApiResult<engine::FlashImage> {
+        Ok(match self {
+            Payload::Elf(image) => image.flash_image()?,
+            Payload::File { data, .. } => data.clone(),
+            Payload::Erase(None) => engine::FlashImage::default(),
+            // Programming erased bytes over a range erases its sectors and writes back
+            // what lies outside the range, which is an erase of exactly the range.
+            Payload::Erase(Some((address, len))) => {
+                engine::FlashImage::from_bin(*address, vec![0xFF; *len as usize])
+            }
+        })
+    }
+
+    /// What it is, for confirmations: the file and its hash, or the range erased.
+    fn describe(&self, hash: &str) -> String {
+        match self {
+            Payload::Elf(image) => format!("{} (image {hash})", image.path.display()),
+            Payload::File { path, .. } => format!("{} (file {hash})", path.display()),
+            Payload::Erase(range) => format!("erase {}", erased_text(*range)),
+        }
+    }
+}
+
+fn erased_text(range: Option<(u64, u32)>) -> String {
+    match range {
+        None => "all".to_owned(),
+        Some((address, len)) => format!("{address:#010x}..{:#010x}", address + u64::from(len)),
+    }
 }
 
 fn phase_name(p: engine::FlashPhase) -> &'static str {
@@ -83,16 +129,19 @@ async fn run_to_main(shared: &Shared, ses: &Arc<Ses>) -> ApiResult<String> {
 async fn flash(
     shared: Shared,
     ses: Arc<Ses>,
-    image: Arc<Image>,
+    payload: Payload,
     verify: bool,
     then: AfterFlash,
     allow_guarded: Vec<engine::GuardedRange>,
     job: Arc<crate::jobs::Job>,
 ) -> ApiResult<serde_json::Value> {
-    let data = image.flash_image()?;
+    let data = payload.data()?;
+    let erasing = matches!(payload, Payload::Erase(_));
     let options = engine::FlashOptions {
-        verify,
+        verify: verify && !matches!(payload, Payload::Erase(None)),
+        erase_all: matches!(payload, Payload::Erase(None)),
         reset_after: match then {
+            _ if erasing => None,
             AfterFlash::Run => Some(engine::ResetKind::Run),
             AfterFlash::ResetHalt | AfterFlash::RunToMain => Some(engine::ResetKind::Halt),
             AfterFlash::Halt => None,
@@ -118,32 +167,59 @@ async fn flash(
     let report = ses.engine.flash(data, options, Some(tx)).await;
     let _ = forward.await;
     let report = report.map_err(engine_error)?;
-    ses.set_image(image.clone(), ImageStatus::Matches);
+    let image = match &payload {
+        Payload::Elf(image) => {
+            ses.set_image(image.clone(), ImageStatus::Matches);
+            Some(image.info(ImageStatus::Matches))
+        }
+        // Flash changed under the session's image, if it has one: compare again.
+        _ => {
+            if let Some(image) = ses.image() {
+                let status = image.compare(&ses.engine).await;
+                ses.set_image(image, status);
+            }
+            None
+        }
+    };
     let then_text = match then {
+        _ if erasing => "the cores are halted".to_owned(),
         AfterFlash::Run => "reset and running".to_owned(),
         AfterFlash::ResetHalt => "reset and halted at the reset vector".to_owned(),
         AfterFlash::Halt => "halted where the flash loader left it".to_owned(),
         AfterFlash::RunToMain => run_to_main(&shared, &ses).await?,
     };
-    if shared.config.rtt {
+    if shared.config.rtt && !erasing {
         ses.start_rtt();
     }
     let flashed = Flashed {
-        image: image.info(ImageStatus::Matches),
-        bytes: report.bytes_programmed,
+        image,
+        file: match &payload {
+            Payload::File { path, .. } => Some(path.display().to_string()),
+            _ => None,
+        },
+        erased: match &payload {
+            Payload::Erase(range) => Some(erased_text(*range)),
+            _ => None,
+        },
+        bytes: if erasing { 0 } else { report.bytes_programmed },
         sectors_erased: report.sectors_erased,
         sectors_skipped: report.sectors_skipped,
-        verified: verify.then_some(report.verified),
+        verified: (verify && !matches!(payload, Payload::Erase(None))).then_some(report.verified),
         duration_ms: report.elapsed_ms,
         then: then_text,
+    };
+    let done = if erasing {
+        format!("{} (erase) finished", job.handle)
+    } else {
+        format!(
+            "{} (flash) finished: {} bytes programmed",
+            job.handle, report.bytes_programmed
+        )
     };
     shared.events.push(
         Some(ses.handle),
         EventKind::Job,
-        format!(
-            "{} (flash) finished: {} bytes programmed",
-            job.handle, report.bytes_programmed
-        ),
+        done,
         json!({"job": job.handle}),
     );
     Ok(serde_json::to_value(flashed).unwrap_or_default())
@@ -155,10 +231,38 @@ fn outcome(info: &JobInfo) -> (FlashOutcome, String) {
         .as_ref()
         .and_then(|v| serde_json::from_value(v.clone()).ok());
     let summary = match (&info.job_state, &flashed) {
+        (JobState::Done, Some(f)) if f.erased.is_some() => {
+            let what = match f.erased.as_deref() {
+                Some("all") => "all of flash".to_owned(),
+                Some(range) => range.to_owned(),
+                None => String::new(),
+            };
+            let sectors = if f.sectors_erased > 0 {
+                format!(" ({} sectors)", f.sectors_erased)
+            } else {
+                String::new()
+            };
+            format!(
+                "Erased {what}{sectors} in {:.1} s{}; {}.",
+                f.duration_ms as f64 / 1000.0,
+                match f.verified {
+                    Some(true) => ", verified",
+                    Some(false) => ", VERIFY FAILED",
+                    None => "",
+                },
+                f.then
+            )
+        }
         (JobState::Done, Some(f)) => {
-            let name = std::path::Path::new(&f.image.path)
+            let path = f
+                .image
+                .as_ref()
+                .map(|i| i.path.clone())
+                .or_else(|| f.file.clone())
+                .unwrap_or_default();
+            let name = std::path::Path::new(&path)
                 .file_name()
-                .map_or(f.image.path.clone(), |n| n.to_string_lossy().into_owned());
+                .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
             format!(
                 "Flashed {name}: {} bytes, {} sectors erased{}{}, in {:.1} s; {}.",
                 f.bytes,
@@ -203,7 +307,9 @@ fn outcome(info: &JobInfo) -> (FlashOutcome, String) {
             job: info.job,
             job_state: info.job_state,
             progress: info.progress.clone(),
-            image: flashed.as_ref().map(|f| f.image.clone()),
+            image: flashed.as_ref().and_then(|f| f.image.clone()),
+            file: flashed.as_ref().and_then(|f| f.file.clone()),
+            erased: flashed.as_ref().and_then(|f| f.erased.clone()),
             bytes: flashed.as_ref().map(|f| f.bytes),
             sectors_erased: flashed.as_ref().map(|f| f.sectors_erased),
             verified: flashed.as_ref().and_then(|f| f.verified),
@@ -213,86 +319,139 @@ fn outcome(info: &JobInfo) -> (FlashOutcome, String) {
     )
 }
 
-pub(crate) async fn program(
-    shared: Shared,
-    ctx: Ctx,
-    p: FlashProgram,
-) -> ApiResult<Reply<FlashOutcome>> {
-    let ses = shared.session(p.session)?;
-    let image = match &p.image {
-        Some(path) => {
-            let path = PathBuf::from(path);
-            blocking(move || Image::load(&path).map(Arc::new)).await?
+/// Reads the file to flash: an ELF becomes an image with symbols; an Intel HEX file or a
+/// raw binary at `base_address` becomes plain data. Returns the payload and its hash.
+async fn read_payload(
+    ses: &Arc<Ses>,
+    path: &str,
+    base_address: Option<u64>,
+) -> ApiResult<(Payload, String)> {
+    let path = PathBuf::from(path);
+    let read_path = path.clone();
+    let bytes = blocking(move || {
+        std::fs::read(&read_path).map_err(|e| {
+            ApiError::invalid_params(format!("could not read {}: {e}", read_path.display()))
+                .hint("The server reads the file, so give a path it can open, preferably absolute.")
+        })
+    })
+    .await?;
+    let hash = crate::image::fnv1a(&bytes);
+    let is_elf = bytes.starts_with(b"\x7fELF");
+    let is_hex = bytes.first() == Some(&b':');
+    if let Some(base) = base_address {
+        if is_elf || is_hex {
+            return Err(ApiError::invalid_params(format!(
+                "base_address is only for raw binaries, and {} is an {} file, which carries its own addresses",
+                path.display(),
+                if is_elf { "ELF" } else { "Intel HEX" }
+            )));
         }
-        None => ses.require_image("flashing").map_err(|e| {
-            e.hint("Give the ELF's path as `image`, or load it first with session.load_image.")
-        })?,
-    };
-    let segments = image.symbols.summary().segments;
-    if segments.is_empty() {
-        return Err(ApiError::invalid_params(format!(
-            "{} has no loadable segments to flash",
-            image.path.display()
-        )));
+        let data = engine::FlashImage::from_bin(base, bytes);
+        return Ok((Payload::File { path, data }, hash));
     }
-    let target = ses.engine.target();
-    let guarded: Vec<engine::GuardedRange> = target
+    if is_elf {
+        let image = blocking(move || Image::load(&path).map(Arc::new)).await?;
+        return Ok((Payload::Elf(image), hash));
+    }
+    if is_hex {
+        let data = engine::FlashImage::from_bytes(&bytes).map_err(engine_error)?;
+        return Ok((Payload::File { path, data }, hash));
+    }
+    let flash = ses
+        .engine
+        .target()
+        .memory
+        .iter()
+        .find(|r| r.kind == engine::MemoryKind::Flash)
+        .map(|r| r.start);
+    let mut error = ApiError::invalid_params(format!(
+        "{} is not an ELF or Intel HEX file; to flash it as a raw binary, give base_address",
+        path.display()
+    ))
+    .hint("A raw binary has no addresses of its own: base_address says where its first byte goes, usually the start of flash.");
+    if let Some(start) = flash {
+        error = error.next(Next::new(
+            "flash.program",
+            json!({"session": sid(ses), "image": path.display().to_string(), "base_address": format!("{start:#010x}")}),
+            format!("Flash it at the start of {}'s flash, {start:#010x}.", ses.chip().name),
+        ));
+    }
+    Err(error)
+}
+
+/// The guarded ranges `data` touches.
+fn guarded_by(ses: &Ses, data: &engine::FlashImage) -> Vec<engine::GuardedRange> {
+    ses.engine
+        .target()
         .guarded
         .iter()
         .filter(|g| {
-            segments.iter().any(|s| {
+            data.segments.iter().any(|s| {
                 let end = s.address + s.data.len() as u64;
                 s.address < g.start + g.size && g.start < end
             })
         })
         .cloned()
-        .collect();
-    // A confirmation covers this exact image, not whatever the path holds when the call is
-    // repeated: a rebuild between the person's grant and the retry needs a new grant.
-    let mut params = serde_json::to_value(&p).unwrap_or_default();
-    if let serde_json::Value::Object(o) = &mut params {
-        o.insert("image_hash".into(), json!(image.hash));
-    }
+        .collect()
+}
+
+/// Asks for a person's confirmation where one is needed: always for guarded ranges, and
+/// for agents' writes when the server is configured so.
+fn confirm(
+    shared: &Shared,
+    ctx: &Ctx,
+    ses: &Ses,
+    method: &str,
+    params: &serde_json::Value,
+    what: &str,
+    guarded: &[engine::GuardedRange],
+) -> ApiResult<()> {
     if !guarded.is_empty() {
-        let what: Vec<String> = guarded
+        let consequences: Vec<String> = guarded
             .iter()
             .map(|g| format!("{} ({})", g.what, g.consequence))
             .collect();
         shared.confirms.check(
-            &ctx,
-            "flash.program",
+            ctx,
+            method,
             Tier::Irreversible,
             Some(ses.handle),
-            &params,
-            format!(
-                "flash {} (image {}) including {}",
-                image.path.display(),
-                image.hash,
-                what.join("; ")
-            ),
+            params,
+            format!("{what} including {}", consequences.join("; ")),
         )?;
     } else if shared.config.confirm_writes && ctx.client.kind != ClientKind::Person {
         shared.confirms.check(
-            &ctx,
-            "flash.program",
+            ctx,
+            method,
             Tier::Write,
             Some(ses.handle),
-            &params,
-            format!(
-                "flash {} (image {}) to {}",
-                image.path.display(),
-                image.hash,
-                ses.chip().name
-            ),
+            params,
+            format!("{what} on {}", ses.chip().name),
         )?;
     }
-    let job = shared.jobs.create("flash", Some(ses.handle));
+    Ok(())
+}
+
+/// Starts a flash job and answers with its outcome, or its progress after `wait_ms`.
+#[allow(clippy::too_many_arguments)]
+async fn run_job(
+    shared: &Shared,
+    ses: &Arc<Ses>,
+    kind: &'static str,
+    payload: Payload,
+    verify: bool,
+    then: AfterFlash,
+    guarded: Vec<engine::GuardedRange>,
+    wait_ms: u32,
+) -> ApiResult<Reply<FlashOutcome>> {
+    let erasing = matches!(payload, Payload::Erase(_));
+    let job = shared.jobs.create(kind, Some(ses.handle));
     let work = flash(
         shared.clone(),
         ses.clone(),
-        image,
-        p.verify,
-        p.then,
+        payload,
+        verify,
+        then,
         guarded,
         job.clone(),
     );
@@ -305,14 +464,14 @@ pub(crate) async fn program(
             events.events.push(
                 Some(session),
                 EventKind::Job,
-                format!("{} (flash) failed: {}", failed_job.handle, e.message),
+                format!("{} ({kind}) failed: {}", failed_job.handle, e.message),
                 json!({"job": failed_job.handle, "error": e.kind}),
             );
         }
         outcome
     });
     let info = job
-        .wait(Duration::from_millis(u64::from(p.wait_ms.min(MAX_WAIT_MS))))
+        .wait(Duration::from_millis(u64::from(wait_ms.min(MAX_WAIT_MS))))
         .await;
     if let Some(e) = &info.error
         && info.job_state == JobState::Failed
@@ -326,14 +485,136 @@ pub(crate) async fn program(
         reply = reply.next(Next::new(
             "job.wait",
             json!({"job": info.job}),
-            "Wait for flashing to finish.",
+            if erasing {
+                "Wait for erasing to finish."
+            } else {
+                "Wait for flashing to finish."
+            },
+        ));
+    } else if erasing {
+        reply = reply.next(Next::new(
+            "flash.program",
+            json!({"session": sid(ses), "image": "<path to firmware>"}),
+            "Program new firmware.",
         ));
     } else {
         reply = reply.next(Next::new(
             "core.run_until",
-            json!({"session": sid(&ses), "until": [{"fault": true}], "timeout_ms": 10000}),
+            json!({"session": sid(ses), "until": [{"fault": true}], "timeout_ms": 10000}),
             "Let the new firmware run and stop on the first fault.",
         ));
     }
     Ok(reply)
+}
+
+pub(crate) async fn program(
+    shared: Shared,
+    ctx: Ctx,
+    p: FlashProgram,
+) -> ApiResult<Reply<FlashOutcome>> {
+    let ses = shared.session(p.session)?;
+    let base = p.base_address.map(|a| a.0);
+    let (payload, hash) = match &p.image {
+        Some(path) => read_payload(&ses, path, base).await?,
+        None if base.is_some() => {
+            return Err(ApiError::invalid_params(
+                "base_address needs `image`, the raw binary to flash",
+            ));
+        }
+        None => {
+            let image = ses.require_image("flashing").map_err(|e| {
+                e.hint("Give the file's path as `image`, or load an ELF first with session.load_image.")
+            })?;
+            let hash = image.hash.clone();
+            (Payload::Elf(image), hash)
+        }
+    };
+    let data = payload.data()?;
+    if data.segments.iter().all(|s| s.data.is_empty()) {
+        return Err(ApiError::invalid_params(format!(
+            "{} has nothing to flash",
+            p.image.as_deref().unwrap_or("the session's image")
+        )));
+    }
+    let guarded = guarded_by(&ses, &data);
+    // A confirmation covers this exact file, not whatever the path holds when the call is
+    // repeated: a rebuild between the person's grant and the retry needs a new grant.
+    let mut params = serde_json::to_value(&p).unwrap_or_default();
+    if let serde_json::Value::Object(o) = &mut params {
+        o.insert("image_hash".into(), json!(hash));
+    }
+    let what = format!("flash {}", payload.describe(&hash));
+    confirm(
+        &shared,
+        &ctx,
+        &ses,
+        "flash.program",
+        &params,
+        &what,
+        &guarded,
+    )?;
+    run_job(
+        &shared, &ses, "flash", payload, p.verify, p.then, guarded, p.wait_ms,
+    )
+    .await
+}
+
+pub(crate) async fn erase(
+    shared: Shared,
+    ctx: Ctx,
+    p: FlashErase,
+) -> ApiResult<Reply<FlashOutcome>> {
+    let ses = shared.session(p.session)?;
+    let range = match (p.all, p.address, p.length) {
+        (true, None, None) => None,
+        (false, Some(address), Some(length)) if length > 0 => Some((address.0, length)),
+        (false, Some(_), Some(_)) => {
+            return Err(ApiError::invalid_params("length must be at least 1"));
+        }
+        _ => {
+            return Err(ApiError::invalid_params(
+                "give `all: true` to erase all of flash, or `address` and `length` to erase a range",
+            ));
+        }
+    };
+    if let Some((address, length)) = range {
+        let end = address + u64::from(length);
+        let target = ses.engine.target();
+        let inside = target.memory.iter().any(|r| {
+            r.kind == engine::MemoryKind::Flash && r.start <= address && end <= r.start + r.size
+        });
+        if !inside {
+            let regions: Vec<String> = target
+                .memory
+                .iter()
+                .filter(|r| r.kind == engine::MemoryKind::Flash)
+                .map(|r| format!("{} {:#010x}..{:#010x}", r.name, r.start, r.start + r.size))
+                .collect();
+            return Err(ApiError::new(
+                dbg_api::ErrorKind::OutOfRange,
+                format!(
+                    "{address:#010x}..{end:#010x} is not inside one flash region of {}",
+                    ses.chip().name
+                ),
+            )
+            .hint(format!("Flash regions: {}.", regions.join(", "))));
+        }
+    }
+    let payload = Payload::Erase(range);
+    let data = payload.data()?;
+    let guarded = guarded_by(&ses, &data);
+    let params = serde_json::to_value(&p).unwrap_or_default();
+    let what = payload.describe("");
+    confirm(&shared, &ctx, &ses, "flash.erase", &params, &what, &guarded)?;
+    run_job(
+        &shared,
+        &ses,
+        "erase",
+        payload,
+        true,
+        AfterFlash::Halt,
+        guarded,
+        p.wait_ms,
+    )
+    .await
 }

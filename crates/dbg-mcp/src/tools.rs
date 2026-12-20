@@ -64,6 +64,11 @@ pub const TASK_TOOLS: &[ToolDef] = &[
         title: "Flash firmware",
     },
     ToolDef {
+        name: "erase_flash",
+        method: "flash.erase",
+        title: "Erase flash",
+    },
+    ToolDef {
         name: "run_until",
         method: "core.run_until",
         title: "Run until something happens",
@@ -386,6 +391,7 @@ mod tests {
         assert_eq!(get("halt").read_only_hint, Some(false));
         assert_eq!(get("halt").destructive_hint, Some(false));
         assert_eq!(get("flash").destructive_hint, Some(true));
+        assert_eq!(get("erase_flash").destructive_hint, Some(true));
     }
 }
 

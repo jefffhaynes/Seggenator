@@ -179,6 +179,17 @@ impl fmt::Display for Query {
     }
 }
 
+/// Which matches an answer keeps when not all of them fit in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// The oldest: plain queries and `after:` windows.
+    Oldest,
+    /// The newest: `tail:` and `before:` windows.
+    Newest,
+    /// Those nearest this sequence number, the first anchor of an `around:` window.
+    Around(u64),
+}
+
 /// Time reference for running a query.
 #[derive(Clone, Copy, Debug)]
 pub struct Context {
@@ -632,6 +643,36 @@ impl Query {
             out.drain(..skip);
         }
         out
+    }
+
+    /// Which matches to keep when not all fit in an answer: around the first anchor of
+    /// an `around:` window, the newest for `tail:` and `before:`, else the oldest.
+    pub fn keep(&self, records: &[Record]) -> Keep {
+        if self.tail.is_some() {
+            return Keep::Newest;
+        }
+        for t in &self.terms {
+            if let Term::Window {
+                side,
+                anchor,
+                last_only,
+                ..
+            } = t
+            {
+                let mut anchors = records.iter().filter(|r| anchor.matches(r));
+                let seq = if *last_only {
+                    anchors.next_back().map(|r| r.seq)
+                } else {
+                    anchors.next().map(|r| r.seq)
+                };
+                match (side, seq) {
+                    (Side::Around, Some(seq)) => return Keep::Around(seq),
+                    (Side::Before, _) => return Keep::Newest,
+                    _ => {}
+                }
+            }
+        }
+        Keep::Oldest
     }
 
     /// The same query without `limit` and `tail`.

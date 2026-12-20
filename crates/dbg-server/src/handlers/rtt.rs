@@ -33,14 +33,15 @@ fn lines_summary(lines: &RttLines, what: &str) -> String {
         .iter()
         .filter(|l| matches!(l.level.as_deref(), Some("warn" | "error")))
         .count();
-    let mut s = format!("{} {what} (seq {first} to {last})", lines.lines.len());
+    let count = match lines.total {
+        Some(total) if total as usize > lines.lines.len() => {
+            format!("{} of {total}", lines.lines.len())
+        }
+        _ => lines.lines.len().to_string(),
+    };
+    let mut s = format!("{count} {what} (seq {first} to {last})");
     if problems > 0 {
         s.push_str(&format!(", {problems} warnings or errors"));
-    }
-    if let Some(total) = lines.total
-        && total as usize > lines.lines.len()
-    {
-        s.push_str(&format!(" of {total} matching"));
     }
     if lines.missed > 0 {
         s.push_str(&format!(
@@ -48,7 +49,14 @@ fn lines_summary(lines: &RttLines, what: &str) -> String {
             lines.missed
         ));
     }
-    if lines.more {
+    if lines.total.is_some() {
+        // rtt.query: say on which side the lines left out are.
+        if lines.more_after {
+            s.push_str("; more follow");
+        } else if lines.more {
+            s.push_str("; earlier ones were left out");
+        }
+    } else if lines.more {
         s.push_str("; more follow");
     }
     s.push('.');
@@ -100,6 +108,7 @@ pub(crate) async fn read(shared: Shared, _ctx: Ctx, p: RttRead) -> ApiResult<Rep
                 lines: page.records.iter().map(line).collect(),
                 next_cursor: page.next_cursor,
                 more: page.more,
+                more_after: false,
                 total: None,
                 missed: page.missed,
             }
@@ -113,6 +122,7 @@ pub(crate) async fn read(shared: Shared, _ctx: Ctx, p: RttRead) -> ApiResult<Rep
                 lines: result.records.iter().map(line).collect(),
                 next_cursor: next,
                 more: false,
+                more_after: false,
                 total: Some(result.total as u64),
                 missed: 0,
             }
@@ -148,18 +158,31 @@ pub(crate) async fn query(shared: Shared, _ctx: Ctx, p: RttQuery) -> ApiResult<R
     let q = parse_query(&p.query)?;
     let limits = Limits {
         max_records: p.limit.clamp(1, 500) as usize,
-        max_bytes: 4096,
+        max_bytes: p.max_bytes.clamp(256, 64 * 1024) as usize,
     };
-    let result = ses.rtt_log.query(&q, limits);
+    let result = ses.rtt_log.query_from(&q, limits, p.cursor);
+    let next_cursor = match result.records.last() {
+        Some(last) if result.more_after => last.seq + 1,
+        _ => ses.rtt_log.next_seq(),
+    };
     let lines = RttLines {
         lines: result.records.iter().map(line).collect(),
-        next_cursor: ses.rtt_log.next_seq(),
+        next_cursor,
         more: result.truncated,
+        more_after: result.more_after,
         total: Some(result.total as u64),
         missed: 0,
     };
     let summary = lines_summary(&lines, "matching RTT lines");
-    Ok(Reply::new(summary, lines).with_state(ses.state()))
+    let mut reply = Reply::new(summary, lines).with_state(ses.state());
+    if result.more_after {
+        reply = reply.next(Next::new(
+            "rtt.query",
+            json!({"session": sid(&ses), "query": p.query, "cursor": next_cursor}),
+            "Read the next page of matches.",
+        ));
+    }
+    Ok(reply)
 }
 
 pub(crate) async fn send(shared: Shared, _ctx: Ctx, p: RttSend) -> ApiResult<Reply<RttSent>> {

@@ -34,7 +34,7 @@ pub const PROMPTS: &[PromptDef] = &[
 2. If the core is not already stopped on a fault, call run_until with {{\"until\": [{{\"fault\": true}}], \"timeout_ms\": 30000}}. If it times out, ask me how to trigger the crash.\n\
 3. Call diagnose_fault. Read the causes, the faulting line and the stacked registers.\n\
 4. Look at the faulting source line. Use inspect on each variable and pointer it uses, and backtrace with locals for the callers' arguments.\n\
-5. Call rtt_query with \"around:fault±2s\" to see what the firmware logged just before.\n\
+5. Call rtt_query with \"before:last-fault,2s\" to see what the firmware logged just before.\n\
 6. Explain the cause in two or three sentences, naming the line and the bad value, and propose a code change. Do not flash anything until I agree.",
     },
     PromptDef {
