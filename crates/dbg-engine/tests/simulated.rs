@@ -480,3 +480,42 @@ async fn recorded_sessions_replay() {
     assert_eq!(script(&session).await, recorded);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn halts_are_noticed_while_a_reader_keeps_the_worker_busy() {
+    use dbg_core::memory::MemoryAccess;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    session.set_breakpoint(CORE, 0x0800_0400).await.unwrap();
+    // A reader that sends memory reads back to back, as an RTT poller does.
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let stop = stop.clone();
+        let session = session.clone();
+        std::thread::spawn(move || {
+            let mut mem = session.blocking_memory();
+            let mut reads = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                mem.read_u32(0x2000_0000).unwrap();
+                reads += 1;
+            }
+            reads
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(sim.sim.lock().execute_to(0x0800_0400));
+    let state = session.wait_for_halt(CORE, WAIT).await;
+    stop.store(true, Ordering::Relaxed);
+    let reads = reader.join().unwrap();
+    let state = state.unwrap();
+    assert_eq!(
+        state.halt_reason,
+        Some(HaltReason::Breakpoint {
+            address: 0x0800_0400
+        })
+    );
+    assert!(reads > 0);
+}
