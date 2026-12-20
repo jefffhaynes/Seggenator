@@ -229,22 +229,9 @@ export function RunControls() {
 }
 
 function LeaseChip() {
+  // The server names a holder only when it is another client.
   const state = useApp((s) => s.state);
-  const haltCount = useApp((s) => s.haltCount);
-  const holder = state?.controlled_by;
-  // The state block can name this app itself as the holder; lease.status says whose it is.
-  const [yours, setYours] = useState(false);
-  useEffect(() => {
-    if (!holder) return;
-    let live = true;
-    api("lease.status", {}, { quiet: true })
-      .then((r) => live && setYours(r.yours))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [holder, haltCount]);
-  if (!holder || yours) return null;
+  if (!state?.controlled_by) return null;
   return (
     <span className="lease" title="Only one client controls a core at a time. Others observe.">
       <Hand size={13} />

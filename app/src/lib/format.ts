@@ -80,17 +80,10 @@ export function location(loc?: { function?: string | null; file?: string | null;
   return loc.address !== undefined ? hex32(loc.address) : "";
 }
 
-/**
- * Channel names indexed by channel number, from session.status's channel list, whose
- * entries read like "0 (Terminal)". Entries in another shape are taken as names in order.
- */
-export function channelNames(list: readonly string[] | undefined): string[] {
+/** Channel names indexed by channel number, from session.status's channel lists. */
+export function channelNames(list: ReadonlyArray<{ index: number; name?: string | null }> | undefined): string[] {
   const out: string[] = [];
-  (list ?? []).forEach((entry, i) => {
-    const m = /^(\d+)\s*(?:\((.*)\))?$/.exec(entry.trim());
-    if (m) out[Number(m[1])] = m[2] ?? "";
-    else out[i] = entry;
-  });
+  for (const ch of list ?? []) out[ch.index] = ch.name ?? "";
   for (let i = 0; i < out.length; i++) out[i] ??= "";
   return out;
 }

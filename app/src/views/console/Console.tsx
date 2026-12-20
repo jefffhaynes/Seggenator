@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { RttCondition, RttLine } from "../../api/generated";
+import type { RttChannel, RttCondition, RttLine } from "../../api/generated";
 import { RpcError } from "../../api/rpc";
 import { channelNames, plural } from "../../lib/format";
 import { LEVELS, tryParseQuery } from "../../lib/query";
@@ -329,6 +329,7 @@ export function Console({ compact = false }: { compact?: boolean }) {
       <ChannelBar
         channels={channelsSeen}
         names={upChannels}
+        details={upList}
         selected={c.channels}
         onToggle={toggleChannel}
         version={version}
@@ -352,12 +353,14 @@ export function Console({ compact = false }: { compact?: boolean }) {
 function ChannelBar({
   channels,
   names,
+  details,
   selected,
   onToggle,
   version,
 }: {
   channels: number[];
   names: string[];
+  details?: RttChannel[];
   selected: number[];
   onToggle: (ch: number, additive: boolean) => void;
   version: number;
@@ -379,7 +382,9 @@ function ChannelBar({
           type="button"
           className="chtab"
           aria-pressed={selected.includes(ch)}
-          title="Click to show only this channel; Ctrl+click to add it"
+          title={[channelDetail(details?.find((d) => d.index === ch)), "Click to show only this channel; Ctrl+click to add it"]
+            .filter(Boolean)
+            .join("\n")}
           onClick={(e) => onToggle(ch, e.ctrlKey || e.metaKey)}
         >
           <span className="chdot" style={{ "--ch": channelColor(ch) } as React.CSSProperties} />
@@ -395,6 +400,14 @@ function ChannelBar({
       </span>
     </div>
   );
+}
+
+/** A channel's format and buffer, such as "text · 1024-byte buffer · full 3 times". */
+function channelDetail(ch?: RttChannel): string {
+  if (!ch) return "";
+  const parts = [ch.format, `${ch.size.toLocaleString()}-byte buffer`];
+  if (ch.full > 0) parts.push(`full ${plural(ch.full, "time")}`);
+  return parts.filter(Boolean).join(" · ");
 }
 
 /** Notable changes from rtt.summary, such as "ERR lines went from 0 to 40/s". */

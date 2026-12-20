@@ -3,7 +3,9 @@
 The debugger's app for people: an RTT console, debug views, probes and an activity log.
 It is a single-page web app (TypeScript, React, Vite) that talks to the debug server's
 public API over one WebSocket, exactly as agents and scripts do. `dbg app` serves it on
-localhost and opens it in a window of its own.
+localhost and opens it in a window of its own. Each window is a client of the debug
+server (`dbg daemon`), so it sees the same probes and sessions as agents using `dbg mcp`;
+with `--sim`, `dbg app` runs a private server with a simulated board instead.
 
 ## Views
 

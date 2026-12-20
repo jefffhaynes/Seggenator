@@ -5,9 +5,11 @@
 //! - **The app's web front end**, built from `app/` and embedded in this crate (see
 //!   `build.rs`), or served from a directory during development.
 //! - **The public API** as JSON-RPC 2.0 over a WebSocket at `/rpc`. Each WebSocket message
-//!   is one JSON-RPC message. Every socket is bridged to [`dbg_api::rpc::serve_connection`],
-//!   so the app speaks exactly the protocol the local socket transport speaks, including
-//!   `client.hello`, and can do nothing another client can't.
+//!   is one JSON-RPC message. Every socket is bridged either to
+//!   [`dbg_api::rpc::serve_connection`] on an API in this process, or to a connection of
+//!   its own to the debug server (see [`Backend`]), so the app speaks exactly the protocol
+//!   the local socket transport speaks, including `client.hello`, and can do nothing
+//!   another client can't.
 //!
 //! A web page on any other site can try to open a WebSocket to localhost, so `/rpc` checks
 //! three things before it upgrades: the `Host` header names the loopback address the server
@@ -32,8 +34,10 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use dbg_api::Api;
+use dbg_api::api::BoxFuture;
 use dbg_api::client::{ClientInfo, ClientKind};
 use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -42,6 +46,50 @@ pub use assets::has_embedded_app;
 
 /// Path of the JSON-RPC WebSocket.
 pub const RPC_PATH: &str = "/rpc";
+
+/// A byte stream to a debug server: what is read from it, and what is written to it.
+pub type ServerStream = (
+    Box<dyn AsyncRead + Send + Unpin>,
+    Box<dyn AsyncWrite + Send + Unpin>,
+);
+
+/// Opens a new connection to a debug server, speaking newline-delimited JSON-RPC.
+#[derive(Clone)]
+pub struct Connector(
+    pub Arc<dyn Fn() -> BoxFuture<'static, io::Result<ServerStream>> + Send + Sync>,
+);
+
+impl std::fmt::Debug for Connector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Connector(..)")
+    }
+}
+
+/// What answers the app's API calls.
+#[derive(Clone)]
+pub enum Backend {
+    /// An API in this process. Each socket is a client of it, named
+    /// [`WebOptions::client_name`] until it sends `client.hello`.
+    Local(Arc<dyn Api>),
+    /// A debug server elsewhere, such as `dbg daemon`. Each socket gets a connection of its
+    /// own, so the server sees one client per app window and notices when it closes.
+    Remote(Connector),
+}
+
+impl std::fmt::Debug for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Backend::Local(_) => "Backend::Local(..)",
+            Backend::Remote(_) => "Backend::Remote(..)",
+        })
+    }
+}
+
+impl From<Arc<dyn Api>> for Backend {
+    fn from(api: Arc<dyn Api>) -> Self {
+        Backend::Local(api)
+    }
+}
 
 /// Called with a client's id when its WebSocket closes, so the server can release what
 /// the client held (such as control of a core) at once.
@@ -68,7 +116,7 @@ pub struct WebOptions {
     pub assets_dir: Option<PathBuf>,
     /// Name a socket's calls are attributed to until it sends `client.hello`.
     pub client_name: String,
-    /// Run when a socket closes.
+    /// Run when a socket served by a [`Backend::Local`] API closes.
     pub on_disconnect: Option<OnDisconnect>,
 }
 
@@ -154,15 +202,19 @@ impl WebServer {
 
 #[derive(Clone)]
 struct AppState {
-    api: Arc<dyn Api>,
+    backend: Backend,
     guard: Arc<guard::Guard>,
     assets: Arc<assets::Assets>,
     client_name: Arc<str>,
     on_disconnect: Option<OnDisconnect>,
 }
 
-/// Starts serving `api` and the app on `options.addr`.
-pub async fn serve(api: Arc<dyn Api>, options: WebOptions) -> Result<WebServer, WebError> {
+/// Starts serving the app on `options.addr`, with its API calls answered by `backend`.
+pub async fn serve(
+    backend: impl Into<Backend>,
+    options: WebOptions,
+) -> Result<WebServer, WebError> {
+    let backend = backend.into();
     if !options.addr.ip().is_loopback() {
         return Err(WebError::NotLoopback(options.addr));
     }
@@ -178,7 +230,7 @@ pub async fn serve(api: Arc<dyn Api>, options: WebOptions) -> Result<WebServer, 
     })?;
     let token = options.token.unwrap_or_else(guard::random_token);
     let state = AppState {
-        api,
+        backend,
         guard: Arc::new(guard::Guard::new(
             addr.port(),
             token.clone(),
@@ -225,22 +277,27 @@ async fn rpc(
         tracing::warn!(?refusal, "refused an API socket");
         return (StatusCode::FORBIDDEN, refusal.to_string()).into_response();
     }
-    let client = ClientInfo::new(
-        dbg_api::rpc::next_client_id(),
-        state.client_name.to_string(),
-        ClientKind::Person,
-    );
-    let api = state.api.clone();
-    let gone = state.on_disconnect.clone();
-    upgrade
-        .max_message_size(dbg_api::rpc::MAX_LINE)
-        .on_upgrade(move |socket| async move {
-            let id = client.id;
-            bridge::run(socket, api, client).await;
-            if let Some(OnDisconnect(f)) = gone {
-                f(id);
-            }
-        })
+    let upgrade = upgrade.max_message_size(dbg_api::rpc::MAX_LINE);
+    match state.backend.clone() {
+        Backend::Local(api) => {
+            let client = ClientInfo::new(
+                dbg_api::rpc::next_client_id(),
+                state.client_name.to_string(),
+                ClientKind::Person,
+            );
+            let gone = state.on_disconnect.clone();
+            upgrade.on_upgrade(move |socket| async move {
+                let id = client.id;
+                bridge::run_local(socket, api, client).await;
+                if let Some(OnDisconnect(f)) = gone {
+                    f(id);
+                }
+            })
+        }
+        Backend::Remote(connect) => {
+            upgrade.on_upgrade(move |socket| bridge::run_remote(socket, connect))
+        }
+    }
 }
 
 async fn asset(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {

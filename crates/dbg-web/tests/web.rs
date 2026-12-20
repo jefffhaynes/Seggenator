@@ -274,6 +274,87 @@ async fn closing_a_socket_reports_the_client() {
 }
 
 #[tokio::test]
+async fn sockets_can_be_relayed_to_a_separate_debug_server() {
+    // A stand-in for `dbg daemon`: each connection is one client of `api()`, and a report
+    // goes out when a connection closes.
+    let (gone_tx, mut gone_rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+    let connector = dbg_web::Connector(Arc::new(move || {
+        let gone_tx = gone_tx.clone();
+        Box::pin(async move {
+            let (near, far) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let (r, w) = tokio::io::split(far);
+                let id = dbg_api::rpc::next_client_id();
+                let client = dbg_api::client::ClientInfo::new(
+                    id,
+                    format!("client-{id}"),
+                    dbg_api::client::ClientKind::Agent,
+                );
+                let _ = dbg_api::rpc::serve_connection(api(), r, w, client).await;
+                let _ = gone_tx.send(id);
+            });
+            let (r, w) = tokio::io::split(near);
+            Ok((
+                Box::new(r) as Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+                Box::new(w) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+            ))
+        })
+    }));
+    let server = serve(dbg_web::Backend::Remote(connector), WebOptions::default())
+        .await
+        .unwrap();
+
+    let mut first = connect(&server.rpc_url(), None).await.unwrap();
+    let mut second = connect(&server.rpc_url(), None).await.unwrap();
+    let hello = call(
+        &mut first,
+        1,
+        "client.hello",
+        json!({"name": "dbg-app", "kind": "person"}),
+    )
+    .await;
+    let first_id = hello["result"]["client"]["id"].as_u64().unwrap();
+    let answer = call(&mut first, 2, "probe.list", json!({})).await;
+    assert_eq!(
+        answer["result"]["summary"],
+        "1 probe, asked by dbg-app (person)."
+    );
+    // Each socket is a client of its own on the server.
+    let answer = call(&mut second, 1, "probe.list", json!({})).await;
+    assert!(
+        answer["result"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("client-")
+    );
+
+    first.close(None).await.unwrap();
+    let gone = tokio::time::timeout(std::time::Duration::from_secs(5), gone_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(gone, first_id);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_socket_is_closed_when_the_debug_server_cannot_be_reached() {
+    let connector = dbg_web::Connector(Arc::new(|| {
+        Box::pin(async { Err(std::io::Error::other("no daemon")) })
+    }));
+    let server = serve(dbg_web::Backend::Remote(connector), WebOptions::default())
+        .await
+        .unwrap();
+    let mut socket = connect(&server.rpc_url(), None).await.unwrap();
+    let message = socket.next().await.unwrap().unwrap();
+    let Message::Close(Some(frame)) = message else {
+        panic!("expected a close frame, got {message:?}");
+    };
+    assert!(frame.reason.contains("no daemon"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn only_loopback_addresses_are_accepted() {
     let options = WebOptions {
         addr: "0.0.0.0:0".parse().unwrap(),

@@ -1,10 +1,13 @@
 //! `dbg app`: the debugger's graphical app.
 //!
-//! The command starts the debug server in this process, serves the web app and its API on
-//! a loopback port, and opens the app in a window of its own: Chrome, Edge or Chromium in
-//! app mode when one is installed, otherwise a tab of the default browser. The app is a
-//! client of the public API like any other, so agents and scripts see the same sessions.
+//! The command serves the web app on a loopback port and opens it in a window of its own:
+//! Chrome, Edge or Chromium in app mode when one is installed, otherwise a tab of the
+//! default browser. Each app window is a client of the debug server (`dbg daemon`), which
+//! is started if it is not running, so the app, agents using `dbg mcp` and `dbg call` all
+//! see the same probes and sessions. With `--sim` the app runs a debug server of its own
+//! with a simulated board instead.
 
+use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,10 +15,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Args, ValueEnum};
-use dbg_engine::{Engine, EngineConfig};
+use dbg_api::rpc::Endpoint;
 use dbg_server::sim::{Demo, Scenario};
 use dbg_server::{Server, ServerConfig};
-use dbg_web::{OnDisconnect, WebOptions};
+use dbg_web::{Backend, Connector, OnDisconnect, ServerStream, WebOptions};
 
 /// The port the app listens on when it is free. The front end's development server
 /// (`npm run dev` in `app/`) forwards its API calls here.
@@ -23,26 +26,40 @@ const DEFAULT_PORT: u16 = 7878;
 
 const EXAMPLES: &str = "\
 Examples:
+  dbg app                       the probes on this computer, shared with agents
   dbg app --sim                 try it with a simulated board, no hardware needed
-  dbg app                       the probes on this computer
   dbg app --no-open             print the address and open it yourself
   dbg app --sim --no-open --dev-origin http://localhost:5173
                                 serve the API to the front end's development server
 
+`dbg app` uses the debug server that `dbg mcp` and `dbg call` use, starting it if it is not
+running, so a person in the app and an agent share the same sessions. `--sim` instead runs
+a simulated board that only this app sees; to share one with an agent, run
+`dbg daemon --sim` and then `dbg app`.
+
 The window is Chrome, Edge or Chromium in app mode when one is installed (set
 DBG_APP_BROWSER to the path of another Chromium-based browser), otherwise a tab of the
-default browser. Closing the window stops the app; so does Ctrl+C.";
+default browser. Closing the window stops the app; so does Ctrl+C. The debug server keeps
+running for other clients.";
 
 /// Arguments of `dbg app`.
 #[derive(Debug, Args)]
 #[command(after_help = EXAMPLES)]
 pub struct AppArgs {
-    /// Use a simulated board running demo firmware instead of USB probes.
-    #[arg(long)]
+    /// Run a simulated board with demo firmware in a debug server of the app's own, instead
+    /// of using the shared debug server.
+    #[arg(long, conflicts_with_all = ["endpoint", "no_start"])]
     sim: bool,
     /// What the simulated board's firmware does.
     #[arg(long, value_enum, default_value_t = ScenarioArg::Demo, requires = "sim")]
     scenario: ScenarioArg,
+    /// The debug server's socket path (a pipe name on Windows). Defaults to $DBG_ENDPOINT,
+    /// or the per-user socket.
+    #[arg(long)]
+    endpoint: Option<String>,
+    /// Fail instead of starting a debug server when none is running.
+    #[arg(long)]
+    no_start: bool,
     /// Port to listen on, on 127.0.0.1. Default: 7878, or any free port if that is taken.
     #[arg(long)]
     port: Option<u16>,
@@ -59,15 +76,11 @@ pub struct AppArgs {
     /// Serve the app from this folder instead of the copy built into dbg.
     #[arg(long, value_name = "DIR")]
     assets_dir: Option<PathBuf>,
-    /// Also append the journal of every call to this file, as JSON Lines.
-    #[arg(long, value_name = "FILE")]
-    journal: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ScenarioArg {
-    /// Telemetry, a shell, then I2C errors from 8 s and a hard fault and reset at 12 s,
-    /// repeating.
+    /// Telemetry, a shell, then I2C errors, a hard fault and a reset, every 12 seconds.
     Demo,
     /// Telemetry and a shell, nothing going wrong.
     Steady,
@@ -83,6 +96,13 @@ pub fn run(args: AppArgs) -> Result<ExitCode, String> {
     runtime.block_on(serve(args))
 }
 
+/// A debug server running inside this process, for `--sim`.
+struct Private {
+    server: Server,
+    /// The simulated board's firmware runs while this lives.
+    _demo: Demo,
+}
+
 async fn serve(args: AppArgs) -> Result<ExitCode, String> {
     if args.assets_dir.is_none() && !dbg_web::has_embedded_app() {
         eprintln!(
@@ -91,44 +111,63 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
         );
     }
 
-    // The demo firmware runs while `demo` lives, so it is kept until the end.
-    let (engine, demo) = if args.sim {
-        let scenario = match args.scenario {
+    let (backend, private) = if args.sim {
+        let demo = Demo::start(match args.scenario {
             ScenarioArg::Demo => Scenario::Demo,
             ScenarioArg::Steady => Scenario::Steady,
-        };
-        let demo = Demo::start(scenario);
-        (demo.engine.clone(), Some(demo))
+        });
+        let server = Server::new(
+            demo.engine.clone(),
+            ServerConfig {
+                name: format!("dbg app {}", env!("CARGO_PKG_VERSION")),
+                ..ServerConfig::default()
+            },
+        );
+        let api: Arc<dyn dbg_api::api::Api> = Arc::new(server.clone());
+        (
+            Backend::Local(api),
+            Some(Private {
+                server,
+                _demo: demo,
+            }),
+        )
     } else {
-        (Engine::new(EngineConfig::default()), None)
+        let endpoint = args
+            .endpoint
+            .as_deref()
+            .map_or_else(Endpoint::default_for_user, Endpoint::parse);
+        let daemon = Daemon {
+            endpoint,
+            start: !args.no_start,
+            starting: Arc::default(),
+        };
+        // Reach the server now, so a problem shows here rather than as a blank window.
+        drop(daemon.open().await?);
+        eprintln!("dbg app: using the debug server on {}", daemon.endpoint);
+        let daemon = Arc::new(daemon);
+        let connector = Connector(Arc::new(move || {
+            let daemon = daemon.clone();
+            Box::pin(async move { daemon.open().await.map_err(io::Error::other) })
+        }));
+        (Backend::Remote(connector), None)
     };
-    let server = Server::new(
-        engine,
-        ServerConfig {
-            name: format!("dbg app {}", env!("CARGO_PKG_VERSION")),
-            journal_path: args.journal.clone(),
-            ..ServerConfig::default()
-        },
-    );
 
-    let gone = server.clone();
+    let on_disconnect = private.as_ref().map(|p| {
+        let server = p.server.clone();
+        OnDisconnect(Arc::new(move |client| server.client_gone(client)))
+    });
     let options = |port: u16| WebOptions {
         addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         extra_origins: args.dev_origin.clone(),
         assets_dir: args.assets_dir.clone(),
-        on_disconnect: Some(OnDisconnect(Arc::new({
-            let gone = gone.clone();
-            move |client| gone.client_gone(client)
-        }))),
+        on_disconnect: on_disconnect.clone(),
         ..WebOptions::default()
     };
-    let api: Arc<dyn dbg_api::api::Api> = Arc::new(server.clone());
     let web = match args.port {
-        Some(port) => dbg_web::serve(api, options(port)).await,
-        None => match dbg_web::serve(api.clone(), options(DEFAULT_PORT)).await {
-            Ok(web) => Ok(web),
-            Err(dbg_web::WebError::Bind { .. }) => dbg_web::serve(api, options(0)).await,
-            Err(e) => Err(e),
+        Some(port) => dbg_web::serve(backend, options(port)).await,
+        None => match dbg_web::serve(backend.clone(), options(DEFAULT_PORT)).await {
+            Err(dbg_web::WebError::Bind { .. }) => dbg_web::serve(backend, options(0)).await,
+            other => other,
         },
     }
     .map_err(|e| e.to_string())?;
@@ -143,7 +182,7 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
         );
     }
     if args.sim {
-        eprintln!("dbg app: simulated board running demo firmware");
+        eprintln!("dbg app: simulated board running demo firmware, seen only by this app");
     }
 
     let window = if args.no_open {
@@ -170,9 +209,85 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
     eprintln!("dbg app: stopping");
     // Upgraded WebSocket connections can outlive a graceful stop, so it gets a deadline.
     let _ = tokio::time::timeout(Duration::from_secs(2), web.shutdown()).await;
-    server.shutdown().await;
-    drop(demo);
+    if let Some(p) = private {
+        p.server.shutdown().await;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------------------
+// The shared debug server
+
+/// The debug server the app's windows connect to.
+struct Daemon {
+    endpoint: Endpoint,
+    /// Start a debug server when none answers.
+    start: bool,
+    /// Held while starting one, so windows connecting at once start only one.
+    starting: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Daemon {
+    /// Opens a connection of its own to the debug server, starting the server first if
+    /// none answers and starting is allowed.
+    async fn open(&self) -> Result<ServerStream, String> {
+        if let Ok(stream) = connect(&self.endpoint).await {
+            return Ok(stream);
+        }
+        if !self.start {
+            return Err(format!(
+                "no debug server is running on {}; start one with `dbg daemon`",
+                self.endpoint
+            ));
+        }
+        let _one = self.starting.lock().await;
+        if let Ok(stream) = connect(&self.endpoint).await {
+            return Ok(stream);
+        }
+        crate::server::start_daemon(&self.endpoint)?;
+        eprintln!("dbg app: started a debug server on {}", self.endpoint);
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(stream) = connect(&self.endpoint).await {
+                return Ok(stream);
+            }
+        }
+        Err(format!(
+            "started `dbg daemon` but it is not answering on {}; see its log next to the socket",
+            self.endpoint
+        ))
+    }
+}
+
+/// A raw connection to a debug server: the app relays its own JSON-RPC lines over it.
+async fn connect(endpoint: &Endpoint) -> io::Result<ServerStream> {
+    match endpoint {
+        #[cfg(unix)]
+        Endpoint::Unix(path) => {
+            let (r, w) = tokio::net::UnixStream::connect(path).await?.into_split();
+            Ok((Box::new(r), Box::new(w)))
+        }
+        #[cfg(windows)]
+        Endpoint::Pipe(name) => {
+            use tokio::net::windows::named_pipe::ClientOptions;
+            // All of the server's pipe instances can be busy for a moment while it makes
+            // the next one.
+            const ERROR_PIPE_BUSY: i32 = 231;
+            let mut tries = 0;
+            let pipe = loop {
+                match ClientOptions::new().open(name) {
+                    Ok(pipe) => break pipe,
+                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 40 => {
+                        tries += 1;
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            let (r, w) = tokio::io::split(pipe);
+            Ok((Box::new(r), Box::new(w)))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------

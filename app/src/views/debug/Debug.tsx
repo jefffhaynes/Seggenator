@@ -246,7 +246,13 @@ function FaultReport() {
             {data.escalated_from && <span className="faint"> (escalated from {data.escalated_from})</span>}
           </h2>
           <p>{data.summary}</p>
-          {data.location && <p className="mono faint">{location(data.location)} · {hex32(data.location.address)}</p>}
+          {data.location && (
+            <p className="mono faint">
+              {data.location.function || data.location.file
+                ? `${location(data.location)} · ${hex32(data.location.address)}`
+                : hex32(data.location.address)}
+            </p>
+          )}
         </div>
       </div>
       {!!data.causes?.length && (

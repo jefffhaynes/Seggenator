@@ -151,19 +151,25 @@ a person can always take control from an agent, and the agent is told who has it
 ### The app
 
 `dbg app` opens the debugger's app in a window of its own: a live RTT console with search,
-filters, plots and halt-on triggers; source, breakpoints, call stack, registers, memory and
-watches; probes and firmware; and an activity log of every call people and agents made.
-`--sim` runs it against a simulated board:
+filters, plots and halt-on triggers; source, breakpoints, call stack, registers, memory,
+watches and a fault report; probes and firmware; and an activity log of every call people
+and agents made.
 
 ```
 (cd app && npm ci && npm run build)   # once, and after changing the front end
-cargo run -p dbg-cli -- app --sim
+cargo run -p dbg-cli -- app --sim     # a simulated board that only this app sees
+cargo run -p dbg-cli -- app           # the debug server's probes, shared with agents
 ```
 
+Without `--sim`, the app is a client of the same debug server as `dbg mcp` and `dbg call`,
+and starts it if it is not running. A person in the app and an agent then share the
+target: the app shows the agent's calls and their effects as they happen, and once the
+person takes control of a core, the agent's run-control calls are refused until the
+person releases it or leaves it idle for two minutes. To try that without hardware, run
+`dbg daemon --sim` first.
+
 The window is Chrome, Edge or Chromium in app mode, or a tab of the default browser when
-none is installed. The app talks to the same API as agents, so they can share a session:
-the app shows what an agent does, and once the app takes control of a core, an agent's
-run-control calls are refused until the app releases it. [app/README.md](app/README.md) covers working on the front end.
+none is installed. [app/README.md](app/README.md) covers working on the front end.
 
 Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 `crates/dbg-capi/examples/list_devices.c` shows the C API in use.

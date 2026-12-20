@@ -1291,6 +1291,22 @@ export type RttActivityReply = {
   top_problems?: RttMessage[];
 };
 
+/** One RTT channel. */
+export type RttChannel = {
+  /** Bytes moved through it so far. */
+  bytes: number;
+  /** How its bytes are decoded, for up channels: "text", "defmt", "cbor", "cobs" or "hex". */
+  format?: string | null;
+  /** Times the buffer was found full, so the firmware may have dropped or waited. */
+  full: number;
+  /** Channel number within its direction, as rtt.read's `ch:N` and rtt.send's `channel` take it. */
+  index: number;
+  /** The firmware's name for it, such as "Terminal". */
+  name?: string | null;
+  /** Size of its ring buffer in bytes. */
+  size: number;
+};
+
 /** One channel's activity. */
 export type RttChannelStats = {
   /** Records by level, for formats with levels. */
@@ -1473,12 +1489,12 @@ export type RttStatus = {
   attached: boolean;
   /** Cursor of the newest record, for rtt.read. */
   cursor: number;
-  /** Down (host to target) channel names, by number. */
-  down_channels: string[];
+  /** Down (host to target) channels, by number. */
+  down_channels: RttChannel[];
   /** Records in the server's log. */
   records: number;
-  /** Up (target to host) channel names, by number. */
-  up_channels: string[];
+  /** Up (target to host) channels, by number. */
+  up_channels: RttChannel[];
   /** While not attached, what RTT is waiting for, such as the firmware initializing it. */
   waiting_for?: string | null;
 };

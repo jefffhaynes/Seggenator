@@ -204,7 +204,7 @@ async fn connect(c: &Connect) -> Result<RpcClient, String> {
 }
 
 /// Starts `dbg daemon` detached from this terminal, logging next to its socket.
-fn start_daemon(endpoint: &Endpoint) -> Result<(), String> {
+pub(crate) fn start_daemon(endpoint: &Endpoint) -> Result<(), String> {
     let exe =
         std::env::current_exe().map_err(|e| format!("cannot find the dbg executable: {e}"))?;
     let log_dir = match endpoint {
