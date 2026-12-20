@@ -617,7 +617,7 @@ pub fn write_unaligned<M: MemoryAccess + ?Sized>(
     let end = (address + data.len() as u64 + 3) & !3;
     let mut words = vec![0u8; (end - start) as usize];
     let offset = (address - start) as usize;
-    if offset != 0 || data.len() % 4 != 0 {
+    if offset != 0 || !data.len().is_multiple_of(4) {
         mem.read_bytes(start, &mut words)?;
     }
     words[offset..offset + data.len()].copy_from_slice(data);

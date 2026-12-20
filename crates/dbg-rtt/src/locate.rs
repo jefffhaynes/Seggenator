@@ -101,7 +101,7 @@ pub fn scan_bytes(base: u64, bytes: &[u8]) -> Vec<u64> {
         return found;
     }
     for i in 0..=bytes.len() - needle_len {
-        if (base + i as u64) % 4 == 0 && layout::has_id(&bytes[i..]) {
+        if (base + i as u64).is_multiple_of(4) && layout::has_id(&bytes[i..]) {
             found.push(base + i as u64);
         }
     }
@@ -164,10 +164,8 @@ pub fn scan<M: MemoryAccess + ?Sized>(
             at += len - (overlap & !3);
         }
     }
-    if !any_read {
-        if let Some(e) = last_error {
-            return Err(e.into());
-        }
+    if !any_read && let Some(e) = last_error {
+        return Err(e.into());
     }
     let mut rejected = Vec::new();
     for address in candidates {

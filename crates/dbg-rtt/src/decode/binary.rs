@@ -162,18 +162,18 @@ fn as_text(v: &Value) -> String {
 /// Turns a decoded CBOR value into a record, lifting log-like fields out of maps.
 pub fn cbor_record(value: Value, now_us: u64) -> Record {
     let mut r = Record::new(Kind::Cbor, now_us, String::new());
-    if let Value::Object(map) = &value {
-        if let Some(msg) = field(map, &["msg", "message"]) {
-            r.text = as_text(msg);
-            r.level = field(map, &["level", "lvl"]).and_then(|v| match v {
-                Value::String(s) => Level::parse_loose(s),
-                // Numeric levels follow the order trace=0 .. error=4.
-                Value::Number(n) => n.as_u64().and_then(|n| Level::ALL.get(n as usize).copied()),
-                _ => None,
-            });
-            r.module = field(map, &["module", "mod", "tag"]).map(as_text);
-            r.target_time = field(map, &["t", "ts", "time"]).map(as_text);
-        }
+    if let Value::Object(map) = &value
+        && let Some(msg) = field(map, &["msg", "message"])
+    {
+        r.text = as_text(msg);
+        r.level = field(map, &["level", "lvl"]).and_then(|v| match v {
+            Value::String(s) => Level::parse_loose(s),
+            // Numeric levels follow the order trace=0 .. error=4.
+            Value::Number(n) => n.as_u64().and_then(|n| Level::ALL.get(n as usize).copied()),
+            _ => None,
+        });
+        r.module = field(map, &["module", "mod", "tag"]).map(as_text);
+        r.target_time = field(map, &["t", "ts", "time"]).map(as_text);
     }
     if r.text.is_empty() {
         r.text = value.to_string();

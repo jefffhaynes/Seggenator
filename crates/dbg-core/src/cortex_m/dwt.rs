@@ -51,7 +51,7 @@ fn encode(arch: Arch, address: u64, len: u32, kind: WatchKind) -> Result<(u32, u
             "watchpoint length must be a power of two",
         ));
     }
-    if address % u64::from(len) != 0 {
+    if !address.is_multiple_of(u64::from(len)) {
         return Err(Error::Unaligned {
             address,
             align: len,

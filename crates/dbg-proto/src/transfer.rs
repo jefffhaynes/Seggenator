@@ -303,7 +303,7 @@ impl<'a> ReadValues<'a> {
     pub fn iter(&self) -> ReadValuesIter<'a> {
         match *self {
             ReadValues::List(values) => ReadValuesIter::List(values.iter()),
-            ReadValues::Encoded(bytes) => ReadValuesIter::Encoded(bytes.chunks_exact(4)),
+            ReadValues::Encoded(bytes) => ReadValuesIter::Encoded(bytes.as_chunks::<4>().0.iter()),
         }
     }
 }
@@ -324,7 +324,7 @@ pub enum ReadValuesIter<'a> {
     List(core::slice::Iter<'a, u32>),
     /// Iterating over encoded bytes.
     #[doc(hidden)]
-    Encoded(core::slice::ChunksExact<'a, u8>),
+    Encoded(core::slice::Iter<'a, [u8; 4]>),
 }
 
 impl Iterator for ReadValuesIter<'_> {
@@ -333,9 +333,7 @@ impl Iterator for ReadValuesIter<'_> {
     fn next(&mut self) -> Option<u32> {
         match self {
             ReadValuesIter::List(values) => values.next().copied(),
-            ReadValuesIter::Encoded(chunks) => chunks
-                .next()
-                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            ReadValuesIter::Encoded(chunks) => chunks.next().map(|&b| u32::from_le_bytes(b)),
         }
     }
 

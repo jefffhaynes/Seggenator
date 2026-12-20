@@ -351,8 +351,24 @@ impl Session {
 
     // Lifetime.
 
-    /// Closes the session: releases the probe and removes the session from the engine.
-    /// Other handles of the session fail with [`Error::SessionClosed`] afterwards.
+    /// Chooses what closing the session does with cores that are halted at that moment.
+    /// `true` leaves them halted, with halting debug on and the debug port powered, for
+    /// another tool to pick up. `false` lets them run with halting debug off, as with no
+    /// debugger attached. The choice starts as
+    /// [`SessionOptions::leave_halted`](crate::SessionOptions::leave_halted).
+    pub async fn leave_halted_on_close(&self, leave: bool) -> Result<()> {
+        self.call(move |ctx| {
+            ctx.set_leave_halted(leave);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Closes the session: hands the target back to its firmware and releases the probe,
+    /// and removes the session from the engine. Breakpoints, watchpoints and fault vector
+    /// catch are removed, and halted cores are let run unless
+    /// [`leave_halted_on_close`](Self::leave_halted_on_close) says otherwise. Other handles
+    /// of the session fail with [`Error::SessionClosed`] afterwards.
     pub fn close(&self) {
         self.inner
             .jobs

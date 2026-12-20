@@ -128,6 +128,16 @@ fn describe(part: u32, flash_size: u32, ram_kib: u32) -> Identity {
                           their settings."
                 .into(),
         },
+        GuardedRange {
+            start: u64::from(NVMC_ERASEUICR),
+            size: 4,
+            what: "NVMC.ERASEUICR".into(),
+            consequence: "Erases the UICR, including APPROTECT. On nRF52 revisions with \
+                          hardware access port protection, an erased APPROTECT locks out the \
+                          debugger from the next reset; only a full chip erase through the \
+                          CTRL-AP opens it again, and that wipes all flash and UICR."
+                .into(),
+        },
     ];
     if matches!(part, 0x52833 | 0x52840) {
         guarded.push(GuardedRange {
@@ -255,7 +265,12 @@ mod tests {
     fn names_and_guards_follow_the_part() {
         let id = describe(0x52840, 1024 * 1024, 256);
         assert_eq!(id.name, "nRF52840");
-        assert_eq!(id.guarded.len(), 4);
+        assert_eq!(id.guarded.len(), 5);
+        assert!(
+            id.guarded
+                .iter()
+                .any(|g| g.start == u64::from(NVMC_ERASEUICR))
+        );
         let id = describe(0x52832, 512 * 1024, 64);
         assert_eq!(id.name, "nRF52832");
         assert!(

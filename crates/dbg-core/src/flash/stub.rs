@@ -85,7 +85,7 @@ mod tests {
 
     fn halfword(offset: u32) -> u16 {
         let word = CODE[(offset / 4) as usize];
-        if offset % 4 == 0 {
+        if offset.is_multiple_of(4) {
             word as u16
         } else {
             (word >> 16) as u16

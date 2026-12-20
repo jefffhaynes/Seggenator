@@ -90,7 +90,7 @@ impl Reference for ProbeRsCli {
     }
 
     fn read(&mut self, address: u64, len: usize) -> Result<Vec<u8>, String> {
-        if address % 4 != 0 || len % 4 != 0 {
+        if !address.is_multiple_of(4) || !len.is_multiple_of(4) {
             return Err("probe-rs reads here are whole words: align address and length".into());
         }
         let args = [

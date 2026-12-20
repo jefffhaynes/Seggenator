@@ -519,3 +519,85 @@ async fn halts_are_noticed_while_a_reader_keeps_the_worker_busy() {
     );
     assert!(reads > 0);
 }
+
+#[tokio::test]
+async fn closing_lets_the_target_run_without_a_debugger() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    session.set_breakpoint(CORE, 0x0800_0400).await.unwrap();
+    session.halt(CORE).await.unwrap();
+    session.close_and_wait(WAIT).await.unwrap();
+
+    let mut sim = sim.sim.lock();
+    assert!(!sim.is_halted(), "the halted core is let run");
+    assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
+    assert_eq!(sim.bus_read(0xE000_EDFC) & 0xFF1, 0, "no vector catch");
+    assert_eq!(
+        sim.bus_read(0xE000_2008),
+        0,
+        "breakpoint comparator cleared"
+    );
+    assert!(!sim.debug_power_requested());
+    // A fault now runs the firmware's own handler instead of freezing the board.
+    sim.raise_fault(3, 0x0800_0300, 0, 1 << 30);
+    assert!(!sim.is_halted());
+}
+
+#[tokio::test]
+async fn closing_can_leave_halted_cores_halted() {
+    let engine = engine();
+    let sim = engine.add_simulator(SimTarget::free_running());
+    let options = SessionOptions {
+        halt: true,
+        leave_halted: true,
+        ..Default::default()
+    };
+    let session = engine.open(&sim.id, options).await.unwrap();
+    session.close_and_wait(WAIT).await.unwrap();
+
+    {
+        let mut sim = sim.sim.lock();
+        assert!(sim.is_halted());
+        assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 1, "C_DEBUGEN stays on");
+        assert_eq!(sim.bus_read(0xE000_EDFC) & 0xFF1, 0, "no vector catch");
+    }
+
+    // The choice can also be made just before closing.
+    let session = engine
+        .open(&sim.id, SessionOptions::default())
+        .await
+        .unwrap();
+    session.halt(CORE).await.unwrap();
+    session.leave_halted_on_close(true).await.unwrap();
+    session.close_and_wait(WAIT).await.unwrap();
+    assert!(sim.sim.lock().is_halted());
+}
+
+#[tokio::test]
+async fn connecting_under_reset_halts_on_the_first_instruction() {
+    let engine = engine();
+    let mut target = SimTarget::free_running();
+    target.poke(0x0, 0x2000_8000);
+    target.poke(0x4, 0x0800_0101);
+    let sim = engine.add_simulator(target);
+    let options = SessionOptions {
+        connect_under_reset: true,
+        halt: true,
+        ..Default::default()
+    };
+    let session = engine.open(&sim.id, options).await.unwrap();
+    let state = &session.state().cores[0];
+    assert_eq!(state.run, RunState::Halted);
+    assert_eq!(state.halt_reason, Some(HaltReason::ResetCatch));
+    assert_eq!(state.pc, Some(0x0800_0100));
+    session.close_and_wait(WAIT).await.unwrap();
+
+    // Without a halt request the firmware is let run once the session is set up.
+    let options = SessionOptions {
+        connect_under_reset: true,
+        ..Default::default()
+    };
+    let session = engine.open(&sim.id, options).await.unwrap();
+    assert_eq!(session.state().cores[0].run, RunState::Running);
+    assert!(!sim.sim.lock().is_halted());
+}

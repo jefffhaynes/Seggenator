@@ -136,13 +136,17 @@ impl UsbDap {
     }
 }
 
+/// A failed packet transfer is a [`Error::Transport`] failure, not a USB enumeration
+/// error: the probe is gone, or commands already sent may still be answered later, so the
+/// command and response streams can no longer be matched up and the connection must not
+/// be used again.
 fn transfer_error(context: &str, e: TransferError) -> Error {
     match e {
-        TransferError::Disconnected => Error::Usb("the probe was unplugged".into()),
+        TransferError::Disconnected => Error::Transport("the probe was unplugged".into()),
         TransferError::Cancelled => {
-            Error::Usb(format!("{context}: the probe did not answer in time"))
+            Error::Transport(format!("{context}: the probe did not answer in time"))
         }
-        other => usb(context, other),
+        other => Error::Transport(format!("{context}: {other}")),
     }
 }
 
@@ -166,5 +170,25 @@ impl DapTransport for UsbDap {
         let n = completion.actual_len.min(buf.len());
         buf[..n].copy_from_slice(&completion.buffer[..n]);
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_packet_transfers_are_transport_errors() {
+        // Every failure, an unplug included, must read as a lost transport so that the
+        // engine marks the session's probe as lost instead of reusing the connection.
+        for e in [
+            TransferError::Disconnected,
+            TransferError::Cancelled,
+            TransferError::Stall,
+            TransferError::Fault,
+        ] {
+            let err = transfer_error("reading a response", e);
+            assert!(matches!(err, Error::Transport(_)), "{err:?}");
+        }
     }
 }

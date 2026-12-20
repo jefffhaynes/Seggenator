@@ -95,7 +95,7 @@ impl FlatMemory {
 
 impl MemoryAccess for FlatMemory {
     fn read_block_u32(&mut self, address: u64, out: &mut [u32]) -> Result<()> {
-        if address % 4 != 0 {
+        if !address.is_multiple_of(4) {
             return Err(Error::Unaligned { address, align: 4 });
         }
         let at = self.offset(address, out.len() * 4)?;
@@ -108,7 +108,7 @@ impl MemoryAccess for FlatMemory {
     }
 
     fn write_block_u32(&mut self, address: u64, data: &[u32]) -> Result<()> {
-        if address % 4 != 0 {
+        if !address.is_multiple_of(4) {
             return Err(Error::Unaligned { address, align: 4 });
         }
         let at = self.offset(address, data.len() * 4)?;

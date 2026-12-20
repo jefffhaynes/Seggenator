@@ -116,10 +116,10 @@ pub fn extract(records: &[Record], source: &Source, only: &[String]) -> Vec<Seri
                     }
                 } else {
                     for c in PAIR.captures_iter(&r.text) {
-                        if let Ok(value) = c[2].parse::<f64>() {
-                            if keep(&c[1]) {
-                                map.entry(c[1].to_owned()).or_default().push((t, value));
-                            }
+                        if let Ok(value) = c[2].parse::<f64>()
+                            && keep(&c[1])
+                        {
+                            map.entry(c[1].to_owned()).or_default().push((t, value));
                         }
                     }
                 }
@@ -128,10 +128,10 @@ pub fn extract(records: &[Record], source: &Source, only: &[String]) -> Vec<Seri
                 for c in re.captures_iter(&r.text) {
                     for name in re.capture_names().flatten() {
                         let Some(m) = c.name(name) else { continue };
-                        if let Ok(value) = m.as_str().trim().parse::<f64>() {
-                            if keep(name) {
-                                map.entry(name.to_owned()).or_default().push((t, value));
-                            }
+                        if let Ok(value) = m.as_str().trim().parse::<f64>()
+                            && keep(name)
+                        {
+                            map.entry(name.to_owned()).or_default().push((t, value));
                         }
                     }
                 }

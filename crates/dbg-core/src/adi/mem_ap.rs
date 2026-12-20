@@ -103,7 +103,7 @@ impl<'dp, P: Probe> MemAp<'dp, P> {
         unit: u32,
         mut run: impl FnMut(&mut Self, u32, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        if address % u64::from(unit) != 0 {
+        if !address.is_multiple_of(u64::from(unit)) {
             return Err(Error::Unaligned {
                 address,
                 align: unit,

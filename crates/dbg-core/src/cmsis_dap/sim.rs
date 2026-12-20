@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use dbg_proto::{Ack, TransferOp, Wire};
+use dbg_proto::{Ack, Port, TransferOp, Wire};
 
 use super::{DapTransport, id, info};
 use crate::{Error, Probe, Result};
@@ -71,6 +71,42 @@ impl<P: Probe> DapSim<P> {
         vec![command, if result.is_ok() { 0x00 } else { 0xFF }]
     }
 
+    /// `DAP_SWD_Sequence`. The cycles are collected as driven bits or released cycles; a
+    /// sequence that has the shape of a `TARGETSEL` write (request, five released cycles,
+    /// 32 data bits and a correct parity bit) is delivered to the inner probe. Released
+    /// cycles read as ones, like a pulled-up SWDIO line nobody drives.
+    fn swd_sequence(&mut self, packet: &[u8]) -> Vec<u8> {
+        let count = usize::from(*packet.get(1).unwrap_or(&0));
+        let mut at = 2;
+        let mut cycles: Vec<Option<bool>> = Vec::new();
+        let mut response = vec![id::SWD_SEQUENCE, 0x00];
+        for _ in 0..count {
+            let Some(&info) = packet.get(at) else {
+                return vec![id::SWD_SEQUENCE, 0xFF];
+            };
+            at += 1;
+            let clocks = match usize::from(info & 0x3F) {
+                0 => 64,
+                n => n,
+            };
+            let bytes = clocks.div_ceil(8);
+            if info & 0x80 != 0 {
+                cycles.extend(std::iter::repeat_n(None, clocks));
+                response.extend(std::iter::repeat_n(0xFF, bytes));
+            } else {
+                let Some(data) = packet.get(at..at + bytes) else {
+                    return vec![id::SWD_SEQUENCE, 0xFF];
+                };
+                at += bytes;
+                cycles.extend((0..clocks).map(|i| Some(data[i / 8] >> (i % 8) & 1 != 0)));
+            }
+        }
+        if let Some(targetsel) = targetsel_in(&cycles) {
+            let _ = self.probe.write_targetsel(targetsel);
+        }
+        response
+    }
+
     fn transfer(&mut self, packet: &[u8]) -> Vec<u8> {
         let count = usize::from(*packet.get(2).unwrap_or(&0));
         let mut ops = Vec::with_capacity(count);
@@ -102,8 +138,16 @@ impl<P: Probe> DapSim<P> {
             };
             ops.push(op);
         }
+        // No target acknowledges a TARGETSEL write (DP write to 0xC). The reference firmware
+        // takes the missing acknowledge as a protocol error and clocks the data phase with
+        // SWDIO undriven, so the value never reaches the target: the batch stops there.
+        let targetsel = ops
+            .iter()
+            .position(|op| op.port == Port::Dp && op.address == 0xC && !op.is_read());
+        let run = &ops[..targetsel.unwrap_or(ops.len())];
         let mut reads = Vec::new();
-        let (completed, ack) = match self.probe.transfer(&ops, &mut reads) {
+        let (completed, ack) = match self.probe.transfer(run, &mut reads) {
+            Ok(()) if run.len() < ops.len() => (run.len(), Ack::NoResponse),
             Ok(()) => (ops.len(), Ack::Ok),
             Err(Error::Ack { ack, completed, .. }) => (completed, ack),
             Err(_) => (0, Ack::NoResponse),
@@ -139,6 +183,7 @@ impl<P: Probe> DapSim<P> {
             }
             id::DISCONNECT => Self::status(command, self.probe.disconnect()),
             id::TRANSFER => self.transfer(packet),
+            id::SWD_SEQUENCE => self.swd_sequence(packet),
             id::SWJ_CLOCK => {
                 let hz = packet
                     .get(1..5)
@@ -165,6 +210,30 @@ impl<P: Probe> DapSim<P> {
             _ => vec![0xFF],
         }
     }
+}
+
+/// The value of a `TARGETSEL` write in a run of SWD cycles (`None` for a cycle with SWDIO
+/// released): the request `0x99`, five released cycles, then 32 data bits and their even
+/// parity, all driven. `None` if the cycles are anything else or the parity is wrong, in
+/// which case a real target ignores the write too.
+fn targetsel_in(cycles: &[Option<bool>]) -> Option<u32> {
+    let driven = |range: std::ops::Range<usize>| -> Option<Vec<bool>> {
+        cycles.get(range)?.iter().copied().collect()
+    };
+    let request = driven(0..8)?;
+    let request = request
+        .iter()
+        .enumerate()
+        .fold(0u8, |acc, (i, &b)| acc | (u8::from(b) << i));
+    if request != 0x99 || cycles.get(8..13)?.iter().any(Option::is_some) {
+        return None;
+    }
+    let data = driven(13..46)?;
+    let value = data[..32]
+        .iter()
+        .enumerate()
+        .fold(0u32, |acc, (i, &b)| acc | (u32::from(b) << i));
+    (value.count_ones() % 2 == u32::from(data[32])).then_some(value)
 }
 
 impl<P: Probe> DapTransport for DapSim<P> {

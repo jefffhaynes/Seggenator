@@ -272,6 +272,11 @@ impl SimTarget {
         self.core.halted
     }
 
+    /// Whether the debugger currently requests debug or system power in `CTRL/STAT`.
+    pub fn debug_power_requested(&self) -> bool {
+        self.ctrl_stat & (CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ) != 0
+    }
+
     /// A core register by its `DCRSR` selector (0-20), bypassing the debug port.
     pub fn core_register(&self, selector: usize) -> u32 {
         self.core.regs[selector]
@@ -453,7 +458,7 @@ impl SimTarget {
             _ => return self.fault(),
         };
         let address = self.tar;
-        if address % unit != 0 {
+        if !address.is_multiple_of(unit) {
             return self.fault();
         }
         let word = address & !3;
