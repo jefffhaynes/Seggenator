@@ -168,7 +168,9 @@ try {
         if ((Get-Date) -gt $deadline) { throw "dbg gdb is not serving after 20 s" }
         Start-Sleep -Milliseconds 200
     }
-    $session = (Invoke-Dbg 'session.status').session
+    $session = (Invoke-Dbg 'session.status').state.session
+    # Needed at the end, to close the session and let go of the ST-LINK cleanly.
+    if (-not $session) { throw 'session.status named no session' }
 
     # VS Code in a window of its own, with a fresh profile, running the test in vscode/.
     $env:DBG_BENCH_GDB = $Gdb

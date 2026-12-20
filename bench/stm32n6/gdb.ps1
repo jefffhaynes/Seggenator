@@ -367,7 +367,9 @@ try {
         Start-Sleep -Milliseconds 200
     }
     $status = Invoke-Dbg 'session.status'
-    $session = $status.session
+    $session = $status.state.session
+    # Needed at the end, to close the session and let go of the ST-LINK cleanly.
+    if (-not $session) { throw 'session.status named no session' }
     Write-Log "dbg gdb pid $($server.Id): $((Get-Content $serverErr -Raw).Trim())"
 
     # GDB on the machine interface, as IDEs run it, with the firmware's symbols.
