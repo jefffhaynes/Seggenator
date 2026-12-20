@@ -126,12 +126,12 @@ pub struct MessageSummary {
 }
 
 static NUMBERS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b0[xX][0-9a-fA-F_]+|\b[0-9a-fA-F]{8,}\b|-?\b\d+(?:[.,_]\d+)*").expect("valid regex")
+    Regex::new(r"\b0[xX][0-9a-fA-F_]+|\b[0-9a-fA-F]{8,}\b|-?\b\d+(?:[.,_]\d+)*")
+        .expect("valid regex")
 });
 
-static LEADING_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\[?\s*[0-9][0-9:.,]*\s*\]?\s+").expect("valid regex")
-});
+static LEADING_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[?\s*[0-9][0-9:.,]*\s*\]?\s+").expect("valid regex"));
 
 /// Masks numbers and hex in a message so repeats group together, and drops a leading
 /// timestamp.
@@ -183,7 +183,11 @@ fn steps(counts: &[u32], window: usize) -> Vec<(usize, f64, f64)> {
         let before = mean(before_from, t);
         let after = mean(t, after_to);
         let diff = (after - before).abs();
-        let (lo, hi) = if after > before { (before, after) } else { (after, before) };
+        let (lo, hi) = if after > before {
+            (before, after)
+        } else {
+            (after, before)
+        };
         if diff >= 2.0 && hi >= 3.0 * lo + 1.0 {
             candidates.push((t, before, after, diff));
         }
@@ -252,14 +256,16 @@ pub fn summarize(
         }
         if matches!(r.kind, Kind::Text | Kind::Defmt) || r.level.is_some() {
             let key = template(&r.text);
-            let m = messages.entry(key.clone()).or_insert_with(|| MessageSummary {
-                template: key,
-                example: r.text.clone(),
-                level: r.level,
-                count: 0,
-                first_at: local_time_short(r.host_time_us),
-                first_seq: r.seq,
-            });
+            let m = messages
+                .entry(key.clone())
+                .or_insert_with(|| MessageSummary {
+                    template: key,
+                    example: r.text.clone(),
+                    level: r.level,
+                    count: 0,
+                    first_at: local_time_short(r.host_time_us),
+                    first_seq: r.seq,
+                });
             m.count += 1;
             if r.level > m.level {
                 m.level = r.level;
@@ -274,7 +280,18 @@ pub fn summarize(
     let mut changes = Vec::new();
     for (level, counts) in &series {
         for (t, before, after) in steps(counts, options.window_s as usize) {
-            let at_us = t0 + t as u64 * 1_000_000;
+            let bucket_start = t0 + t as u64 * 1_000_000;
+            // A rise starts with its first record: report that instead of the bucket edge.
+            let onset = (after > before)
+                .then(|| {
+                    let from = records.partition_point(|r| r.host_time_us < bucket_start);
+                    records[from..]
+                        .iter()
+                        .find(|r| r.kind.is_data() && (level.is_none() || r.level == *level))
+                        .map(|r| r.host_time_us)
+                })
+                .flatten();
+            let at_us = onset.unwrap_or(bucket_start);
             let at = local_time_short(at_us);
             let what = match level {
                 Some(l) => format!("{} lines", level_name(Some(*l))),
@@ -302,9 +319,11 @@ pub fn summarize(
     }
     // Problems first, then by size of the step.
     changes.sort_by(|a, b| {
-        b.level
-            .cmp(&a.level)
-            .then((b.after_per_s - b.before_per_s).abs().total_cmp(&(a.after_per_s - a.before_per_s).abs()))
+        b.level.cmp(&a.level).then(
+            (b.after_per_s - b.before_per_s)
+                .abs()
+                .total_cmp(&(a.after_per_s - a.before_per_s).abs()),
+        )
     });
     changes.truncate(options.max_changes);
 
@@ -333,7 +352,14 @@ pub fn summarize(
     new_messages.sort_by(|a, b| b.level.cmp(&a.level).then(b.count.cmp(&a.count)));
     new_messages.truncate(options.max_messages);
 
-    let headline = headline(records.len(), duration_s, &channels, &events, &changes, &problems);
+    let headline = headline(
+        records.len(),
+        duration_s,
+        &channels,
+        &events,
+        &changes,
+        &problems,
+    );
     Summary {
         headline,
         from: first.map(utc_time),
@@ -381,10 +407,7 @@ fn headline(
         if errors == 1 { "" } else { "s" },
         if warnings == 1 { "" } else { "s" },
     );
-    let resets = events
-        .iter()
-        .filter(|e| e.kind == Kind::Gap)
-        .count();
+    let resets = events.iter().filter(|e| e.kind == Kind::Gap).count();
     if resets > 0 {
         s.push_str(&format!(
             " {resets} gap{} in the data (resets or lost data).",
@@ -394,9 +417,13 @@ fn headline(
     if let Some(c) = changes.iter().find(|c| c.level >= Some(Level::Warn)) {
         s.push_str(&format!(" {}.", c.sentence));
     } else if let Some(p) = problems.first() {
+        let times = match p.count {
+            1 => "once".to_owned(),
+            n => format!("{n} times"),
+        };
         s.push_str(&format!(
-            " Most frequent problem: \"{}\" ({} times).",
-            p.example, p.count
+            " Most frequent problem: \"{}\" ({times}).",
+            p.example
         ));
     }
     s
@@ -434,7 +461,10 @@ impl Summary {
         if !self.events.is_empty() {
             s.push_str("\nEvents\n");
             for e in &self.events {
-                s.push_str(&format!("  {} #{:<6} {:<7} {}\n", e.at, e.seq, e.kind, e.text));
+                s.push_str(&format!(
+                    "  {} #{:<6} {:<7} {}\n",
+                    e.at, e.seq, e.kind, e.text
+                ));
             }
         }
         for (title, list) in [
@@ -515,8 +545,17 @@ mod tests {
         assert_eq!(c.level, Some(Level::Error));
         assert_eq!(c.at_us, 20_000_000);
         assert_eq!((c.before_per_s, c.after_per_s), (0.0, 40.0));
-        assert!(c.sentence.starts_with("Error lines went from 0 to 40 per second at "), "{}", c.sentence);
-        assert!(s.headline.contains("Error lines went from 0 to 40"), "{}", s.headline);
+        assert!(
+            c.sentence
+                .starts_with("Error lines went from 0 to 40 per second at "),
+            "{}",
+            c.sentence
+        );
+        assert!(
+            s.headline.contains("Error lines went from 0 to 40"),
+            "{}",
+            s.headline
+        );
         assert_eq!(s.top_problems[0].count, 400);
         assert_eq!(s.top_problems[0].template, "i2c1: timeout on #, retry #");
         assert_eq!(s.channels[0].name.as_deref(), Some("Terminal"));

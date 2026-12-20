@@ -370,7 +370,12 @@ impl RttLog {
                 start_us: 0,
             };
             let start = cursor.saturating_sub(first) as usize;
-            if let Some(r) = s.records.iter().skip(start).find(|r| filter.matches(r, &ctx)) {
+            if let Some(r) = s
+                .records
+                .iter()
+                .skip(start)
+                .find(|r| filter.matches(r, &ctx))
+            {
                 return Some(r.clone());
             }
             cursor = s.next_seq;
@@ -563,7 +568,10 @@ mod tests {
         let errors = Query::parse("level:error").unwrap();
         let page = log.read(0, Some(&errors), Limits::unlimited());
         assert_eq!(page.records.len(), 10);
-        assert_eq!(page.next_cursor, 100, "filtered-out records still advance the cursor");
+        assert_eq!(
+            page.next_cursor, 100,
+            "filtered-out records still advance the cursor"
+        );
     }
 
     #[test]
@@ -632,7 +640,10 @@ mod tests {
         assert_eq!(rec.records.len(), 2);
         assert_eq!(rec.records[1].text, "hello");
         assert_eq!(rec.skipped_lines, 1);
-        assert_eq!(rec.channel_names().get(&0).map(String::as_str), Some("Terminal"));
+        assert_eq!(
+            rec.channel_names().get(&0).map(String::as_str),
+            Some("Terminal")
+        );
         let back = RttLog::from_records(rec.records);
         assert_eq!(back.next_seq(), 2);
         std::fs::remove_dir_all(dir).ok();

@@ -299,7 +299,8 @@ impl DemoFirmware {
         match task {
             Task::Telemetry => {
                 self.rpm += (self.rpm_target - self.rpm) * 0.2 + (self.random() - 0.5) * 8.0;
-                self.temp += (self.rpm / 40.0 + 6.0 - self.temp) * 0.01 + (self.random() - 0.5) * 0.1;
+                self.temp +=
+                    (self.rpm / 40.0 + 6.0 - self.temp) * 0.01 + (self.random() - 0.5) * 0.1;
                 let current = self.rpm / 2800.0 + self.random() * 0.02;
                 let line = format!(
                     "{} <dbg> motor: rpm={:.0} current={current:.2} temp={:.1}\n",
@@ -386,7 +387,8 @@ impl DemoFirmware {
             read = (read + 1) % size;
             if b == b'\n' || b == b'\r' {
                 if !self.shell.is_empty() {
-                    let cmd = String::from_utf8_lossy(&std::mem::take(&mut self.shell)).into_owned();
+                    let cmd =
+                        String::from_utf8_lossy(&std::mem::take(&mut self.shell)).into_owned();
                     ram.poke_u32(desc + field::READ as u32, read);
                     self.command(ram, cmd.trim());
                 }
@@ -401,9 +403,7 @@ impl DemoFirmware {
         self.commands.push(cmd.to_owned());
         let mut words = cmd.split_whitespace();
         let reply = match (words.next(), words.next()) {
-            (Some("help"), _) => {
-                "commands: help, status, rpm <n>, fault, reset".to_owned()
-            }
+            (Some("help"), _) => "commands: help, status, rpm <n>, fault, reset".to_owned(),
             (Some("status"), _) => format!(
                 "uptime={}s rpm={:.0} target={:.0} temp={:.1}",
                 self.uptime / 1_000_000,
@@ -595,7 +595,10 @@ mod tests {
         let mut ram = target();
         let mut fw = DemoFirmware::new(Scenario::Demo, 1);
         fw.run_until(&mut ram, 12_010_000);
-        assert!(layout::has_id(&ram.bytes(u64::from(CONTROL_BLOCK), 16)), "still in the handler");
+        assert!(
+            layout::has_id(&ram.bytes(u64::from(CONTROL_BLOCK), 16)),
+            "still in the handler"
+        );
         fw.run_until(&mut ram, 12_030_000);
         assert_eq!(fw.boots(), 1);
         assert!(!layout::has_id(&ram.bytes(u64::from(CONTROL_BLOCK), 16)));
@@ -606,7 +609,10 @@ mod tests {
 
     #[test]
     fn cbor_frames_decode() {
-        let frame = cbor_map(&[("t", CborValue::Uint(1500)), ("temp", CborValue::Float(36.5))]);
+        let frame = cbor_map(&[
+            ("t", CborValue::Uint(1500)),
+            ("temp", CborValue::Float(36.5)),
+        ]);
         let v = crate::decode::cbor::decode(&frame).unwrap();
         assert_eq!(v["t"], 1500);
         assert_eq!(v["temp"], 36.5);

@@ -34,8 +34,8 @@ impl Firmware {
         let path = path.as_ref();
         let bytes = std::fs::read(path)
             .map_err(|e| RttError::Elf(format!("cannot read {}: {e}", path.display())))?;
-        let mut firmware = Self::parse(&bytes)
-            .map_err(|e| RttError::Elf(format!("{}: {e}", path.display())))?;
+        let mut firmware =
+            Self::parse(&bytes).map_err(|e| RttError::Elf(format!("{}: {e}", path.display())))?;
         firmware.path = Some(path.to_owned());
         Ok(firmware)
     }
@@ -50,10 +50,8 @@ impl Firmware {
         let mut ram: Vec<MemRegion> = file
             .sections()
             .filter(|s| {
-                matches!(
-                    s.kind(),
-                    SectionKind::Data | SectionKind::UninitializedData
-                ) && s.size() > 0
+                matches!(s.kind(), SectionKind::Data | SectionKind::UninitializedData)
+                    && s.size() > 0
             })
             .map(|s| MemRegion::new(s.address(), s.size()))
             .collect();
@@ -94,8 +92,7 @@ pub(crate) mod tests {
     use super::*;
     use object::write::{Object as WObject, Symbol, SymbolSection};
     use object::{
-        Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind,
-        SymbolScope,
+        Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
     };
 
     /// A small Arm ELF with a `.data` and a `.bss` section and, optionally, `_SEGGER_RTT`.

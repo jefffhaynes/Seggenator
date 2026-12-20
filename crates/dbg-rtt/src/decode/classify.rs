@@ -53,8 +53,8 @@ static LEADING_TIME: LazyLock<Regex> = LazyLock::new(|| {
 /// Level words recognised before a colon or space; single letters need brackets, angles or
 /// a colon.
 const LEVEL_WORDS: &[&str] = &[
-    "fatal", "critical", "crit", "error", "err", "warning", "warn", "wrn", "notice", "info",
-    "inf", "debug", "dbg", "trace", "trc", "verbose", "vrb",
+    "fatal", "critical", "crit", "error", "err", "warning", "warn", "wrn", "notice", "info", "inf",
+    "debug", "dbg", "trace", "trc", "verbose", "vrb",
 ];
 
 fn level_word(word: &str) -> Option<Level> {
@@ -172,7 +172,10 @@ fn take_module(s: &str) -> Option<String> {
     }
     let name = &s[..i];
     let followed_by_colon = s[i..].starts_with(':')
-        && s[i + 1..].chars().next().is_none_or(|c| c == ' ' || c == '\t');
+        && s[i + 1..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == ' ' || c == '\t');
     (followed_by_colon && is_module_name(name)).then(|| name.to_owned())
 }
 
@@ -258,7 +261,10 @@ mod tests {
             (Some(Error), s("i2c"), s("00:00:01.234,567"))
         );
         assert_eq!(c("<wrn> net: slow"), (Some(Warn), s("net"), None));
-        assert_eq!(c("E (1234) wifi: gone"), (Some(Error), s("wifi"), s("1234")));
+        assert_eq!(
+            c("E (1234) wifi: gone"),
+            (Some(Error), s("wifi"), s("1234"))
+        );
         assert_eq!(
             c("[2026-12-20T02:31:07Z WARN  app::motor] stall"),
             (Some(Warn), s("app::motor"), s("2026-12-20T02:31:07Z"))

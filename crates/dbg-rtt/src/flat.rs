@@ -59,7 +59,9 @@ impl FlatMemory {
     ///
     /// If the range is outside the memory.
     pub fn load(&mut self, address: u64, data: &[u8]) {
-        let at = self.offset(address, data.len()).expect("load within memory");
+        let at = self
+            .offset(address, data.len())
+            .expect("load within memory");
         self.bytes[at..at + data.len()].copy_from_slice(data);
     }
 

@@ -231,6 +231,7 @@ pub struct RttSession {
     bytes: BTreeMap<(Direction, usize), u64>,
     full: BTreeMap<usize, (u64, u64)>,
     stats: SessionStats,
+    taps: Vec<(usize, std::sync::mpsc::Sender<Vec<u8>>)>,
 }
 
 impl std::fmt::Debug for RttSession {
@@ -266,7 +267,16 @@ impl RttSession {
             bytes: BTreeMap::new(),
             full: BTreeMap::new(),
             stats: SessionStats::default(),
+            taps: Vec::new(),
         }
+    }
+
+    /// Raw bytes of an up channel as they arrive, before decoding; for passing a channel
+    /// through untouched, as the telnet server does. Dropping the receiver ends the tap.
+    pub fn tap(&mut self, channel: usize) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.taps.push((channel, tx));
+        rx
     }
 
     /// Uses another clock for host timestamps.
@@ -357,7 +367,11 @@ impl RttSession {
                         .map(|d| d.format()),
                     Direction::Down => None,
                 },
-                bytes: self.bytes.get(&(c.direction, c.index)).copied().unwrap_or(0),
+                bytes: self
+                    .bytes
+                    .get(&(c.direction, c.index))
+                    .copied()
+                    .unwrap_or(0),
                 full: match c.direction {
                     Direction::Up => self.full.get(&c.index).map_or(0, |f| f.0),
                     Direction::Down => 0,
@@ -472,7 +486,11 @@ impl RttSession {
         Ok(())
     }
 
-    fn apply_mode<M: MemoryAccess + ?Sized>(&mut self, mem: &mut M, mode: Mode) -> Result<(), RttError> {
+    fn apply_mode<M: MemoryAccess + ?Sized>(
+        &mut self,
+        mem: &mut M,
+        mode: Mode,
+    ) -> Result<(), RttError> {
         let State::Attached { rtt, restore, .. } = &mut self.state else {
             return Ok(());
         };
@@ -519,9 +537,7 @@ impl RttSession {
     fn halt<M: MemoryAccess + ?Sized>(&mut self, mem: &mut M) {
         let result = match &mut self.halt_hook {
             Some(hook) => hook(),
-            None => mem
-                .write_u32(DHCSR, DHCSR_HALT)
-                .map_err(|e| e.to_string()),
+            None => mem.write_u32(DHCSR, DHCSR_HALT).map_err(|e| e.to_string()),
         };
         let text = match result {
             Ok(()) => "core halted by trigger".to_owned(),
@@ -597,7 +613,7 @@ impl RttSession {
                 return self.searching_report();
             }
         };
-        let State::Attached { decoders, rtt, .. } = &mut self.state else {
+        let State::Attached { decoders, .. } = &mut self.state else {
             return self.searching_report();
         };
         let mut records = Vec::new();
@@ -654,6 +670,14 @@ impl RttSession {
         }
         let mut bytes = 0;
         let mut with_data = vec![false; decoders.len()];
+        if !self.taps.is_empty() {
+            self.taps.retain(|(channel, tx)| {
+                out.data
+                    .iter()
+                    .filter(|d| d.channel == *channel)
+                    .all(|d| tx.send(d.bytes.clone()).is_ok())
+            });
+        }
         for d in &out.data {
             bytes += d.bytes.len();
             *self.bytes.entry((Direction::Up, d.channel)).or_default() += d.bytes.len() as u64;
@@ -675,7 +699,6 @@ impl RttSession {
                 }
             }
         }
-        let _ = rtt;
         self.stats.bytes_up += bytes as u64;
         if let Some(source) = &self.config.source {
             for r in &mut records {

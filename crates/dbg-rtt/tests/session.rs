@@ -69,10 +69,20 @@ fn decodes_every_channel_with_levels_terminals_and_cbor() {
 
     let attached = b.query("kind:event /attached/");
     assert_eq!(attached.len(), 1);
-    assert!(attached[0].text.contains("2 up and 1 down"), "{}", attached[0].text);
+    assert!(
+        attached[0].text.contains("2 up and 1 down"),
+        "{}",
+        attached[0].text
+    );
 
     let banner = b.query("ch:0 /demo firmware/");
-    assert_eq!(banner[0].styled.as_deref().map(|s| s.starts_with("\x1b[1;32m")), Some(true));
+    assert_eq!(
+        banner[0]
+            .styled
+            .as_deref()
+            .map(|s| s.starts_with("\x1b[1;32m")),
+        Some(true)
+    );
 
     let motor = b.query("module:motor level:debug");
     assert!(motor.len() > 50, "{}", motor.len());
@@ -93,7 +103,10 @@ fn decodes_every_channel_with_levels_terminals_and_cbor() {
     // Nothing was lost: a host polling every 2 ms keeps up.
     assert_eq!(b.fw.dropped, [0, 0]);
     assert!(b.query("kind:gap").is_empty());
-    assert_eq!(log.channel_names().get(&1).map(String::as_str), Some("Telemetry-CBOR"));
+    assert_eq!(
+        log.channel_names().get(&1).map(String::as_str),
+        Some("Telemetry-CBOR")
+    );
     let channels = b.session.channels();
     assert_eq!(channels.len(), 3);
     assert_eq!(channels[1].format, Some(dbg_rtt::decode::Format::Cbor));
@@ -124,7 +137,9 @@ fn a_reset_inside_one_poll_interval_is_still_caught() {
     let mut b = Bench::new(Scenario::Steady, scan());
     b.run(500_000, 5_000);
     // Reset and boot again between two polls: the control block never looks missing.
-    b.session.send(&mut b.ram, 0, b"reset\n", Duration::ZERO).unwrap();
+    b.session
+        .send(&mut b.ram, 0, b"reset\n", Duration::ZERO)
+        .unwrap();
     b.t += 100_000;
     b.clock.set(T0 + b.t);
     b.fw.run_until(&mut b.ram, b.t);
@@ -141,7 +156,10 @@ fn a_reset_inside_one_poll_interval_is_still_caught() {
 fn the_shell_answers_on_the_down_channel_and_sends_are_logged() {
     let mut b = Bench::new(Scenario::Steady, scan());
     b.run(200_000, 2_000);
-    let sent = b.session.send(&mut b.ram, 0, b"rpm 2400\n", Duration::ZERO).unwrap();
+    let sent = b
+        .session
+        .send(&mut b.ram, 0, b"rpm 2400\n", Duration::ZERO)
+        .unwrap();
     assert_eq!(sent, 9);
     b.run(100_000, 2_000);
     assert_eq!(b.fw.commands, ["rpm 2400"]);
@@ -156,10 +174,16 @@ fn block_mode_loses_nothing_and_skip_mode_reports_full_buffers() {
     // A slow host: one poll a second.
     let mut skip = Bench::new(Scenario::Demo, scan());
     skip.run(11_000_000, 1_000_000);
-    assert!(skip.fw.dropped[0] > 0, "skip mode drops when the host is slow");
+    assert!(
+        skip.fw.dropped[0] > 0,
+        "skip mode drops when the host is slow"
+    );
     let full = skip.query("kind:gap /% full/ ch:0");
     assert!(!full.is_empty());
-    assert!(full.windows(2).all(|w| w[1].host_time_us - w[0].host_time_us >= 1_000_000));
+    assert!(
+        full.windows(2)
+            .all(|w| w[1].host_time_us - w[0].host_time_us >= 1_000_000)
+    );
 
     let mut config = scan();
     config.up_mode = Some(Mode::BlockIfFull);
@@ -169,10 +193,19 @@ fn block_mode_loses_nothing_and_skip_mode_reports_full_buffers() {
     block.run(11_000_000, 1_000_000);
     assert_eq!(block.fw.dropped, [0, 0], "block mode loses nothing");
     let channels = block.session.channels();
-    assert!(channels.iter().filter(|c| c.direction == dbg_rtt::layout::Direction::Up).all(|c| c.mode == Mode::BlockIfFull));
+    assert!(
+        channels
+            .iter()
+            .filter(|c| c.direction == dbg_rtt::layout::Direction::Up)
+            .all(|c| c.mode == Mode::BlockIfFull)
+    );
     block.session.detach(&mut block.ram);
     let flags = block.ram.word(u64::from(sim::CONTROL_BLOCK) + 24 + 20);
-    assert_eq!(Mode::from_flags(flags), Mode::NoBlockSkip, "detach restores the mode");
+    assert_eq!(
+        Mode::from_flags(flags),
+        Mode::NoBlockSkip,
+        "detach restores the mode"
+    );
 }
 
 #[test]
@@ -187,9 +220,16 @@ fn triggers_halt_mark_and_stop() {
             Ok(())
         }));
     session.add_trigger(Trigger::new(Query::parse("level:error").unwrap(), Action::Halt).once());
-    session.add_trigger(Trigger::new(Query::parse("/heartbeat/").unwrap(), Action::Marker));
+    session.add_trigger(Trigger::new(
+        Query::parse("/heartbeat/").unwrap(),
+        Action::Marker,
+    ));
     session.add_trigger(
-        Trigger::new(Query::parse("/sensor lost/").unwrap(), Action::Stop { success: false }).once(),
+        Trigger::new(
+            Query::parse("/sensor lost/").unwrap(),
+            Action::Stop { success: false },
+        )
+        .once(),
     );
     let mut ram = FlatMemory::new(u64::from(sim::RAM_START), sim::RAM_SIZE as usize);
     let mut fw = DemoFirmware::new(Scenario::Demo, 3);
@@ -207,7 +247,10 @@ fn triggers_halt_mark_and_stop() {
     let log = session.log();
     let triggers = log.query(&Query::parse("kind:trigger").unwrap(), Limits::unlimited());
     assert!(triggers.total >= 9, "{}", triggers.total);
-    let halt_events = log.query(&Query::parse("/core halted by trigger/").unwrap(), Limits::unlimited());
+    let halt_events = log.query(
+        &Query::parse("/core halted by trigger/").unwrap(),
+        Limits::unlimited(),
+    );
     assert_eq!(halt_events.total, 1);
 }
 
@@ -217,13 +260,26 @@ fn summaries_explain_what_changed() {
     b.run(10_500_000, 5_000);
     let s = b.session.log().summary(&SummaryOptions::default());
     assert!(
-        s.changes.iter().any(|c| c.level == Some(Level::Error) && c.after_per_s >= 30.0),
+        s.changes
+            .iter()
+            .any(|c| c.level == Some(Level::Error) && c.after_per_s >= 30.0),
         "{:#?}",
         s.changes
     );
-    assert!(s.headline.contains("Error lines went from 0 to"), "{}", s.headline);
-    assert_eq!(s.top_problems[0].template, "<err> i2c1: timeout on addr #, retry #");
-    assert!(s.new_messages.iter().any(|m| m.template.contains("timeout")));
+    assert!(
+        s.headline.contains("Error lines went from 0 to"),
+        "{}",
+        s.headline
+    );
+    assert_eq!(
+        s.top_problems[0].template,
+        "<err> i2c1: timeout on addr #, retry #"
+    );
+    assert!(
+        s.new_messages
+            .iter()
+            .any(|m| m.template.contains("timeout"))
+    );
 }
 
 #[test]
@@ -245,5 +301,8 @@ fn readers_on_other_threads_resume_from_cursors() {
     b.run(12_000_000, 2_000);
     let seqs = reader.join().unwrap();
     assert!(seqs.len() >= 300, "{}", seqs.len());
-    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "no gaps or repeats");
+    assert!(
+        seqs.windows(2).all(|w| w[1] == w[0] + 1),
+        "no gaps or repeats"
+    );
 }

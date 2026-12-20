@@ -20,6 +20,7 @@ publish = false
 [workspace.dependencies]
 dbg-proto = { path = "crates/dbg-proto", version = "0.1.0" }
 dbg-core = { path = "crates/dbg-core", version = "0.1.0" }
+dbg-engine = { path = "crates/dbg-engine", version = "0.1.0" }
 dbg-rtt = { path = "crates/dbg-rtt", version = "0.1.0" }
 cbindgen = { version = "0.29", default-features = false }
 clap = { version = "4", features = ["derive"] }

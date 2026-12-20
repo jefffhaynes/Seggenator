@@ -102,7 +102,7 @@ fn flatten(prefix: &str, v: &serde_json::Value, out: &mut Vec<(String, f64)>) {
 pub fn extract(records: &[Record], source: &Source, only: &[String]) -> Vec<Series> {
     let mut map: BTreeMap<String, Vec<(u64, f64)>> = BTreeMap::new();
     let keep = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
-    for r in records {
+    for r in records.iter().filter(|r| r.kind.is_data()) {
         let t = r.host_time_us;
         match source {
             Source::Auto => {
@@ -328,7 +328,11 @@ mod tests {
     #[test]
     fn patterns_name_their_series() {
         let re = Regex::new(r"T:(?<temp>\d+)C").unwrap();
-        let s = extract(&[text(0, "T:41C"), text(1, "T:43C")], &Source::Pattern(re), &[]);
+        let s = extract(
+            &[text(0, "T:41C"), text(1, "T:43C")],
+            &Source::Pattern(re),
+            &[],
+        );
         assert_eq!(s[0].name, "temp");
         assert_eq!(s[0].stats().unwrap().mean, 42.0);
     }
@@ -337,7 +341,9 @@ mod tests {
     fn charts_and_sparklines_draw() {
         let series = Series {
             name: "rpm".into(),
-            points: (0..50).map(|i| (i * 100_000, (i as f64 / 5.0).sin())).collect(),
+            points: (0..50)
+                .map(|i| (i * 100_000, (i as f64 / 5.0).sin()))
+                .collect(),
         };
         let line = sparkline(&series, 20);
         assert_eq!(line.chars().count(), 20);

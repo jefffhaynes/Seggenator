@@ -88,13 +88,15 @@ impl TelnetServer {
         }
         let mut input = Vec::new();
         let mut buf = [0u8; 1024];
-        self.clients.retain_mut(|c| loop {
-            match c.stream.read(&mut buf) {
-                Ok(0) => return false,
-                Ok(n) => strip_telnet(&mut c.iac, &buf[..n], &mut input),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return false,
+        self.clients.retain_mut(|c| {
+            loop {
+                match c.stream.read(&mut buf) {
+                    Ok(0) => return false,
+                    Ok(n) => strip_telnet(&mut c.iac, &buf[..n], &mut input),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return false,
+                }
             }
         });
         input
@@ -163,7 +165,9 @@ mod tests {
         let mut out = Vec::new();
         strip_telnet(
             &mut state,
-            &[IAC, 253, 1, b'h', b'i', IAC, SB, 24, 1, IAC, SE, IAC, IAC, b'\n'],
+            &[
+                IAC, 253, 1, b'h', b'i', IAC, SB, 24, 1, IAC, SE, IAC, IAC, b'\n',
+            ],
             &mut out,
         );
         assert_eq!(out, [b'h', b'i', IAC, b'\n']);
@@ -174,7 +178,9 @@ mod tests {
         let mut server = TelnetServer::bind("127.0.0.1:0".parse().unwrap(), 0, 0).unwrap();
         let addr = server.local_addr().unwrap();
         let mut client = TcpStream::connect(addr).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         while server.clients().is_empty() && Instant::now() < deadline {
             server.service();

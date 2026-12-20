@@ -17,13 +17,48 @@
 //!   channel into the log and runs triggers.
 //! - [`telnet`]: a server compatible with J-Link's RTT telnet port.
 //! - [`sim`]: simulated firmware that talks RTT, for tests and demos.
+//! - [`service`]: [`RttService`](service::RttService), RTT polling on its own thread for
+//!   servers and user interfaces.
+//! - [`engine`] (feature `engine`): RTT on a `dbg-engine` session.
+//!
+//! # Example
+//!
+//! A session polls target memory, decodes every channel into the shared log, and keeps
+//! going across resets. Here the target is simulated firmware writing simulated RAM; on
+//! hardware, [`engine::start`] runs the same session on a `dbg-engine` session.
+//!
+//! ```
+//! use dbg_rtt::flat::FlatMemory;
+//! use dbg_rtt::locate::Locate;
+//! use dbg_rtt::sim::{self, DemoFirmware, Scenario};
+//! use dbg_rtt::{Kind, Limits, Query, RttLog, RttSession, SessionConfig};
+//!
+//! let mut ram = FlatMemory::new(u64::from(sim::RAM_START), sim::RAM_SIZE as usize);
+//! let mut firmware = DemoFirmware::new(Scenario::Steady, 1);
+//! firmware.run_until(&mut ram, 1_000);
+//!
+//! // Search RAM for the control block, then read whatever the firmware has written.
+//! let config = SessionConfig::new(Locate::Scan(vec![sim::ram()]));
+//! let mut rtt = RttSession::new(config, RttLog::new());
+//! rtt.poll(&mut ram);
+//! firmware.run_until(&mut ram, 300_000);
+//! rtt.poll(&mut ram);
+//!
+//! let log = rtt.log();
+//! let telemetry = log.query(&Query::parse("ch:1 kind:cbor").unwrap(), Limits::default());
+//! assert!(telemetry.total > 0);
+//! let first = &telemetry.records[0];
+//! assert_eq!(first.kind, Kind::Cbor);
+//! assert!(first.value.as_ref().unwrap().get("rpm").is_some());
+//! ```
 
 #![warn(missing_docs)]
 
 pub mod clock;
 pub mod decode;
 pub mod elf;
-pub mod rtt;
+#[cfg(feature = "engine")]
+pub mod engine;
 mod error;
 pub mod flat;
 pub mod layout;
@@ -32,14 +67,16 @@ pub mod log;
 pub mod plot;
 pub mod query;
 pub mod record;
+pub mod rtt;
+pub mod service;
 pub mod session;
 pub mod sim;
 pub mod summary;
 pub mod telnet;
 
+pub use error::RttError;
 pub use log::{Limits, RttLog};
 pub use query::Query;
+pub use record::{Kind, Level, Record};
 pub use rtt::Rtt;
 pub use session::{RttSession, SessionConfig};
-pub use error::RttError;
-pub use record::{Kind, Level, Record};

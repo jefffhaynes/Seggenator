@@ -168,9 +168,7 @@ pub fn cbor_record(value: Value, now_us: u64) -> Record {
             r.level = field(map, &["level", "lvl"]).and_then(|v| match v {
                 Value::String(s) => Level::parse_loose(s),
                 // Numeric levels follow the order trace=0 .. error=4.
-                Value::Number(n) => n
-                    .as_u64()
-                    .and_then(|n| Level::ALL.get(n as usize).copied()),
+                Value::Number(n) => n.as_u64().and_then(|n| Level::ALL.get(n as usize).copied()),
                 _ => None,
             });
             r.module = field(map, &["module", "mod", "tag"]).map(as_text);
@@ -205,7 +203,11 @@ impl Decoder for CobsDecoder {
     }
 
     fn format(&self) -> Format {
-        if self.cbor { Format::Cbor } else { Format::Cobs }
+        if self.cbor {
+            Format::Cbor
+        } else {
+            Format::Cobs
+        }
     }
 }
 

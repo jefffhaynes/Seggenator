@@ -96,7 +96,9 @@ impl Reader<'_> {
         while !self.at_break()? {
             let b = self.byte()?;
             if b >> 5 != major {
-                return Err(CborError("mixed chunk types in an indefinite string".into()));
+                return Err(CborError(
+                    "mixed chunk types in an indefinite string".into(),
+                ));
             }
             match self.head(b & 0x1F)? {
                 Head::Value(n) => {
@@ -197,7 +199,7 @@ impl Reader<'_> {
                 Value::Null
             }
             25 => float(f16_to_f64(self.uint(2)? as u16)),
-            26 => float(f64::from(f32::from_bits(self.uint(4)? as u32))),
+            26 => float(widen(f32::from_bits(self.uint(4)? as u32))),
             27 => float(f64::from_bits(self.uint(8)?)),
             31 => return Err(CborError("unexpected break".into())),
             0..=19 => Value::Null,
@@ -218,10 +220,26 @@ fn f16_to_f64(h: u16) -> f64 {
     }
 }
 
+/// Widens a single-precision float to the double with the same shortest decimal form, so
+/// that 11.9f32 reads as 11.9 rather than 11.899999618530273.
+fn widen(f: f32) -> f64 {
+    if f.is_finite() {
+        f.to_string().parse().unwrap_or(f64::from(f))
+    } else {
+        f64::from(f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn single_precision_floats_keep_their_short_form() {
+        let bytes = [0xfa, 0x41, 0x3e, 0x66, 0x66];
+        assert_eq!(decode(&bytes).unwrap(), json!(11.9));
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())

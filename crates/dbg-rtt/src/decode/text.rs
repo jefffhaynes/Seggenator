@@ -217,8 +217,14 @@ mod tests {
         // switches back; terminal 0 finishes its line.
         let out = decode(&mut d, b"temp=\xff1ERR: overheat\n\xff036\n");
         assert_eq!(out.len(), 2);
-        assert_eq!((out[0].terminal, out[0].text.as_str()), (Some(1), "ERR: overheat"));
-        assert_eq!((out[1].terminal, out[1].text.as_str()), (Some(0), "temp=36"));
+        assert_eq!(
+            (out[0].terminal, out[0].text.as_str()),
+            (Some(1), "ERR: overheat")
+        );
+        assert_eq!(
+            (out[1].terminal, out[1].text.as_str()),
+            (Some(0), "temp=36")
+        );
     }
 
     #[test]

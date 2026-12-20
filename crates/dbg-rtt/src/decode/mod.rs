@@ -19,7 +19,9 @@ use crate::elf::Firmware;
 use crate::record::{Kind, Level, Record};
 
 /// How to decode a channel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     /// Decide from the channel name, the firmware and the first bytes.
@@ -137,13 +139,9 @@ pub fn decoder_for(format: Format, ctx: &DecoderContext<'_>) -> Result<Box<dyn D
 
 #[cfg(feature = "defmt")]
 fn defmt_decoder(ctx: &DecoderContext<'_>) -> Result<Box<dyn Decoder>, String> {
-    let table = ctx
-        .firmware
-        .and_then(|f| f.defmt.clone())
-        .ok_or_else(|| {
-            "defmt needs the firmware's ELF file for its format strings; pass it with --elf"
-                .to_owned()
-        })?;
+    let table = ctx.firmware.and_then(|f| f.defmt.clone()).ok_or_else(|| {
+        "defmt needs the firmware's ELF file for its format strings; pass it with --elf".to_owned()
+    })?;
     Ok(Box::new(defmt::DefmtDecoder::new(table)))
 }
 
@@ -259,7 +257,9 @@ pub fn sniff(sample: &[u8]) -> Format {
         .split(|&b| b == 0)
         .filter(|f| !f.is_empty())
         .collect();
-    let complete = &frames[..frames.len().saturating_sub(usize::from(!sample.ends_with(&[0])))];
+    let complete = &frames[..frames
+        .len()
+        .saturating_sub(usize::from(!sample.ends_with(&[0])))];
     if !complete.is_empty() && sample.contains(&0) {
         let decoded: Option<Vec<Vec<u8>>> =
             complete.iter().map(|f| binary::cobs_decode(f)).collect();
@@ -344,9 +344,15 @@ mod tests {
         assert_eq!(sniff("温度=36°\n".as_bytes()), Format::Text);
         assert_eq!(sniff(b"\xff1err\n\xff0ok\n"), Format::Text);
         // {"a": 1} as COBS-framed CBOR, twice.
-        assert_eq!(sniff(b"\x05\xa1\x61\x61\x01\x00\x05\xa1\x61\x61\x01\x00"), Format::Cbor);
+        assert_eq!(
+            sniff(b"\x05\xa1\x61\x61\x01\x00\x05\xa1\x61\x61\x01\x00"),
+            Format::Cbor
+        );
         assert_eq!(sniff(b"\x03\x01\x02\x02\x03\x00"), Format::Cobs);
-        assert_eq!(sniff(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11]), Format::Hex);
+        assert_eq!(
+            sniff(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11]),
+            Format::Hex
+        );
     }
 
     #[test]

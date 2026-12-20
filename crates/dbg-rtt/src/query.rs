@@ -1,7 +1,9 @@
 //! One query language for the CLI, the app and agents.
 //!
 //! A query is a list of terms separated by spaces; a record must match all of them. A term
-//! starting with `-` or `!` is negated.
+//! starting with `-` or `!` is negated. `or` (or `|`) between terms matches either of them,
+//! and binds tighter than the spaces: `ch:0 level:error or /timeout/` is channel 0 and
+//! either an error or a timeout.
 //!
 //! | Term | Matches |
 //! |------|---------|
@@ -45,7 +47,8 @@ impl std::error::Error for QueryError {}
 
 const SYNTAX: &str = "terms: level>=warn, module:NAME, ch:N, term:N, kind:gap, /regex/, \
     word, \"phrase\", since:-10s, until:TIME, last:30s, seq>=N, before:fault,2s, \
-    after:reset, around:/re/,1s, limit:N, tail:N; prefix a term with - to negate it";
+    after:reset, around:/re/,1s, limit:N, tail:N; prefix a term with - to negate it and \
+    put 'or' between terms to match either";
 
 fn err(msg: impl Into<String>) -> QueryError {
     QueryError(format!("{}. Query {SYNTAX}", msg.into()))
@@ -112,8 +115,10 @@ impl Anchor {
 
 fn fault_regex() -> &'static Regex {
     static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"(?i)\b(hard ?fault|fault|panic(ked)?|assert(ion)?( failed)?|abort(ed)?|exception)\b")
-            .expect("valid regex")
+        Regex::new(
+            r"(?i)\b(hard ?fault|fault|panic(ked)?|assert(ion)?( failed)?|abort(ed)?|exception)\b",
+        )
+        .expect("valid regex")
     });
     &RE
 }
@@ -136,6 +141,7 @@ enum Side {
 #[derive(Clone, Debug)]
 enum Term {
     Not(Box<Term>),
+    Any(Vec<Term>),
     Level(Cmp, Level),
     Levels(Vec<Level>),
     Module(Vec<Regex>),
@@ -228,7 +234,11 @@ fn parse_time(s: &str) -> Result<TimeSpec, QueryError> {
     if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
         return Ok(TimeSpec::At(t.timestamp_micros().max(0) as u64));
     }
-    for f in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M"] {
+    for f in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ] {
         if let Ok(t) = NaiveDateTime::parse_from_str(s, f) {
             if let Some(local) = Local.from_local_datetime(&t).earliest() {
                 return Ok(TimeSpec::At(local.timestamp_micros().max(0) as u64));
@@ -329,7 +339,9 @@ fn tokenize(s: &str) -> Result<Vec<String>, QueryError> {
 fn regex_term(body: &str) -> Result<Regex, QueryError> {
     // body is "/pattern/flags"
     let inner = &body[1..];
-    let end = inner.rfind('/').ok_or_else(|| err("a /regex/ is not closed"))?;
+    let end = inner
+        .rfind('/')
+        .ok_or_else(|| err("a /regex/ is not closed"))?;
     let (pattern, flags) = (&inner[..end], &inner[end + 1..]);
     let mut b = RegexBuilder::new(pattern);
     for f in flags.chars() {
@@ -337,7 +349,11 @@ fn regex_term(body: &str) -> Result<Regex, QueryError> {
             'i' => {
                 b.case_insensitive(true);
             }
-            _ => return Err(err(format!("unknown regex flag '{f}'; only i is supported"))),
+            _ => {
+                return Err(err(format!(
+                    "unknown regex flag '{f}'; only i is supported"
+                )));
+            }
         }
     }
     b.build()
@@ -423,7 +439,10 @@ fn parse_term(token: &str) -> Result<Option<Term>, QueryError> {
                         .collect::<Result<_, _>>()?,
                 )));
             }
-            return Ok(Some(Term::Level(cmp, v.parse().map_err(|e: String| err(e))?)));
+            return Ok(Some(Term::Level(
+                cmp,
+                v.parse().map_err(|e: String| err(e))?,
+            )));
         }
     }
     if let Some((cmp, v)) = split_cmp(token, "seq") {
@@ -440,12 +459,9 @@ fn parse_term(token: &str) -> Result<Option<Term>, QueryError> {
         return Ok(Some(Term::Contains(token.to_lowercase())));
     };
     Ok(Some(match key {
-        "module" | "mod" | "tag" => Term::Module(
-            value
-                .split(',')
-                .map(glob)
-                .collect::<Result<_, _>>()?,
-        ),
+        "module" | "mod" | "tag" => {
+            Term::Module(value.split(',').map(glob).collect::<Result<_, _>>()?)
+        }
         "ch" | "channel" => Term::Channel(numbers(value, "channel number")?),
         "term" | "terminal" => Term::Terminal(numbers(value, "terminal number")?),
         "kind" => Term::Kind(
@@ -457,9 +473,11 @@ fn parse_term(token: &str) -> Result<Option<Term>, QueryError> {
         "re" | "regex" => Term::Regex(regex_term(&format!("/{value}/"))?),
         "since" => Term::Since(parse_time(value)?),
         "until" => Term::Until(parse_time(value)?),
-        "last" => Term::Since(TimeSpec::Ago(parse_duration(value).ok_or_else(|| {
-            err(format!("'{value}' is not a duration such as 30s"))
-        })?)),
+        "last" => {
+            Term::Since(TimeSpec::Ago(parse_duration(value).ok_or_else(|| {
+                err(format!("'{value}' is not a duration such as 30s"))
+            })?))
+        }
         "from" => Term::Seq(
             Cmp::Ge,
             value
@@ -486,9 +504,7 @@ fn parse_term(token: &str) -> Result<Option<Term>, QueryError> {
         }
         "limit" | "head" | "tail" => return Ok(None),
         // A colon inside an ordinary word, such as an address or a time, is text.
-        _ if !key.chars().all(|c| c.is_ascii_alphabetic()) => {
-            Term::Contains(token.to_lowercase())
-        }
+        _ if !key.chars().all(|c| c.is_ascii_alphabetic()) => Term::Contains(token.to_lowercase()),
         _ => return Err(err(format!("unknown term '{token}'"))),
     }))
 }
@@ -505,7 +521,17 @@ impl Query {
             text: text.trim().to_owned(),
             ..Query::default()
         };
+        let mut or_next = false;
         for token in tokenize(text)? {
+            if token.eq_ignore_ascii_case("or") || token == "|" {
+                if or_next || q.terms.is_empty() {
+                    return Err(err(
+                        "'or' needs a term on each side, as in level>=warn or kind:gap",
+                    ));
+                }
+                or_next = true;
+                continue;
+            }
             let (negated, body) = match token.strip_prefix(['-', '!']) {
                 Some(rest) if !rest.is_empty() => (true, rest.to_owned()),
                 _ => (false, token.clone()),
@@ -515,6 +541,9 @@ impl Query {
                     let n = value
                         .parse()
                         .map_err(|_| err(format!("'{value}' is not a count")))?;
+                    if or_next {
+                        return Err(err(format!("'{key}:' cannot be part of an 'or'")));
+                    }
                     if key == "tail" {
                         q.tail = Some(n);
                     } else {
@@ -525,8 +554,32 @@ impl Query {
             }
             let terms: Vec<Term> = parse_term(&body)?.into_iter().collect();
             for t in terms {
-                q.terms.push(if negated { Term::Not(Box::new(t)) } else { t });
+                let t = if negated { Term::Not(Box::new(t)) } else { t };
+                if !std::mem::take(&mut or_next) {
+                    q.terms.push(t);
+                    continue;
+                }
+                let windowed = |t: &Term| match t {
+                    Term::Not(inner) => matches!(**inner, Term::Window { .. }),
+                    t => matches!(t, Term::Window { .. }),
+                };
+                let previous = q.terms.pop().expect("'or' follows a term");
+                if windowed(&t) || windowed(&previous) {
+                    return Err(err("around:, before: and after: cannot be part of an 'or'"));
+                }
+                q.terms.push(match previous {
+                    Term::Any(mut either) => {
+                        either.push(t);
+                        Term::Any(either)
+                    }
+                    previous => Term::Any(vec![previous, t]),
+                });
             }
+        }
+        if or_next {
+            return Err(err(
+                "'or' needs a term on each side, as in level>=warn or kind:gap",
+            ));
         }
         Ok(q)
     }
@@ -542,6 +595,7 @@ impl Query {
         fn ok(t: &Term) -> bool {
             match t {
                 Term::Not(inner) => ok(inner),
+                Term::Any(either) => either.iter().all(ok),
                 Term::Since(TimeSpec::At(_)) | Term::Until(TimeSpec::At(_)) => true,
                 Term::Since(_) | Term::Until(_) | Term::Window { .. } => false,
                 _ => true,
@@ -562,9 +616,12 @@ impl Query {
         let mut out: Vec<&Record> = records
             .iter()
             .enumerate()
-            .filter(|(i, r)| self.terms.iter().enumerate().all(|(ti, t)| {
-                eval(t, r, ctx, windows.get(&ti).map(|w| (w, *i)))
-            }))
+            .filter(|(i, r)| {
+                self.terms
+                    .iter()
+                    .enumerate()
+                    .all(|(ti, t)| eval(t, r, ctx, windows.get(&ti).map(|w| (w, *i))))
+            })
             .map(|(_, r)| r)
             .collect();
         if let Some(n) = self.limit {
@@ -632,6 +689,7 @@ impl Query {
 fn eval(t: &Term, r: &Record, ctx: &Context, window: Option<(&Vec<(u64, u64)>, usize)>) -> bool {
     match t {
         Term::Not(inner) => !eval(inner, r, ctx, window),
+        Term::Any(either) => either.iter().any(|t| eval(t, r, ctx, None)),
         Term::Level(cmp, level) => r.level.is_some_and(|l| cmp.test(l, *level)),
         Term::Levels(levels) => r.level.is_some_and(|l| levels.contains(&l)),
         Term::Module(globs) => r
@@ -644,7 +702,9 @@ fn eval(t: &Term, r: &Record, ctx: &Context, window: Option<(&Vec<(u64, u64)>, u
         Term::Regex(re) => re.is_match(&r.text),
         Term::Contains(s) => {
             r.text.to_lowercase().contains(s)
-                || r.module.as_deref().is_some_and(|m| m.to_lowercase().contains(s))
+                || r.module
+                    .as_deref()
+                    .is_some_and(|m| m.to_lowercase().contains(s))
         }
         Term::Since(t) => r.host_time_us >= t.resolve(ctx),
         Term::Until(t) => r.host_time_us <= t.resolve(ctx),
@@ -732,6 +792,30 @@ mod tests {
     }
 
     #[test]
+    fn or_matches_either_side_and_binds_tighter_than_and() {
+        let either = run("level:error or /boot/");
+        let mut union = run("level:error");
+        union.extend(run("/boot/"));
+        union.sort_unstable();
+        union.dedup();
+        assert!(union.len() > run("level:error").len());
+        assert_eq!(either, union);
+        assert_eq!(
+            run("ch:0 level:error | /boot/ | level:warn"),
+            run("level>=warn or /boot/")
+        );
+        assert!(Query::parse("or level:error").is_err());
+        assert!(Query::parse("level:error or").is_err());
+        assert!(Query::parse("level:error or or /x/").is_err());
+        assert!(Query::parse("level:error or around:fault,1s").is_err());
+        assert!(
+            Query::parse("level:error or kind:gap")
+                .unwrap()
+                .is_streamable()
+        );
+    }
+
+    #[test]
     fn windows_find_what_led_up_to_an_event() {
         assert_eq!(run("before:fault,2s"), [3, 4, 5]);
         assert_eq!(run("before:fault,2s level:error -/fault/i"), [3, 4]);
@@ -752,7 +836,15 @@ mod tests {
 
     #[test]
     fn bad_queries_explain_the_syntax() {
-        for q in ["level>=loud", "colour:red", "/unclosed", "\"open", "before:nothing", "limit:x", "/(/"] {
+        for q in [
+            "level>=loud",
+            "colour:red",
+            "/unclosed",
+            "\"open",
+            "before:nothing",
+            "limit:x",
+            "/(/",
+        ] {
             let e = Query::parse(q).unwrap_err().0;
             assert!(e.contains("Query terms:"), "{q}: {e}");
         }

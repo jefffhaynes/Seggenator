@@ -76,15 +76,20 @@ impl fmt::Display for Direction {
 }
 
 /// What the target does when an up buffer has no room for a write.
+///
+/// Serialized as the short names `skip`, `trim` and `block`, the same as
+/// [`as_str`](Mode::as_str) and [`FromStr`](std::str::FromStr).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Drop the whole write. SEGGER's default: the target never waits for the host.
+    #[serde(rename = "skip")]
     NoBlockSkip,
     /// Write what fits and drop the rest.
+    #[serde(rename = "trim")]
     NoBlockTrim,
     /// Wait until the host has read enough. Nothing is lost, but the target stalls while
     /// no host is reading.
+    #[serde(rename = "block")]
     BlockIfFull,
 }
 
@@ -239,7 +244,7 @@ pub struct ControlBlock {
 
 /// Whether `bytes` start with the control block ID.
 pub fn has_id(bytes: &[u8]) -> bool {
-    bytes.len() >= ID.len() + 1 && &bytes[..ID.len()] == ID && bytes[ID.len()] == 0
+    bytes.len() > ID.len() && &bytes[..ID.len()] == ID && bytes[ID.len()] == 0
 }
 
 impl ControlBlock {
@@ -318,7 +323,12 @@ impl ControlBlock {
 }
 
 /// Address of a descriptor within the control block at `address`.
-pub fn descriptor_address(address: u64, up_count: usize, direction: Direction, index: usize) -> u64 {
+pub fn descriptor_address(
+    address: u64,
+    up_count: usize,
+    direction: Direction,
+    index: usize,
+) -> u64 {
     let slot = match direction {
         Direction::Up => index,
         Direction::Down => up_count + index,

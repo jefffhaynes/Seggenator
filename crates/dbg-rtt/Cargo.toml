@@ -8,19 +8,23 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["defmt"]
+default = ["defmt", "engine"]
 # Decode defmt log frames using the tables in the firmware's ELF file.
 defmt = ["dep:defmt-decoder"]
+# Run RTT on dbg-engine sessions.
+engine = ["dep:dbg-engine", "dep:tokio"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dbg-core = { workspace = true, default-features = false }
+dbg-engine = { workspace = true, default-features = false, optional = true }
 defmt-decoder = { version = "1", optional = true }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"], optional = true }
 
 [lints]
 workspace = true
