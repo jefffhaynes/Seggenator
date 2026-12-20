@@ -23,6 +23,7 @@ The project has five layers. Each one talks only to the layer next to it.
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 5. AI-first surface | A CLI with machine-readable output, and an MCP server so that agents can run debug sessions. | [`crates/dbg-cli`](crates/dbg-cli), [`crates/dbg-mcp`](crates/dbg-mcp) |
+| 5b. App | A desktop app for people: RTT console, debug views, probes and an activity log of what agents did. It is a client of the public API like any other, served on localhost by `dbg app`. | [`app/`](app/), [`crates/dbg-web`](crates/dbg-web) |
 
 ### Design notes
 
@@ -50,8 +51,10 @@ crates/
   dbg-engine/  the engine: probes, shared sessions, events, safety guard
   dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
+  dbg-web/     serves the app and the API over WebSocket on localhost
   dbg-cli/     the `dbg` command line tool
   dbg-mcp/     MCP server (placeholder)
+app/           the desktop app's front end (TypeScript, React)
 firmware/      probe firmware (to come)
 hardware/      Waffle EDA projects: probe boards (probe-lite, probe-hs), target-adapter
 ```
@@ -94,6 +97,23 @@ On a real target it attaches through the engine (`--elf app.elf` finds the contr
 by symbol and decodes defmt). Typed lines go to down channel 0; `--telnet` serves channel 0
 on J-Link's port 19021 so existing scripts keep working; `--until` and `--fail-on` turn it
 into a CI step with an exit status. `dbg rtt --help` lists the rest.
+
+### The app
+
+`dbg app` opens the debugger's app in a window of its own: a live RTT console with search,
+filters, plots and halt-on triggers; source, breakpoints, call stack, registers, memory and
+watches; probes and firmware; and an activity log of every call people and agents made.
+`--sim` runs it against a simulated board:
+
+```
+(cd app && npm ci && npm run build)   # once, and after changing the front end
+cargo run -p dbg-cli -- app --sim
+```
+
+The window is Chrome, Edge or Chromium in app mode, or a tab of the default browser when
+none is installed. The app talks to the same API as agents, so they can share a session:
+the app shows what an agent does, and once the app takes control of a core, an agent's
+run-control calls are refused until the app releases it. [app/README.md](app/README.md) covers working on the front end.
 
 Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 `crates/dbg-capi/examples/list_devices.c` shows the C API in use.

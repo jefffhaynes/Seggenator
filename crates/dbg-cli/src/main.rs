@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+mod app;
 mod rtt;
 
 use clap::{Parser, Subcommand};
@@ -28,6 +29,8 @@ enum Command {
     },
     /// Live RTT on every channel, recorded and searchable.
     Rtt(Box<rtt::RttArgs>),
+    /// Open the debugger's app: console, debug views and probes in a window.
+    App(Box<app::AppArgs>),
 }
 
 fn main() -> ExitCode {
@@ -37,6 +40,7 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS)
             .map_err(|e| e.to_string()),
         Command::Rtt(args) => rtt::run(*args),
+        Command::App(args) => app::run(*args),
     };
     match result {
         Ok(code) => code,
