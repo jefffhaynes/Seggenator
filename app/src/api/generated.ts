@@ -1113,7 +1113,7 @@ export type ProbeInfo = {
   capabilities?: string[];
   /** Probe firmware version, when known. */
   firmware?: string | null;
-  /** Protocol family, such as "probe-hs", "cmsis-dap" or "st-link". */
+  /** Protocol family, such as "probe-hs", "cmsis-dap", "st-link" or "j-link". */
   kind: string;
   /** Product name, such as "probe-hs" or "Raspberry Pi Debug Probe". */
   name: string;

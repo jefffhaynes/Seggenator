@@ -12,6 +12,11 @@
 //!   (including those on ST evaluation boards), over any
 //!   [`StLinkTransport`](stlink::StLinkTransport); `usb_stlink` (feature `usb`) carries
 //!   it on the probe's USB bulk endpoints.
+//! - [`jlink`]: [`JLink`](jlink::JLink), the [`Probe`] for SEGGER J-Links, over any
+//!   [`JLinkTransport`](jlink::JLinkTransport); `usb_jlink` (feature `usb`) carries it on
+//!   the probe's USB bulk endpoints.
+//! - [`swd`]: SWD at the bit level, for probes such as the J-Link that clock raw cycles
+//!   instead of running transfers in firmware, with a wire-level SW-DP for tests.
 //! - [`recording`]: records CMSIS-DAP traffic to a text log and replays it, so a session
 //!   on a real board becomes a test that runs without it.
 //! - [`adi`]: the Arm Debug Interface. [`DebugPort`](adi::DebugPort) handles the SWD
@@ -39,14 +44,18 @@ pub mod cortex_m;
 pub mod discovery;
 mod error;
 pub mod flash;
+pub mod jlink;
 pub mod memory;
 pub mod probe;
 pub mod recording;
 pub mod sim;
 pub mod stlink;
+pub mod swd;
 pub mod target;
 #[cfg(feature = "usb")]
 pub mod usb_dap;
+#[cfg(feature = "usb")]
+pub mod usb_jlink;
 #[cfg(feature = "usb")]
 pub mod usb_stlink;
 

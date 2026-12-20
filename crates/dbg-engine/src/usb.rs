@@ -1,10 +1,11 @@
-//! USB probes: listing and opening CMSIS-DAP probes and ST-LINKs.
+//! USB probes: listing and opening CMSIS-DAP probes, ST-LINKs and J-Links.
 
 use dbg_core::discovery::{self, UsbDevice};
 
-use dbg_core::stlink;
 use dbg_core::usb_dap::UsbDap;
+use dbg_core::usb_jlink::UsbJLink;
 use dbg_core::usb_stlink::UsbStLink;
+use dbg_core::{jlink, stlink};
 
 use crate::error::{Error, Result};
 use crate::types::{ProbeDescriptor, ProbeId, ProbeKind};
@@ -19,6 +20,7 @@ fn prefix(device: &UsbDevice) -> &'static str {
         (0x2E8A, 0x000C) => "rpi",
         (0x0D28, 0x0204) => "daplink",
         (vid, pid) if stlink::is_stlink(vid, pid) => "stlink",
+        (vid, pid) if jlink::is_jlink(vid, pid) => "jlink",
         _ => "dap",
     }
 }
@@ -33,8 +35,7 @@ pub(crate) fn probe_id(device: &UsbDevice) -> ProbeId {
     ProbeId(format!("{}-{}", prefix(device), tail))
 }
 
-/// CMSIS-DAP probes and ST-LINKs on USB. J-Links are not listed: the engine has no
-/// driver for them yet.
+/// CMSIS-DAP probes, ST-LINKs and J-Links on USB.
 pub(crate) fn list_probes() -> Result<Vec<ProbeDescriptor>> {
     let devices = discovery::list_usb_devices()?;
     Ok(devices
@@ -42,6 +43,8 @@ pub(crate) fn list_probes() -> Result<Vec<ProbeDescriptor>> {
         .filter_map(|d| {
             let kind = if stlink::is_stlink(d.vendor_id, d.product_id) {
                 ProbeKind::StLink
+            } else if jlink::is_jlink(d.vendor_id, d.product_id) {
+                ProbeKind::JLink
             } else if d.is_debug_probe() && is_cmsis_dap(d) {
                 ProbeKind::CmsisDap
             } else {
@@ -57,6 +60,7 @@ pub(crate) fn list_probes() -> Result<Vec<ProbeDescriptor>> {
                 .or_else(|| d.known.map(|k| k.name.to_owned()))
                 .unwrap_or_else(|| match kind {
                     ProbeKind::StLink => "ST-LINK".into(),
+                    ProbeKind::JLink => "J-Link".into(),
                     _ => "CMSIS-DAP probe".into(),
                 }),
             kind,
@@ -92,5 +96,14 @@ pub(crate) fn open_stlink(descriptor: &ProbeDescriptor) -> Result<BoxProbe> {
         return Err(Error::ProbeNotFound(descriptor.id.clone()));
     };
     let link = UsbStLink::open_probe(pid, descriptor.serial_number.as_deref())?;
+    Ok(Box::new(link))
+}
+
+/// Opens a J-Link and reads what it is and what it can do.
+pub(crate) fn open_jlink(descriptor: &ProbeDescriptor) -> Result<BoxProbe> {
+    let Some(pid) = descriptor.product_id else {
+        return Err(Error::ProbeNotFound(descriptor.id.clone()));
+    };
+    let link = UsbJLink::open_probe(pid, descriptor.serial_number.as_deref())?;
     Ok(Box::new(link))
 }
