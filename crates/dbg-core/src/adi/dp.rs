@@ -163,9 +163,6 @@ const DORMANT_TO_SWD: [u8; 20] = [
     0x19, 0xA0, 0xF1, 0xFF,
 ];
 
-/// `DP` address of `TARGETSEL` (write only, DPv2).
-const DP_TARGETSEL: u8 = 0xC;
-
 /// A debug port reached through a [`Probe`].
 ///
 /// The debug port caches `SELECT` and `SELECT1` so that consecutive accesses to the same
@@ -244,20 +241,15 @@ impl<P: Probe> DebugPort<P> {
 
     /// Selects one debug port on a multi-drop SWD bus (DPv2): a line reset, a write of
     /// `targetsel` to `TARGETSEL`, then the `DPIDR` read the protocol requires. The write is
-    /// never acknowledged, by design, so its acknowledge is ignored. Clears the sticky
-    /// error flags of the selected port.
+    /// never acknowledged, by design, so it goes through [`Probe::write_targetsel`], which
+    /// drives the data phase regardless. Clears the sticky error flags of the selected
+    /// port.
     pub fn select_multidrop(&mut self, targetsel: u32) -> Result<DpIdr> {
         self.select = None;
         self.select1 = None;
         self.probe.swj_sequence(LINE_RESET_BITS, &LINE_RESET)?;
         self.probe.swj_sequence(8, &[0x00])?;
-        match self.probe.transfer(
-            &[TransferOp::dp_write(DP_TARGETSEL, targetsel)],
-            &mut Vec::new(),
-        ) {
-            Ok(()) | Err(Error::Ack { .. }) => {}
-            Err(e) => return Err(e),
-        }
+        self.probe.write_targetsel(targetsel)?;
         let mut reads = Vec::with_capacity(1);
         self.probe
             .transfer(&[TransferOp::dp_read(0x0)], &mut reads)?;
