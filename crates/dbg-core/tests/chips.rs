@@ -12,8 +12,8 @@ fn attach(chip: SimChip) -> (SharedSim, Target<SharedSim>) {
     (sim, target)
 }
 
-fn program(
-    target: &mut Target<SharedSim>,
+fn program<P: dbg_core::Probe>(
+    target: &mut Target<P>,
     image: &[(u32, &[u8])],
     options: ProgramOptions,
 ) -> dbg_core::Result<(Outcome, Vec<Progress>)> {
@@ -430,4 +430,82 @@ fn a_closed_stm32n6_says_how_to_open_it() {
     let err = Target::attach(sim, &AttachOptions::default()).unwrap_err();
     assert!(matches!(err, dbg_core::Error::NoTarget(_)), "{err:?}");
     assert!(err.to_string().contains("power-cycle"), "{err}");
+}
+
+/// A J-Link, emulated down to its SWD cycles, in front of a simulated chip.
+fn jlink(sim: &SharedSim) -> dbg_core::jlink::JLink<dbg_core::jlink::sim::JLinkSim<SharedSim>> {
+    use dbg_core::jlink::JLink;
+    use dbg_core::jlink::sim::JLinkSim;
+    JLink::new(JLinkSim::new(sim.clone()), Some("J-Link".into()), None).unwrap()
+}
+
+#[test]
+fn stm32f4_programs_through_an_emulated_j_link() {
+    let sim = SharedSim::new(SimTarget::with_chip(SimChip::Stm32F4(
+        Stm32F4Sim::stm32f407(),
+    )));
+    let options = AttachOptions {
+        clock_hz: Some(4_000_000),
+        ..AttachOptions::default()
+    };
+    let mut target = Target::attach(jlink(&sim), &options).unwrap();
+    assert_eq!(target.description().family.as_deref(), Some("stm32f4"));
+    let image = pattern(40_000, 3);
+    let (outcome, _) = program(
+        &mut target,
+        &[(0x0800_0000, &image)],
+        ProgramOptions::default(),
+    )
+    .unwrap();
+    assert!(outcome.verified);
+    let chip = stm32(&sim);
+    assert_eq!(chip.flash.bytes(0x0800_0000, image.len()), image);
+    let mut core = target.core(0).unwrap();
+    core.halt().unwrap();
+    assert!(core.status().unwrap().halted);
+    core.resume().unwrap();
+    target.detach(false).unwrap();
+}
+
+#[test]
+fn rp2040_is_reached_over_multidrop_through_an_emulated_j_link() {
+    let sim = SharedSim::new(SimTarget::with_chip(SimChip::Rp2040(Rp2040Sim::new())));
+    let mut target = Target::attach(jlink(&sim), &AttachOptions::default()).unwrap();
+    assert_eq!(target.description().name, "RP2040");
+    assert_eq!(
+        target.multidrop_target(),
+        Some(chips::rp2040::TARGETSEL_CORE0)
+    );
+    let image = pattern(5_000, 6);
+    let (outcome, _) = program(
+        &mut target,
+        &[(0x1000_0000, &image)],
+        ProgramOptions::default(),
+    )
+    .unwrap();
+    assert!(outcome.verified);
+    let chip = rp2040(&sim);
+    assert!(chip.misuse.is_empty(), "{:?}", chip.misuse);
+    assert_eq!(chip.flash.bytes(0x1000_0000, image.len()), image);
+}
+
+#[test]
+fn stm32n6_attaches_through_an_emulated_j_link() {
+    let sim = SharedSim::new(SimTarget::with_chip(SimChip::Stm32N6));
+    let mut target = Target::attach(jlink(&sim), &AttachOptions::default()).unwrap();
+    assert_eq!(target.description().name, "STM32N6");
+    let words: Vec<u32> = (0..300).map(|i| 0x5A5A_0000 | i).collect();
+    target
+        .memory()
+        .unwrap()
+        .write_block_u32(0x3419_0000, &words)
+        .unwrap();
+    let mut back = vec![0; words.len()];
+    target
+        .memory()
+        .unwrap()
+        .read_block_u32(0x3419_0000, &mut back)
+        .unwrap();
+    assert_eq!(back, words);
+    target.detach(false).unwrap();
 }

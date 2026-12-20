@@ -89,7 +89,7 @@ The project is built in layers. Each one talks only to the layers next to it.
 | 1. Probe hardware | The physical probes, probe-hs and probe-lite, and the target adapter: target connectors, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
 | 2. Probe firmware | Runs on probe-hs. Drives SWD/JTAG, SWO, the virtual COM port and target power, and serves CMSIS-DAP v2 and the native wire protocol over high-speed USB. A USB DFU bootloader updates it. | [`firmware/`](firmware/) |
 | 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
-| 4. Host core library | Probe abstraction, CMSIS-DAP v2 and ST-LINK/V2 and V3 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM; any other Cortex-M chip through its vendor's CMSIS-Pack and flash algorithms), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-pack`](crates/dbg-pack), [`crates/dbg-capi`](crates/dbg-capi) |
+| 4. Host core library | Probe abstraction, CMSIS-DAP v2, ST-LINK/V2 and V3, and SEGGER J-Link (SWD) over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM; any other Cortex-M chip through its vendor's CMSIS-Pack and flash algorithms), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-pack`](crates/dbg-pack), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
@@ -392,7 +392,10 @@ Early, and mostly tested against the simulator.
   to a running core, SRAM reads and writes, run control, breakpoints, loading firmware into
   SRAM, RTT both ways, `dbg rtt`, and `dbg gdb` with GDB 13.2 (`load`, `run`, breakpoints, a
   watchpoint, stepping, a fault and its diagnosis, and a detach that leaves the firmware
-  running). `dbg list` enumerates real USB devices.
+  running). The J-Link backend, written from SEGGER's published USB protocol, has run on a
+  J-Link V11 with an nRF5340 at 1, 4 and 12 MHz SWD: listing, attaching to a running core,
+  memory reads and writes, halt, step and resume, and a close that leaves the firmware
+  running. `dbg list` enumerates real USB devices.
 - **Written, not yet run on hardware:** the CMSIS-DAP v2 backend and every flash driver
   (STM32F4, nRF52, RP2040 and CMSIS-Pack flash algorithms). They are tested against the
   simulator, as are the debug server, `dbg call`, `dbg mcp`, `dbg gdb` and the app, end to

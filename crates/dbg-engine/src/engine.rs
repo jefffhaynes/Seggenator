@@ -360,8 +360,18 @@ impl Engine {
                 }
                 return crate::usb::open_stlink(descriptor);
             }
+            #[cfg(feature = "usb")]
+            ProbeKind::JLink => {
+                // Recordings hold CMSIS-DAP packets; a J-Link speaks its own protocol.
+                if options.record.is_some() {
+                    return Err(Error::Unsupported(
+                        "sessions can only be recorded through CMSIS-DAP probes".into(),
+                    ));
+                }
+                return crate::usb::open_jlink(descriptor);
+            }
             #[cfg(not(feature = "usb"))]
-            ProbeKind::CmsisDap | ProbeKind::StLink => {
+            ProbeKind::CmsisDap | ProbeKind::StLink | ProbeKind::JLink => {
                 return Err(Error::Unsupported("this build has no USB support".into()));
             }
         };

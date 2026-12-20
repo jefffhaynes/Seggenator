@@ -59,6 +59,8 @@ pub enum ProbeKind {
     CmsisDap,
     /// An ST-LINK/V2 or V3, including those built into ST boards, over USB.
     StLink,
+    /// A SEGGER J-Link over USB, driven through its SWD bit I/O command.
+    JLink,
     /// The built-in simulator.
     Simulated,
     /// A recorded USB session played back.

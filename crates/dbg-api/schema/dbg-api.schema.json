@@ -3536,7 +3536,7 @@
           ]
         },
         "kind": {
-          "description": "Protocol family, such as \"probe-hs\", \"cmsis-dap\" or \"st-link\".",
+          "description": "Protocol family, such as \"probe-hs\", \"cmsis-dap\", \"st-link\" or \"j-link\".",
           "type": "string"
         },
         "name": {

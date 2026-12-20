@@ -31,6 +31,7 @@ fn kind_name(kind: engine::ProbeKind) -> &'static str {
     match kind {
         engine::ProbeKind::CmsisDap => "cmsis-dap",
         engine::ProbeKind::StLink => "st-link",
+        engine::ProbeKind::JLink => "j-link",
         engine::ProbeKind::Simulated => "simulator",
         engine::ProbeKind::Replay => "replay",
     }
