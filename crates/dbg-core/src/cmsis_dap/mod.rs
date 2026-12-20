@@ -19,6 +19,7 @@
 //! | `DAP_SWJ_Clock`       | the SWD clock                                    |
 //! | `DAP_SWJ_Sequence`    | line resets and switching sequences              |
 //! | `DAP_SWJ_Pins`        | the reset line                                   |
+//! | `DAP_SWD_Sequence`    | `TARGETSEL` writes on multi-drop buses           |
 //!
 //! Transfer batches are split to fit the probe's packet size and the 255-transfer limit,
 //! and up to the probe's packet count are sent before the first response is read, so a
@@ -118,6 +119,14 @@ const RESP_PROTOCOL_ERROR: u8 = 1 << 3;
 /// `DAP_SWJ_Pins` bit of nRESET.
 const PIN_NRESET: u8 = 1 << 7;
 
+/// `DAP_SWD_Sequence` info byte: the sequence reads SWDIO instead of driving it. The low
+/// six bits hold the clock count, 64 written as 0.
+const SEQ_INPUT: u8 = 1 << 7;
+
+/// The SWD request byte of a `TARGETSEL` write, least significant bit first: start 1,
+/// APnDP 0, RnW 0, A[2:3] 0b11, parity 0, stop 0, park 1.
+const TARGETSEL_REQUEST: u8 = 0x99;
+
 /// Most transfers one `DAP_Transfer` command can carry.
 const MAX_TRANSFERS: usize = 255;
 
@@ -172,6 +181,8 @@ pub struct CmsisDap<T> {
     serial_number: Option<String>,
     connected: Option<Wire>,
     clock_hz: u32,
+    /// Whether the probe implements `DAP_SWD_Sequence`; `None` until it was first tried.
+    swd_sequence: Option<bool>,
     rx: Vec<u8>,
 }
 
@@ -194,6 +205,7 @@ impl<T: DapTransport> CmsisDap<T> {
             serial_number: None,
             connected: None,
             clock_hz: 1_000_000,
+            swd_sequence: None,
             rx: vec![0; 1024],
         };
         if let Some(size) = dap.info_u16(info::PACKET_SIZE)? {
@@ -535,6 +547,33 @@ impl<T: DapTransport> Probe for CmsisDap<T> {
         }
     }
 
+    /// Sends the `TARGETSEL` write as a raw `DAP_SWD_Sequence`: `DAP_Transfer` cannot carry
+    /// it, because the reference firmware treats the missing acknowledge as a protocol
+    /// error and leaves SWDIO undriven for the data phase, so the target never sees the
+    /// value. Probes without `DAP_SWD_Sequence` (CMSIS-DAP before 1.2) get the
+    /// `DAP_Transfer` write, which works only if their firmware special-cases `TARGETSEL`.
+    fn write_targetsel(&mut self, targetsel: u32) -> Result<()> {
+        if self.swd_sequence != Some(false) {
+            match self.command(&targetsel_sequence(targetsel)) {
+                Ok(response) => {
+                    self.swd_sequence = Some(true);
+                    return match response.get(1) {
+                        Some(&DAP_OK) => Ok(()),
+                        _ => Err(Error::Target(
+                            "the probe refused the TARGETSEL sequence".into(),
+                        )),
+                    };
+                }
+                Err(Error::Unsupported(_)) => self.swd_sequence = Some(false),
+                Err(e) => return Err(e),
+            }
+        }
+        match self.transfer(&[TransferOp::dp_write(0xC, targetsel)], &mut Vec::new()) {
+            Ok(()) | Err(Error::Ack { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     fn set_reset(&mut self, asserted: bool) -> Result<()> {
         let output = if asserted { 0 } else { PIN_NRESET };
         self.command(&[id::SWJ_PINS, output, PIN_NRESET, 0, 0, 0, 0])
@@ -546,6 +585,18 @@ impl<T: DapTransport> Probe for CmsisDap<T> {
             "standard CMSIS-DAP has no command to measure the target voltage",
         ))
     }
+}
+
+/// The `DAP_SWD_Sequence` command that writes `targetsel` to `TARGETSEL`: the 8-bit
+/// request, then 5 cycles with SWDIO released (turnaround, the 3 acknowledge bits no
+/// target drives, turnaround), then the 32 data bits, their parity bit and 2 idle cycles.
+/// The turnaround count assumes the one-cycle turnaround [`Probe::connect`] configures.
+pub fn targetsel_sequence(targetsel: u32) -> Vec<u8> {
+    let parity = (targetsel.count_ones() & 1) as u8;
+    let mut request = vec![id::SWD_SEQUENCE, 3, 8, TARGETSEL_REQUEST, SEQ_INPUT | 5, 35];
+    request.extend_from_slice(&targetsel.to_le_bytes());
+    request.push(parity);
+    request
 }
 
 /// Parses `major.minor.patch` (or `major.minor`) from the start of a version string,
@@ -654,6 +705,64 @@ mod tests {
         dap.set_reset(true).unwrap();
         dap.set_reset(false).unwrap();
         assert_eq!(dap.transport().probe().resets, 1);
+    }
+
+    #[test]
+    fn targetsel_sequences_follow_the_swd_write_timing() {
+        // 0x0100_2927 has eight bits set, so its parity bit is 0.
+        assert_eq!(
+            targetsel_sequence(0x0100_2927),
+            [0x1D, 3, 8, 0x99, 0x85, 35, 0x27, 0x29, 0x00, 0x01, 0x00]
+        );
+        assert_eq!(targetsel_sequence(0x0000_0001)[10], 0x01);
+    }
+
+    #[test]
+    fn dap_transfer_cannot_select_a_multidrop_port() {
+        use crate::sim::{Rp2040Sim, SimChip};
+        let sim = SimTarget::with_chip(SimChip::Rp2040(Rp2040Sim::new()));
+        let mut dap = CmsisDap::new(DapSim::new(sim, 64, 4)).unwrap();
+        dap.connect(Wire::Swd).unwrap();
+        dap.swj_sequence(51, &[0xFF; 7]).unwrap();
+        let err = dap
+            .transfer(
+                &[TransferOp::dp_write(
+                    0xC,
+                    crate::chips::rp2040::TARGETSEL_CORE0,
+                )],
+                &mut Vec::new(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Ack {
+                    ack: Ack::NoResponse,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        // The value never reached the target, so nothing answers the DPIDR read.
+        assert!(
+            dap.transfer(&[TransferOp::dp_read(0x0)], &mut Vec::new())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rp2040_is_selected_over_cmsis_dap_with_an_swd_sequence() {
+        use crate::sim::{Rp2040Sim, SimChip};
+        use crate::target::{AttachOptions, Target};
+        let sim = SimTarget::with_chip(SimChip::Rp2040(Rp2040Sim::new()));
+        let dap = CmsisDap::new(DapSim::new(sim, 64, 4)).unwrap();
+        let mut target = Target::attach(dap, &AttachOptions::default()).unwrap();
+        assert_eq!(target.description().name, "RP2040");
+        assert_eq!(
+            target.multidrop_target(),
+            Some(crate::chips::rp2040::TARGETSEL_CORE0)
+        );
+        assert_eq!(target.probe().swd_sequence, Some(true));
     }
 
     #[test]

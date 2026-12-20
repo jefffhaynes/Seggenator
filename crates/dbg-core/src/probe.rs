@@ -33,6 +33,24 @@ pub trait Probe {
     /// `reads` then holds the values of the reads that completed before it.
     fn transfer(&mut self, ops: &[TransferOp], reads: &mut Vec<u32>) -> Result<()>;
 
+    /// Writes `TARGETSEL` (DP address `0xC`) to select one debug port on a multi-drop SWD
+    /// bus (ADIv5.2, DPv2).
+    ///
+    /// No target drives the acknowledge of a `TARGETSEL` write, so the host must ignore
+    /// the acknowledge phase and still drive the data phase. A probe that treats a missing
+    /// acknowledge as a protocol error and backs off instead (as the CMSIS-DAP reference
+    /// firmware does in `DAP_Transfer`) never delivers the value, and must override this
+    /// with a raw bit sequence.
+    ///
+    /// The default sends an ordinary DP write and ignores its acknowledge, which is right
+    /// for probes whose firmware special-cases `TARGETSEL`.
+    fn write_targetsel(&mut self, targetsel: u32) -> Result<()> {
+        match self.transfer(&[TransferOp::dp_write(0xC, targetsel)], &mut Vec::new()) {
+            Ok(()) | Err(Error::Ack { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Drives the target reset line (`true`) or releases it (`false`).
     fn set_reset(&mut self, asserted: bool) -> Result<()>;
 
@@ -78,6 +96,9 @@ macro_rules! forward_probe {
         }
         fn transfer(&mut self, ops: &[TransferOp], reads: &mut Vec<u32>) -> Result<()> {
             (**self).transfer(ops, reads)
+        }
+        fn write_targetsel(&mut self, targetsel: u32) -> Result<()> {
+            (**self).write_targetsel(targetsel)
         }
         fn set_reset(&mut self, asserted: bool) -> Result<()> {
             (**self).set_reset(asserted)
