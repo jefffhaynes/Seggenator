@@ -176,15 +176,18 @@ pub struct StatusDetail {
 /// RTT activity in brief.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RttStatus {
-    /// Address of the RTT control block.
-    pub control_block: Addr,
+    /// Whether the RTT control block was found and is being read.
+    pub attached: bool,
+    /// While not attached, what RTT is waiting for, such as the firmware initializing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     /// Up (target to host) channel names, by number.
     pub up_channels: Vec<String>,
     /// Down (host to target) channel names, by number.
     pub down_channels: Vec<String>,
-    /// Lines received in the last ten seconds.
-    pub recent_lines: u64,
-    /// Cursor of the newest line, for rtt.read.
+    /// Records in the server's log.
+    pub records: u64,
+    /// Cursor of the newest record, for rtt.read.
     pub cursor: u64,
 }
 

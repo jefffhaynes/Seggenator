@@ -349,6 +349,10 @@ pub struct RttCondition {
     /// for formats that carry levels, such as defmt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
+    /// A query in rtt.query's syntax, such as "level>=error module:motor", for tests the
+    /// other members cannot express. Time-window terms are not allowed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
     /// Halt the core when the line arrives. RTT lines are read while the core runs, so it
     /// halts a little after the line was logged.
     #[serde(default = "super::yes")]

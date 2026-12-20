@@ -7,39 +7,57 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::handle::SessionHandle;
 use crate::method::method;
 use crate::reply::Reply;
 
-/// One decoded RTT record: a log line, or a marker such as a gap where data was lost.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// One RTT record: a decoded line or value from an up channel, or an entry on the timeline
+/// around them, such as a gap where data was lost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RttLine {
-    /// Sequence number, global and increasing across all channels. Use it as a cursor.
+    /// Sequence number, global and increasing across all channels and events. Use it as a
+    /// cursor.
     pub seq: u64,
-    /// Sequence number within the channel.
-    pub channel_seq: u64,
-    /// Up channel number.
-    pub channel: u8,
-    /// Host time the line arrived, in microseconds since the Unix epoch.
+    /// Host time the data arrived, in microseconds since the Unix epoch.
     pub host_time_us: u64,
-    /// The target's own timestamp, as the log format gives it, when it has one.
+    /// "text", "defmt", "binary" or "cbor" for data; "sent" for bytes written to a down
+    /// channel; "marker", "gap", "trigger" or "event" for the timeline. A gap marks data
+    /// lost to a reset, reflash, unplug or buffer overflow.
+    pub kind: String,
+    /// The up channel the data came from, or the down channel it went to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_time: Option<String>,
+    pub channel: Option<u8>,
+    /// Sequence number within the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_seq: Option<u64>,
     /// Log level: "trace", "debug", "info", "warn" or "error", when the format has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     /// Module or tag, when the format has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
-    /// The text, decoded.
+    /// The text, decoded, without colour codes.
     pub text: String,
-    /// SEGGER virtual terminal number on channel 0, when not 0.
+    /// The target's own timestamp, as the log format gives it, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_time: Option<String>,
+    /// SEGGER virtual terminal number, on a channel that switches terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<u8>,
-    /// "text", "defmt", "binary", "cbor", "marker" or "gap". A gap marks data lost to a
-    /// reset, reflash, unplug or buffer overflow.
-    pub kind: String,
+    /// The line had no newline yet when it was read.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub partial: bool,
+    /// Raw bytes of a binary record, as hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    /// The structured value of a CBOR record, or details of an event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// Source location of the log statement, as "file:line", when the format has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// Read RTT lines after a cursor. Without a cursor, returns the most recent lines. Bounded
@@ -103,13 +121,24 @@ pub struct RttLines {
     pub next_cursor: u64,
     /// Whether more lines matched than were returned.
     pub more: bool,
+    /// For rtt.query: how many lines matched in all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// Lines that were dropped from the server's memory before this read reached them;
+    /// non-zero means the reader fell behind.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub missed: u64,
 }
 
 method!(RttRead => "rtt.read", Observe, Reply<RttLines>, "Read decoded RTT lines after a cursor.", idempotent = true);
 
-/// Search the RTT recording. The query joins terms with spaces, all of which must match:
-/// "level>=warn", "module:motor", "channel:1", "/regex/", a plain word, "since:-10s",
-/// "until:-2s", and "around:fault±2s" (or reset, halt) for lines near the last such event.
+/// Search the RTT recording. A query is terms separated by spaces, all of which must match;
+/// "or" between two terms matches either, and a leading "-" negates a term. Terms:
+/// "level>=warn" or "level:error"; "module:motor" (with * wildcards); "ch:1"; "kind:gap";
+/// "/timeout|nack/i" for a regular expression; a plain word or "a phrase"; "since:-10s",
+/// "until:-2s" or "last:30s" for time; "seq>=1200"; "before:fault,2s", "after:reset,500ms"
+/// or "around:/panic/,1s" for lines near an anchor (fault, reset, gap, marker, trigger,
+/// error, or a /regex/; "last-fault" for only the last one); "tail:20" for the last 20.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RttQuery {
@@ -176,34 +205,82 @@ pub struct RttSummary {
     pub since: Option<String>,
 }
 
-/// RTT activity.
+/// RTT activity: rates, problems and what changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RttActivity {
+    /// One or two plain sentences.
+    pub headline: String,
+    /// Seconds between the first and last record considered.
+    pub duration_s: f64,
+    /// Records considered.
+    pub records: u64,
     /// Per up channel.
     pub channels: Vec<RttChannelStats>,
-    /// Notable changes, oldest first, in plain words.
+    /// Gaps, resets, markers and triggers, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<RttEvent>,
+    /// Points where a level's rate stepped up or down, in plain words, biggest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
-    /// Cursor of the newest line.
+    /// The most frequent warnings and errors, with numbers masked so repeats group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_problems: Vec<RttMessage>,
+    /// Messages first seen in the last quarter of the window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_messages: Vec<RttMessage>,
+    /// Cursor of the newest record, for rtt.read.
     pub cursor: u64,
 }
 
 /// One channel's activity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RttChannelStats {
-    /// Channel number.
+    /// Up channel number.
     pub channel: u8,
     /// Channel name from the target, such as "Terminal" or "defmt".
-    pub name: String,
-    /// Decoder in use.
-    pub decoder: String,
-    /// Lines in the window.
-    pub lines: u64,
-    /// Lines by level, for formats with levels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Records in the window.
+    pub records: u64,
+    /// Records per second.
+    pub rate_per_s: f64,
+    /// Records by level, for formats with levels.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub by_level: std::collections::BTreeMap<String, u64>,
-    /// Bytes lost to overflow in the window.
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub dropped_bytes: u64,
+    /// The last record's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+}
+
+/// An entry on the timeline that is not data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RttEvent {
+    /// Its sequence number.
+    pub seq: u64,
+    /// Local time.
+    pub at: String,
+    /// "gap", "marker", "trigger", "event" or "sent".
+    pub kind: String,
+    /// What happened.
+    pub text: String,
+}
+
+/// A log message, with numbers masked so that repeats group together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RttMessage {
+    /// The message with numbers replaced by "#".
+    pub template: String,
+    /// One real instance.
+    pub example: String,
+    /// The highest level it was logged at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// How many times it appeared.
+    pub count: u64,
+    /// When it first appeared, local time.
+    pub first_at: String,
+    /// Sequence number of its first appearance, for rtt.read.
+    pub first_seq: u64,
 }
 
 fn is_zero_u64(n: &u64) -> bool {

@@ -3846,7 +3846,7 @@
       "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
       "properties": {
         "changes": {
-          "description": "Notable changes, oldest first, in plain words.",
+          "description": "Points where a level's rate stepped up or down, in plain words, biggest first.",
           "items": {
             "type": "string"
           },
@@ -3860,10 +3860,33 @@
           "type": "array"
         },
         "cursor": {
-          "description": "Cursor of the newest line.",
+          "description": "Cursor of the newest record, for rtt.read.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "duration_s": {
+          "description": "Seconds between the first and last record considered.",
+          "format": "double",
+          "type": "number"
+        },
+        "events": {
+          "description": "Gaps, resets, markers and triggers, oldest first.",
+          "items": {
+            "$ref": "#/$defs/RttEvent"
+          },
+          "type": "array"
+        },
+        "headline": {
+          "description": "One or two plain sentences.",
+          "type": "string"
+        },
+        "new_messages": {
+          "description": "Messages first seen in the last quarter of the window.",
+          "items": {
+            "$ref": "#/$defs/RttMessage"
+          },
+          "type": "array"
         },
         "next": {
           "description": "Calls that would likely help next, most useful first. Callers may ignore them.",
@@ -3871,6 +3894,12 @@
             "$ref": "#/$defs/Next"
           },
           "type": "array"
+        },
+        "records": {
+          "description": "Records considered.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "state": {
           "anyOf": [
@@ -3886,12 +3915,21 @@
         "summary": {
           "description": "One or two plain sentences saying what happened, for people and agents alike.",
           "type": "string"
+        },
+        "top_problems": {
+          "description": "The most frequent warnings and errors, with numbers masked so repeats group.",
+          "items": {
+            "$ref": "#/$defs/RttMessage"
+          },
+          "type": "array"
         }
       },
       "required": [
         "summary",
+        "headline",
+        "duration_s",
+        "records",
         "channels",
-        "changes",
         "cursor"
       ],
       "type": "object"
@@ -3905,42 +3943,46 @@
             "minimum": 0,
             "type": "integer"
           },
-          "description": "Lines by level, for formats with levels.",
+          "description": "Records by level, for formats with levels.",
           "type": "object"
         },
         "channel": {
-          "description": "Channel number.",
+          "description": "Up channel number.",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,
           "type": "integer"
         },
-        "decoder": {
-          "description": "Decoder in use.",
-          "type": "string"
-        },
-        "dropped_bytes": {
-          "description": "Bytes lost to overflow in the window.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "lines": {
-          "description": "Lines in the window.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+        "last": {
+          "description": "The last record's text.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "Channel name from the target, such as \"Terminal\" or \"defmt\".",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rate_per_s": {
+          "description": "Records per second.",
+          "format": "double",
+          "type": "number"
+        },
+        "records": {
+          "description": "Records in the window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "channel",
-        "name",
-        "decoder",
-        "lines"
+        "records",
+        "rate_per_s"
       ],
       "type": "object"
     },
@@ -3977,6 +4019,13 @@
             "null"
           ]
         },
+        "query": {
+          "description": "A query in rtt.query's syntax, such as \"level>=error module:motor\", for tests the other members cannot express. Time-window terms are not allowed here.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "regex": {
           "description": "Regular expression the line must match.",
           "type": [
@@ -3987,34 +4036,84 @@
       },
       "type": "object"
     },
+    "RttEvent": {
+      "description": "An entry on the timeline that is not data.",
+      "properties": {
+        "at": {
+          "description": "Local time.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "\"gap\", \"marker\", \"trigger\", \"event\" or \"sent\".",
+          "type": "string"
+        },
+        "seq": {
+          "description": "Its sequence number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "What happened.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
     "RttLine": {
-      "description": "One decoded RTT record: a log line, or a marker such as a gap where data was lost.",
+      "description": "One RTT record: a decoded line or value from an up channel, or an entry on the timeline around them, such as a gap where data was lost.",
       "properties": {
         "channel": {
-          "description": "Up channel number.",
+          "description": "The up channel the data came from, or the down channel it went to.",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "channel_seq": {
           "description": "Sequence number within the channel.",
           "format": "uint64",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data": {
+          "description": "Raw bytes of a binary record, as hex.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "host_time_us": {
-          "description": "Host time the line arrived, in microseconds since the Unix epoch.",
+          "description": "Host time the data arrived, in microseconds since the Unix epoch.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "kind": {
-          "description": "\"text\", \"defmt\", \"binary\", \"cbor\", \"marker\" or \"gap\". A gap marks data lost to a reset, reflash, unplug or buffer overflow.",
+          "description": "\"text\", \"defmt\", \"binary\" or \"cbor\" for data; \"sent\" for bytes written to a down channel; \"marker\", \"gap\", \"trigger\" or \"event\" for the timeline. A gap marks data lost to a reset, reflash, unplug or buffer overflow.",
           "type": "string"
         },
         "level": {
           "description": "Log level: \"trace\", \"debug\", \"info\", \"warn\" or \"error\", when the format has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "location": {
+          "description": "Source location of the log statement, as \"file:line\", when the format has it.",
           "type": [
             "string",
             "null"
@@ -4027,8 +4126,12 @@
             "null"
           ]
         },
+        "partial": {
+          "description": "The line had no newline yet when it was read.",
+          "type": "boolean"
+        },
         "seq": {
-          "description": "Sequence number, global and increasing across all channels. Use it as a cursor.",
+          "description": "Sequence number, global and increasing across all channels and events. Use it as a cursor.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -4041,7 +4144,7 @@
           ]
         },
         "terminal": {
-          "description": "SEGGER virtual terminal number on channel 0, when not 0.",
+          "description": "SEGGER virtual terminal number, on a channel that switches terminals.",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,
@@ -4051,17 +4154,18 @@
           ]
         },
         "text": {
-          "description": "The text, decoded.",
+          "description": "The text, decoded, without colour codes.",
           "type": "string"
+        },
+        "value": {
+          "description": "The structured value of a CBOR record, or details of an event."
         }
       },
       "required": [
         "seq",
-        "channel_seq",
-        "channel",
         "host_time_us",
-        "text",
-        "kind"
+        "kind",
+        "text"
       ],
       "type": "object"
     },
@@ -4074,6 +4178,12 @@
             "$ref": "#/$defs/RttLine"
           },
           "type": "array"
+        },
+        "missed": {
+          "description": "Lines that were dropped from the server's memory before this read reached them; non-zero means the reader fell behind.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "more": {
           "description": "Whether more lines matched than were returned.",
@@ -4106,6 +4216,15 @@
         "summary": {
           "description": "One or two plain sentences saying what happened, for people and agents alike.",
           "type": "string"
+        },
+        "total": {
+          "description": "For rtt.query: how many lines matched in all.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4116,9 +4235,53 @@
       ],
       "type": "object"
     },
+    "RttMessage": {
+      "description": "A log message, with numbers masked so that repeats group together.",
+      "properties": {
+        "count": {
+          "description": "How many times it appeared.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "example": {
+          "description": "One real instance.",
+          "type": "string"
+        },
+        "first_at": {
+          "description": "When it first appeared, local time.",
+          "type": "string"
+        },
+        "first_seq": {
+          "description": "Sequence number of its first appearance, for rtt.read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "description": "The highest level it was logged at.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "description": "The message with numbers replaced by \"#\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "template",
+        "example",
+        "count",
+        "first_at",
+        "first_seq"
+      ],
+      "type": "object"
+    },
     "RttQuery": {
       "additionalProperties": false,
-      "description": "Search the RTT recording. The query joins terms with spaces, all of which must match: \"level>=warn\", \"module:motor\", \"channel:1\", \"/regex/\", a plain word, \"since:-10s\", \"until:-2s\", and \"around:fault±2s\" (or reset, halt) for lines near the last such event.",
+      "description": "Search the RTT recording. A query is terms separated by spaces, all of which must match; \"or\" between two terms matches either, and a leading \"-\" negates a term. Terms: \"level>=warn\" or \"level:error\"; \"module:motor\" (with * wildcards); \"ch:1\"; \"kind:gap\"; \"/timeout|nack/i\" for a regular expression; a plain word or \"a phrase\"; \"since:-10s\", \"until:-2s\" or \"last:30s\" for time; \"seq>=1200\"; \"before:fault,2s\", \"after:reset,500ms\" or \"around:/panic/,1s\" for lines near an anchor (fault, reset, gap, marker, trigger, error, or a /regex/; \"last-fault\" for only the last one); \"tail:20\" for the last 20.",
       "properties": {
         "limit": {
           "default": 50,
@@ -4305,12 +4468,12 @@
     "RttStatus": {
       "description": "RTT activity in brief.",
       "properties": {
-        "control_block": {
-          "$ref": "#/$defs/Addr",
-          "description": "Address of the RTT control block."
+        "attached": {
+          "description": "Whether the RTT control block was found and is being read.",
+          "type": "boolean"
         },
         "cursor": {
-          "description": "Cursor of the newest line, for rtt.read.",
+          "description": "Cursor of the newest record, for rtt.read.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -4322,8 +4485,8 @@
           },
           "type": "array"
         },
-        "recent_lines": {
-          "description": "Lines received in the last ten seconds.",
+        "records": {
+          "description": "Records in the server's log.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -4334,13 +4497,20 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "waiting_for": {
+          "description": "While not attached, what RTT is waiting for, such as the firmware initializing it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "control_block",
+        "attached",
         "up_channels",
         "down_channels",
-        "recent_lines",
+        "records",
         "cursor"
       ],
       "type": "object"
@@ -6154,7 +6324,7 @@
       "tier": "observe"
     },
     {
-      "description": "Search the RTT recording. The query joins terms with spaces, all of which must match: \"level>=warn\", \"module:motor\", \"channel:1\", \"/regex/\", a plain word, \"since:-10s\", \"until:-2s\", and \"around:fault±2s\" (or reset, halt) for lines near the last such event.",
+      "description": "Search the RTT recording. A query is terms separated by spaces, all of which must match; \"or\" between two terms matches either, and a leading \"-\" negates a term. Terms: \"level>=warn\" or \"level:error\"; \"module:motor\" (with * wildcards); \"ch:1\"; \"kind:gap\"; \"/timeout|nack/i\" for a regular expression; a plain word or \"a phrase\"; \"since:-10s\", \"until:-2s\" or \"last:30s\" for time; \"seq>=1200\"; \"before:fault,2s\", \"after:reset,500ms\" or \"around:/panic/,1s\" for lines near an anchor (fault, reset, gap, marker, trigger, error, or a /regex/; \"last-fault\" for only the last one); \"tail:20\" for the last 20.",
       "idempotent": true,
       "name": "rtt.query",
       "params": {
