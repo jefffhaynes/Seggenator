@@ -147,6 +147,38 @@ pub fn core_ap<P: Probe>(target: &mut Target<P>) -> Result<ApAddress> {
     Ok(first)
 }
 
+/// Explains a fault met while finding the cores, when the chip is one known to close
+/// debug access: an STM32N6 out of development boot, or reset since it entered it,
+/// answers on its debug port (so `TARGETID` still identifies it) but faults every
+/// access-port transfer. Other errors come back unchanged.
+pub(crate) fn explain_core_fault<P: Probe>(target: &mut Target<P>, error: Error) -> Error {
+    if !matches!(
+        error,
+        Error::Ack {
+            ack: Ack::Fault,
+            ..
+        }
+    ) || target.description().dpidr.version() < 2
+    {
+        return error;
+    }
+    let dp = target.debug_port();
+    if dp.clear_sticky_errors().is_err() {
+        return error;
+    }
+    match dp.read_dp(crate::adi::DpRegister::TARGETID) {
+        Ok(targetid) if stm32n6::is_stm32n6(targetid) => Error::NoTarget(stm32n6::DEBUG_CLOSED),
+        _ => error,
+    }
+}
+
+/// Whether detaching should leave the debug domain powered. On the STM32N6, powering it
+/// down closes the debug access the boot ROM opened, and every later attach faults until
+/// the board is power-cycled.
+pub fn keeps_debug_powered(description: &TargetDescription) -> bool {
+    description.family.as_deref() == Some("stm32n6")
+}
+
 /// Reads an ADIv5 access port's `IDR`, treating a fault as "no access port there".
 fn ap_idr<P: Probe>(target: &mut Target<P>, apsel: u8) -> Result<Option<u32>> {
     let dp = target.debug_port();

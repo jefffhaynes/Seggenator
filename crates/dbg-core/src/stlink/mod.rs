@@ -107,6 +107,7 @@ pub mod cmd {
 pub mod status {
     pub const OK: u8 = 0x80;
     pub const FAULT: u8 = 0x81;
+    pub const NO_DEVICE_CONNECTED: u8 = 0x05;
     pub const JTAG_GET_IDCODE_ERROR: u8 = 0x09;
     pub const JTAG_WRITE_ERROR: u8 = 0x0C;
     pub const JTAG_WRITE_VERIF_ERROR: u8 = 0x0D;
@@ -336,9 +337,11 @@ fn check(code: u8) -> Answer<()> {
         | SWD_AP_STICKYORUN_ERROR
         | BAD_AP_ERROR => Err(Failure::Ack(Ack::Fault)),
         SWD_AP_PARITY_ERROR | SWD_DP_PARITY_ERROR => Err(Failure::Ack(Ack::ParityError)),
-        SWD_AP_ERROR | SWD_DP_ERROR | JTAG_GET_IDCODE_ERROR | JTAG_WRITE_ERROR => {
-            Err(Failure::Ack(Ack::NoResponse))
-        }
+        SWD_AP_ERROR
+        | SWD_DP_ERROR
+        | NO_DEVICE_CONNECTED
+        | JTAG_GET_IDCODE_ERROR
+        | JTAG_WRITE_ERROR => Err(Failure::Ack(Ack::NoResponse)),
         UNKNOWN_COMMAND => Err(Failure::Other(Error::Unsupported(
             "the ST-LINK firmware does not know a command it was sent; update it with \
              STM32CubeProgrammer",

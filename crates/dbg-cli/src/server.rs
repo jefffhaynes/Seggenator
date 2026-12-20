@@ -368,7 +368,10 @@ pub fn call(args: CallArgs) -> Result<ExitCode, String> {
             std::io::stdin()
                 .read_to_string(&mut text)
                 .map_err(|e| format!("cannot read parameters from stdin: {e}"))?;
-            serde_json::from_str(&text).map_err(|e| format!("the parameters are not JSON: {e}"))?
+            // Windows PowerShell starts what it pipes to a program with a byte order mark
+            // when the console uses UTF-8.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            serde_json::from_str(text).map_err(|e| format!("the parameters are not JSON: {e}"))?
         }
         Some(text) => serde_json::from_str(text).map_err(|e| {
             format!("the parameters are not JSON: {e}; write them as an object, such as '{{\"core\": 0}}'")

@@ -6,8 +6,10 @@
 //! that reaches the Cortex-M55, and an AXI-AP (2) on the system bus.
 //!
 //! Debug works only while the chip is in development boot (BOOT1 high), where the boot
-//! ROM opens debug and waits. A system reset closes debug again on recent silicon, so
-//! tools attach without resetting and load programs into SRAM. Code runs from SRAM or
+//! ROM opens debug and waits. A system reset closes debug again on recent silicon, and
+//! so does powering the debug domain down, so tools attach without resetting, leave the
+//! debug domain powered when they detach (see
+//! [`keeps_debug_powered`](super::keeps_debug_powered)) and load programs into SRAM. Code runs from SRAM or
 //! from external flash on XSPI2, which needs an external-flash loader this family does
 //! not provide: [`flash_driver`](super::flash_driver) has none for it.
 //!
@@ -30,6 +32,13 @@ const DESIGNER_ST: u16 = 0x020;
 
 /// The access port that reaches the Cortex-M55.
 pub const CORE_AP: u8 = 1;
+
+/// What an STM32N6 that answers on its debug port but faults every access-port transfer
+/// means, and what to do about it.
+pub const DEBUG_CLOSED: &str = "the STM32N6 answers on its debug port but refuses access \
+     to its core, so its debug access is closed: set BOOT1 high and BOOT0 low (development \
+     boot) and power-cycle the board. On recent silicon a reset, or a debugger that powered \
+     the debug domain down when it disconnected, closes it again";
 
 /// Recognises an STM32N6 from the debug port's `TARGETID`. Debug ports older than DPv2
 /// have no `TARGETID` and are not STM32N6s.

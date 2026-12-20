@@ -143,6 +143,10 @@ pub struct SimTarget {
     pub resets: u32,
     /// What resuming the core does.
     pub run_mode: RunMode,
+    /// Debug access is closed, as on an STM32N6 after a reset or after the debug domain
+    /// powered down: access-port transfers fault while the debug port still answers.
+    /// Only a new simulator (a power cycle) opens it again.
+    pub debug_closed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -189,6 +193,7 @@ impl SimTarget {
             call_result: 0,
             resets: 0,
             run_mode: RunMode::CallReturn,
+            debug_closed: false,
         }
     }
 
@@ -416,6 +421,10 @@ impl SimTarget {
                 self.ctrl_stat &= !clear;
             }
             0x4 => {
+                let powered = CTRL_CDBGPWRUPREQ;
+                if self.closes_debug() && self.ctrl_stat & powered != 0 && value & powered == 0 {
+                    self.debug_closed = true;
+                }
                 let sticky = CTRL_STICKYERR | CTRL_STICKYCMP | CTRL_STICKYORUN | CTRL_WDATAERR;
                 self.ctrl_stat = (value & !sticky) | (self.ctrl_stat & sticky);
             }
@@ -428,6 +437,9 @@ impl SimTarget {
     fn ap_access(&mut self, address: u8, access: Access) -> std::result::Result<u32, Ack> {
         if self.ctrl_stat & CTRL_STICKYERR != 0 {
             return Err(Ack::Fault);
+        }
+        if self.debug_closed {
+            return self.fault();
         }
         let powered = CTRL_CDBGPWRUPREQ | CTRL_CSYSPWRUPREQ;
         if self.ctrl_stat & powered != powered {
@@ -673,8 +685,16 @@ impl SimTarget {
         }
     }
 
+    /// Whether the chip closes debug access on a reset or a debug power-down.
+    fn closes_debug(&self) -> bool {
+        matches!(self.chip, SimChip::Stm32N6)
+    }
+
     fn system_reset(&mut self) {
         self.resets += 1;
+        if self.closes_debug() {
+            self.debug_closed = true;
+        }
         self.chip.reset();
         self.core.regs = [0; 21];
         self.core.regs[13] = self.peek(0x0);

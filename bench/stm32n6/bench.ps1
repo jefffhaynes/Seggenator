@@ -60,6 +60,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Pipe JSON to dbg as UTF-8 without a byte order mark. Windows PowerShell adds one when
+# the console's code page is UTF-8 (dbg also skips it).
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
+try { [Console]::InputEncoding = $OutputEncoding } catch { }
+
 $here = $PSScriptRoot
 $repo = [IO.Path]::GetFullPath([IO.Path]::Combine($here, '..', '..'))
 $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
@@ -106,6 +111,7 @@ function Invoke-Dbg([string]$Method, [hashtable]$Params = @{}) {
     $lines = $body | & $dbg call $Method - --json --as agent
     $code = $LASTEXITCODE
     $text = ($lines | Out-String).Trim()
+    if (-not $text) { throw "dbg call $Method printed nothing (exit $code); its error is above" }
     $logged = if ($text.Length -gt 4000) { $text.Substring(0, 4000) + "`n..." } else { $text }
     Write-Log "<< (exit $code) $logged"
     try {

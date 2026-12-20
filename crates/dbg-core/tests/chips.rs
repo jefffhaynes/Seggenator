@@ -381,3 +381,26 @@ fn stm32n6_attaches_through_an_emulated_st_link() {
     core.resume().unwrap();
     target.detach(false).unwrap();
 }
+
+#[test]
+fn stm32n6_stays_open_for_the_next_debugger_after_a_detach() {
+    let sim = SharedSim::new(SimTarget::with_chip(SimChip::Stm32N6));
+    for _ in 0..3 {
+        let mut target = Target::attach(sim.clone(), &AttachOptions::default()).unwrap();
+        target.memory().unwrap().read_u32(0x3418_0400).unwrap();
+        target.detach(false).unwrap();
+        assert!(
+            !sim.lock().debug_closed,
+            "detaching powered the debug domain down"
+        );
+    }
+}
+
+#[test]
+fn a_closed_stm32n6_says_how_to_open_it() {
+    let sim = SharedSim::new(SimTarget::with_chip(SimChip::Stm32N6));
+    sim.lock().debug_closed = true;
+    let err = Target::attach(sim, &AttachOptions::default()).unwrap_err();
+    assert!(matches!(err, dbg_core::Error::NoTarget(_)), "{err:?}");
+    assert!(err.to_string().contains("power-cycle"), "{err}");
+}
