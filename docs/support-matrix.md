@@ -1,6 +1,6 @@
 # Support matrix
 
-As of 20 December 2026: 46 reasons people reach for a debug probe, and how far this project covers each. The hardware, probe-hs Rev A with the [target adapter](../hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 29, 8 fully and 21 in part, with 3 more planned, but only against the simulator: no board has run it yet, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run.
+As of 20 December 2026: 46 reasons people reach for a debug probe, and how far this project covers each. The hardware, probe-hs Rev A with the [target adapter](../hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 29, 8 fully and 21 in part, with 3 more planned, almost all of it tested only against the simulator: the one exception is the STM32N6 path (identification, hot attach, RAM loading, RTT and `dbg gdb`), which has run on an STM32N6570-DK through its on-board ST-LINK. The CMSIS-DAP backend and every flash driver have not run on a board yet, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run.
 
 Hardware means probe-hs Rev A as ordered, with the target adapter. Software means the host crates and app on `main` and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike). probe-lite covers the same Cortex-M rows more slowly (full-speed USB), but has no VCOM receive, no nTRST, no 20-pin header, only 100 mA of target power and no firmware yet.
 
@@ -28,12 +28,12 @@ This is J-Link's core market. The hardware covers all of it except VCOM receive 
 
 ## Stuck or locked chips
 
-This is where people reach for a J-Link to rescue a board. Connect under reset works, mass erase works on two families, and per-family unlocking and host control of target power are still to come.
+This is where people reach for a J-Link to rescue a board. Connect under reset works, mass erase of unprotected flash works on two families, and per-family unlocking and host control of target power are still to come.
 
 | Scenario | Hardware | Software | What it takes |
 |---|---|---|---|
 | Connect under reset, when firmware turns off the SWD pins or sleeps at once | Yes | Exists | The host holds reset through the connect and halts the core before any firmware runs, checked against the simulator. |
-| Mass-erase and unlock read-protected chips: STM32 RDP, nRF APPROTECT through CTRL-AP, Kinetis MDM-AP, Microchip SAM DSU, NXP LPC55 debug mailbox, STM32H5 debug authentication | Yes | Partly | Mass erase works on STM32F4 and nRF52, behind a person's confirmation. Per-family unlock routines are planned as one protect call; none is written. |
+| Mass-erase and unlock read-protected chips: STM32 RDP, nRF APPROTECT through CTRL-AP, Kinetis MDM-AP, Microchip SAM DSU, NXP LPC55 debug mailbox, STM32H5 debug authentication | Yes | Partly | Mass erase of main flash works on STM32F4 and nRF52, behind a person's confirmation, but neither removes read protection: it does not lower STM32 RDP or erase nRF52 APPROTECT through the CTRL-AP. Per-family unlock routines are planned as one protect call; none is written. |
 | Power a bare board from the probe, or power-cycle a hung one | Partly | Partly | 3.3 V at about 300 mA, with a hardware interlock that cuts it if the target drives VTREF above about 3.6 V. No current limit and no 5 V on pin 19. The firmware switches it with a vendor command and refuses while VTREF is present; the host has no power call yet (planned). |
 
 ## Chip families with quirks
