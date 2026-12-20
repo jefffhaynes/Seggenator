@@ -107,13 +107,29 @@ pub fn connect<P: Probe>(dp: &mut DebugPort<P>) -> Result<(DpIdr, Option<u32>)> 
             return Ok((idr, Some(targetsel)));
         }
     }
+    // The answer to the first DPIDR read, after the classic JTAG-to-SWD switch, says the
+    // most about why nothing answered.
     Err(match first_error {
-        Error::Ack { ack, .. } => {
-            let _ = ack;
-            Error::NoTarget(
-                "DPIDR read got no OK acknowledge, after the JTAG-to-SWD and dormant wake-up sequences",
-            )
-        }
+        Error::Ack { ack, .. } => Error::NoTarget(match ack {
+            dbg_proto::Ack::NoResponse => {
+                "DPIDR read got no acknowledge, after the JTAG-to-SWD and dormant wake-up sequences"
+            }
+            dbg_proto::Ack::Wait => {
+                "DPIDR read got WAIT instead of OK, after the JTAG-to-SWD and dormant wake-up sequences"
+            }
+            dbg_proto::Ack::Fault => {
+                "DPIDR read got FAULT instead of OK, after the JTAG-to-SWD and dormant wake-up \
+                 sequences; a debug port never answers that read with FAULT, so the probe and \
+                 the target are out of step (wiring, signal quality or the probe's sampling)"
+            }
+            dbg_proto::Ack::ParityError => {
+                "DPIDR read failed its parity check, after the JTAG-to-SWD and dormant wake-up \
+                 sequences"
+            }
+            dbg_proto::Ack::Ok => {
+                "DPIDR read got no OK acknowledge, after the JTAG-to-SWD and dormant wake-up sequences"
+            }
+        }),
         other => other,
     })
 }
