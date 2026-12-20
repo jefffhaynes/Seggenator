@@ -742,3 +742,125 @@ async fn demo_firmware_faults_halts_logging_and_resets() {
     assert!(events.contains(&"target.fault"), "{events:?}");
     assert!(events.contains(&"target.reset"), "{events:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stm32f4_demo_board_runs_real_firmware_symbols() {
+    let dir = std::env::temp_dir().join(format!("dbg-server-demo-{}", std::process::id()));
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let demo = Demo::stm32f4(engine, Scenario::Steady, &dir).unwrap();
+    let elf = demo.image.clone().unwrap();
+    assert!(elf.exists());
+    let server = Server::new(
+        demo.engine.clone(),
+        ServerConfig {
+            images: vec![(demo.simulator.id.clone(), elf.clone())],
+            ..Default::default()
+        },
+    );
+    let agent = agent();
+
+    // The image loads by itself and matches what is in flash.
+    let opened = call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(opened["image"]["status"], "matches", "{opened}");
+    wait_for_rtt(&server, &agent).await;
+
+    // g_ticks counts while the core runs.
+    let first = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "g_ticks"}),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let later = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "g_ticks"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        later["value"].as_u64() > first["value"].as_u64(),
+        "{first} {later}"
+    );
+
+    let halted = call(&server, &agent, "core.halt", json!({})).await.unwrap();
+    assert_eq!(halted["state"]["pc"]["function"], "ratio", "{halted}");
+    assert!(
+        halted["summary"]
+            .as_str()
+            .unwrap()
+            .contains("in ratio at util.c:8")
+    );
+    let trace = call(&server, &agent, "core.backtrace", json!({"locals": true}))
+        .await
+        .unwrap();
+    let functions: Vec<&str> = trace["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["location"]["function"].as_str())
+        .collect();
+    assert_eq!(functions[..3], ["ratio", "motor_step", "main"], "{trace}");
+    let source = call(
+        &server,
+        &agent,
+        "sym.source",
+        json!({"file": "util.c", "from_line": 6, "to_line": 9}),
+    )
+    .await
+    .unwrap();
+    assert!(source["lines"].to_string().contains("a / b"), "{source}");
+
+    // The fault: halted by vector catch in UsageFault_Handler, with the firmware's last
+    // words in the diagnosis.
+    call(&server, &agent, "core.resume", json!({}))
+        .await
+        .unwrap();
+    demo.fault_now();
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"fault": true}], "timeout_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "fault", "{ran}");
+    let d = call(&server, &agent, "fault.diagnose", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(d["exception"], "UsageFault", "{d}");
+    assert_eq!(d["location"]["function"], "ratio");
+    assert_eq!(d["location"]["line"], 8);
+    assert_eq!(d["state"]["pc"]["function"], "UsageFault_Handler");
+    assert!(
+        d["rtt_tail"].to_string().contains("in ratio (util.c:8)"),
+        "{d}"
+    );
+
+    // Resumed, the watchdog resets it and it runs again.
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"reset": true}], "timeout_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "reset", "{ran}");
+    call(&server, &agent, "session.close", json!({}))
+        .await
+        .unwrap();
+    drop(server);
+    drop(demo);
+    assert!(!dir.exists());
+}

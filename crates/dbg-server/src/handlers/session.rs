@@ -233,7 +233,15 @@ pub(crate) async fn open(
         // Halting is a control action: the opener takes the lease.
         let _ = ses.claim(&ctx.client, shared.config.lease_idle);
     }
-    let image = match p.image {
+    let path = p.image.or_else(|| {
+        shared
+            .config
+            .images
+            .iter()
+            .find(|(id, _)| *id == probe)
+            .map(|(_, path)| path.display().to_string())
+    });
+    let image = match path {
         Some(path) => match attach_image(&shared, &ses, path).await {
             Ok(info) => Some(info),
             Err(e) => {

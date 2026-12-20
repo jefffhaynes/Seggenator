@@ -33,13 +33,17 @@ impl Connect {
     }
 }
 
-/// What the simulated target's firmware does.
+/// Which simulated board to offer, and what its firmware does.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum SimScenario {
-    /// Steady logging on two RTT channels.
-    Steady,
-    /// Logging, then I2C errors, a hard fault and a reset, every 12 seconds.
+    /// A simulated STM32F407 running real firmware whose ELF and sources are loaded
+    /// automatically: RTT logs, then I2C errors, a hard fault (a division by zero) and a
+    /// watchdog reset, every 12 seconds. Source lines, backtraces and variables work.
+    Stm32f4,
+    /// A generic Cortex-M4F with the same logs and faults, but no firmware symbols.
     Demo,
+    /// A generic Cortex-M4F that only logs, on two RTT channels.
+    Steady,
 }
 
 #[derive(Debug, Args)]
@@ -48,8 +52,8 @@ pub struct DaemonArgs {
     /// or the per-user socket.
     #[arg(long)]
     endpoint: Option<String>,
-    /// Also offer a simulated probe and target whose firmware logs over RTT.
-    #[arg(long, value_name = "SCENARIO", num_args = 0..=1, default_missing_value = "demo")]
+    /// Also offer a simulated probe and board, to try everything without hardware.
+    #[arg(long, value_name = "BOARD", num_args = 0..=1, default_missing_value = "stm32f4")]
     sim: Option<SimScenario>,
     /// Do not look for USB probes.
     #[arg(long)]
@@ -143,15 +147,23 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
             usb: !args.no_usb,
             ..Default::default()
         });
-        let _demo = args.sim.map(|s| {
-            dbg_server::sim::Demo::with_engine(
-                engine.clone(),
-                match s {
-                    SimScenario::Steady => dbg_server::sim::Scenario::Steady,
-                    SimScenario::Demo => dbg_server::sim::Scenario::Demo,
-                },
-            )
-        });
+        use dbg_server::sim::{Demo, Scenario};
+        let demo = match args.sim {
+            None => None,
+            Some(SimScenario::Steady) => Some(Demo::with_engine(engine.clone(), Scenario::Steady)),
+            Some(SimScenario::Demo) => Some(Demo::with_engine(engine.clone(), Scenario::Demo)),
+            Some(SimScenario::Stm32f4) => {
+                let dir = std::env::temp_dir().join(format!("dbg-demo-{}", std::process::id()));
+                let demo = Demo::stm32f4(engine.clone(), Scenario::Demo, &dir)
+                    .map_err(|e| format!("cannot write the simulated board's firmware to {}: {e}", dir.display()))?;
+                Some(demo)
+            }
+        };
+        let images = demo
+            .as_ref()
+            .and_then(|d| Some((d.simulator.id.clone(), d.image.clone()?)))
+            .into_iter()
+            .collect();
         let server = dbg_server::Server::new(
             engine,
             dbg_server::ServerConfig {
@@ -159,6 +171,7 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
                 rtt: !args.no_rtt,
                 confirm_writes: args.confirm_writes,
                 lease_idle: Duration::from_secs(args.lease_idle),
+                images,
                 ..Default::default()
             },
         );
@@ -167,10 +180,11 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
         let on_gone = server.clone();
         let served = tokio::select! {
             r = endpoint.serve_with(api, move |id| on_gone.client_gone(id)) => r.map_err(|e| e.to_string()),
-            _ = tokio::signal::ctrl_c() => Ok(()),
+            () = stop_signal() => Ok(()),
         };
         eprintln!("dbgd: closing sessions");
         server.shutdown().await;
+        drop(demo);
         #[cfg(unix)]
         {
             let Endpoint::Unix(path) = &endpoint;
@@ -178,6 +192,23 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
         }
         served.map(|()| ExitCode::SUCCESS)
     })
+}
+
+/// Waits for Ctrl-C, or on Unix also for SIGTERM, so the daemon closes its sessions and
+/// removes its socket either way.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Connects to the daemon, starting one in the background if none answers.

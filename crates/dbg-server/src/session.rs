@@ -365,7 +365,15 @@ impl Ses {
         self.stop_rtt();
         let image = self.image();
         let firmware = image.as_ref().and_then(|i| i.firmware.clone());
-        let locate = dbg_rtt::engine::locate(self.engine.target(), firmware.as_deref());
+        let target = self.engine.target();
+        let mut locate = dbg_rtt::engine::locate(target, firmware.as_deref());
+        // An ELF without the control block's symbol may be stale, or name it differently:
+        // after its RAM sections, scan the rest of the target's RAM too.
+        if firmware.is_some()
+            && let dbg_rtt::locate::Locate::Scan(regions) = &mut locate
+        {
+            regions.extend(dbg_rtt::engine::ram_regions(target));
+        }
         let mut config = dbg_rtt::SessionConfig::new(locate);
         config.firmware = firmware;
         config.source = Some(self.handle.to_string());
