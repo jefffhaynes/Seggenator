@@ -245,6 +245,68 @@ async fn pages_are_served_with_a_content_security_policy() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+async fn post(
+    addr: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    response
+}
+
+#[tokio::test]
+async fn files_are_kept_where_the_debug_server_can_open_them() {
+    let server = serve(api(), WebOptions::default()).await.unwrap();
+    let addr = server.local_addr();
+    let token = server.token().to_owned();
+    let own = format!("http://{addr}");
+
+    let response = post(
+        addr,
+        "/files?name=build%2Fmotor.elf",
+        &[("x-dbg-token", &token), ("origin", &own)],
+        b"\x7fELF firmware",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body = response.split("\r\n\r\n").nth(1).unwrap();
+    let answer: Value = serde_json::from_str(body).unwrap();
+    let path = std::path::PathBuf::from(answer["path"].as_str().unwrap());
+    assert_eq!(path.file_name().unwrap(), "motor.elf");
+    assert_eq!(std::fs::read(&path).unwrap(), b"\x7fELF firmware");
+
+    let refused = [
+        post(addr, "/files?name=a.elf", &[], b"x").await,
+        post(addr, "/files?name=a.elf", &[("x-dbg-token", "0000")], b"x").await,
+        post(
+            addr,
+            "/files?name=a.elf",
+            &[("x-dbg-token", &token), ("origin", "https://evil.example")],
+            b"x",
+        )
+        .await,
+    ];
+    for r in refused {
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+    }
+
+    server.shutdown().await;
+    assert!(!path.exists(), "files are removed when the server stops");
+}
+
 #[tokio::test]
 async fn closing_a_socket_reports_the_client() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();

@@ -13,6 +13,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 dbg-api = { workspace = true, features = ["rpc"] }
 getrandom = "0.3"
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "macros", "fs"] }
 tracing.workspace = true

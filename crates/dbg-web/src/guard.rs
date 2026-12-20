@@ -1,4 +1,5 @@
-//! Checks that keep other web pages and other hosts away from the API socket.
+//! Checks that keep other web pages and other hosts away from the API socket and the file
+//! upload.
 
 use std::fmt;
 
@@ -15,7 +16,7 @@ pub(crate) fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Why a socket was refused.
+/// Why a request was refused.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Host,
@@ -63,11 +64,11 @@ impl Guard {
             .any(|name| host == format!("{name}:{}", self.port))
     }
 
-    /// Checks a WebSocket upgrade request.
-    pub(crate) fn check_socket(&self, headers: &HeaderMap, token: &str) -> Result<(), Refusal> {
+    /// Checks a request for the API socket or a file upload, with the token it carried.
+    pub(crate) fn check_request(&self, headers: &HeaderMap, token: &str) -> Result<(), Refusal> {
         self.check_host(headers).ok_or(Refusal::Host)?;
-        // Browsers always send Origin on a WebSocket handshake. A request without one comes
-        // from a program, which the token alone admits.
+        // Browsers always send Origin on a WebSocket handshake and on a POST. A request
+        // without one comes from a program, which the token alone admits.
         if let Some(origin) = headers.get(ORIGIN) {
             let origin = origin.to_str().unwrap_or("").to_ascii_lowercase();
             let own = origin
@@ -119,19 +120,19 @@ mod tests {
         for host in ["127.0.0.1:4000", "localhost:4000", "[::1]:4000"] {
             let origin = format!("http://{host}");
             assert_eq!(
-                g.check_socket(&headers(host, Some(&origin)), "secret"),
+                g.check_request(&headers(host, Some(&origin)), "secret"),
                 Ok(())
             );
         }
         assert_eq!(
-            g.check_socket(
+            g.check_request(
                 &headers("127.0.0.1:4000", Some("http://localhost:5173")),
                 "secret"
             ),
             Ok(())
         );
         assert_eq!(
-            g.check_socket(&headers("127.0.0.1:4000", None), "secret"),
+            g.check_request(&headers("127.0.0.1:4000", None), "secret"),
             Ok(())
         );
     }
@@ -140,7 +141,7 @@ mod tests {
     fn foreign_pages_hosts_and_tokens_are_refused() {
         let g = guard();
         assert_eq!(
-            g.check_socket(
+            g.check_request(
                 &headers("127.0.0.1:4000", Some("https://evil.example")),
                 "secret"
             ),
@@ -148,18 +149,18 @@ mod tests {
         );
         // DNS rebinding: the page's origin and Host both name the attacker's domain.
         assert_eq!(
-            g.check_socket(
+            g.check_request(
                 &headers("evil.example:4000", Some("http://evil.example:4000")),
                 "secret"
             ),
             Err(Refusal::Host)
         );
         assert_eq!(
-            g.check_socket(&headers("127.0.0.1:4001", None), "secret"),
+            g.check_request(&headers("127.0.0.1:4001", None), "secret"),
             Err(Refusal::Host)
         );
         assert_eq!(
-            g.check_socket(
+            g.check_request(
                 &headers("127.0.0.1:4000", Some("http://127.0.0.1:4000")),
                 "guess"
             ),

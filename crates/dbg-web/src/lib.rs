@@ -10,17 +10,20 @@
 //!   its own to the debug server (see [`Backend`]), so the app speaks exactly the protocol
 //!   the local socket transport speaks, including `client.hello`, and can do nothing
 //!   another client can't.
+//! - **Firmware files** the person picks in the app, at `POST /files`, so the debug server
+//!   can open them by path (see [`FILES_PATH`]).
 //!
-//! A web page on any other site can try to open a WebSocket to localhost, so `/rpc` checks
-//! three things before it upgrades: the `Host` header names the loopback address the server
-//! listens on (which defeats DNS rebinding), a browser's `Origin` is the server's own (or
-//! one listed in [`WebOptions::extra_origins`]), and the request carries the per-launch
-//! token from [`WebServer::url`].
+//! A web page on any other site can try to reach localhost, so `/rpc` and `/files` check
+//! three things first: the `Host` header names the loopback address the server listens on
+//! (which defeats DNS rebinding), a browser's `Origin` is the server's own (or one listed
+//! in [`WebOptions::extra_origins`]), and the request carries the per-launch token from
+//! [`WebServer::url`].
 
 #![warn(missing_docs)]
 
 mod assets;
 mod bridge;
+mod files;
 mod guard;
 
 use std::io;
@@ -29,10 +32,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Query, State, WebSocketUpgrade};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use dbg_api::Api;
 use dbg_api::api::BoxFuture;
 use dbg_api::client::{ClientInfo, ClientKind};
@@ -46,6 +51,20 @@ pub use assets::has_embedded_app;
 
 /// Path of the JSON-RPC WebSocket.
 pub const RPC_PATH: &str = "/rpc";
+
+/// Path that takes a firmware file for the debug server to open.
+///
+/// `POST /files?name=<file name>` with the file's bytes as the body, and the token from
+/// [`WebServer::url`] in the [`TOKEN_HEADER`] header. The answer is JSON,
+/// `{"path": "<where the server can open it>"}`, a path to pass to `flash.program` or
+/// `session.load_image`. A later file of the same name replaces the earlier one. Files are
+/// removed when the server stops.
+pub const FILES_PATH: &str = "/files";
+
+/// Header that carries the token on requests other than the WebSocket's. A browser cannot
+/// send a custom header to another site without that site's consent, which this server never
+/// gives.
+pub const TOKEN_HEADER: &str = "x-dbg-token";
 
 /// A byte stream to a debug server: what is read from it, and what is written to it.
 pub type ServerStream = (
@@ -205,6 +224,7 @@ struct AppState {
     backend: Backend,
     guard: Arc<guard::Guard>,
     assets: Arc<assets::Assets>,
+    files: Arc<files::Files>,
     client_name: Arc<str>,
     on_disconnect: Option<OnDisconnect>,
 }
@@ -237,11 +257,16 @@ pub async fn serve(
             options.extra_origins,
         )),
         assets: Arc::new(assets::Assets::new(options.assets_dir)),
+        files: Arc::new(files::Files::new()),
         client_name: options.client_name.into(),
         on_disconnect: options.on_disconnect,
     };
     let router = Router::new()
         .route(RPC_PATH, get(rpc))
+        .route(
+            FILES_PATH,
+            post(upload).layer(DefaultBodyLimit::max(files::MAX_FILE_BYTES)),
+        )
         .fallback(get(asset))
         .with_state(state);
     let (tx, rx) = oneshot::channel::<()>();
@@ -273,7 +298,7 @@ async fn rpc(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if let Err(refusal) = state.guard.check_socket(&headers, &query.token) {
+    if let Err(refusal) = state.guard.check_request(&headers, &query.token) {
         tracing::warn!(?refusal, "refused an API socket");
         return (StatusCode::FORBIDDEN, refusal.to_string()).into_response();
     }
@@ -296,6 +321,46 @@ async fn rpc(
         }
         Backend::Remote(connect) => {
             upgrade.on_upgrade(move |socket| bridge::run_remote(socket, connect))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default)]
+    name: String,
+}
+
+async fn upload(
+    State(state): State<AppState>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let token = headers
+        .get(TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if let Err(refusal) = state.guard.check_request(&headers, token) {
+        tracing::warn!(?refusal, "refused a file");
+        return (StatusCode::FORBIDDEN, refusal.to_string()).into_response();
+    }
+    match state.files.store(&query.name, &body).await {
+        Ok(path) => {
+            let answer = serde_json::json!({ "path": path.to_string_lossy() });
+            let mut response = Response::new(answer.to_string().into());
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            response
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "could not keep a file");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not keep the file: {e}"),
+            )
+                .into_response()
         }
     }
 }

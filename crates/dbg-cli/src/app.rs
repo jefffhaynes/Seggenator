@@ -31,6 +31,8 @@ Examples:
   dbg app                       the probes on this computer, shared with agents
   dbg app --sim                 try it with a simulated board, no hardware needed
   dbg app --sim demo            a simpler simulated board, without firmware symbols
+  dbg app --view console        open straight into the RTT console
+  dbg app --view flash          open straight into the flasher
   dbg app --no-open             print the address and open it yourself
   dbg app --sim --no-open --dev-origin http://localhost:5173
                                 serve the API to the front end's development server
@@ -82,6 +84,36 @@ pub struct AppArgs {
     /// Serve the app from this folder instead of the copy built into dbg.
     #[arg(long, value_name = "DIR")]
     assets_dir: Option<PathBuf>,
+    /// The view to open with. Default: the one shown last.
+    #[arg(long, value_enum)]
+    view: Option<StartView>,
+}
+
+/// Views the app can open with.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum StartView {
+    /// The RTT console: log lines, terminal and plots.
+    Console,
+    /// Source, call stack, variables, registers and memory.
+    Debug,
+    /// Flashing firmware.
+    Flash,
+    /// Probes and targets.
+    Probes,
+    /// What agents and other clients did.
+    Activity,
+}
+
+impl StartView {
+    fn name(self) -> &'static str {
+        match self {
+            StartView::Console => "console",
+            StartView::Debug => "debug",
+            StartView::Flash => "flash",
+            StartView::Probes => "probes",
+            StartView::Activity => "activity",
+        }
+    }
 }
 
 /// Runs `dbg app` until the window closes or Ctrl+C.
@@ -192,11 +224,15 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
     }
     .map_err(|e| e.to_string())?;
 
-    let url = web.url();
+    // The page reads the view from the fragment, beside the token.
+    let view = args
+        .view
+        .map_or(String::new(), |v| format!("&view={}", v.name()));
+    let url = format!("{}{view}", web.url());
     eprintln!("dbg app: {url}");
     for origin in &args.dev_origin {
         eprintln!(
-            "dbg app: development front end at {}/#token={}",
+            "dbg app: development front end at {}/#token={}{view}",
             origin.trim_end_matches('/'),
             web.token()
         );
@@ -205,8 +241,8 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
         eprintln!("dbg app: simulated board running demo firmware, seen only by this app");
     }
 
-    let window = if args.no_open {
-        None
+    let (mut window, launch_file) = if args.no_open {
+        (None, None)
     } else {
         open(&url, args.in_browser)
     };
@@ -214,19 +250,28 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
         Some(Opened::Window(_)) => eprintln!("dbg app: close the window or press Ctrl+C to stop"),
         _ => eprintln!("dbg app: press Ctrl+C to stop"),
     }
-
-    let closed = async {
-        match window {
-            Some(Opened::Window(child)) => wait_for_window(child).await,
-            _ => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        () = closed => {}
+    if let Some(file) = launch_file.clone() {
+        // The page holds the token. The browser has read it long before this; reloading the
+        // app does not need it.
+        tokio::spawn(async move {
+            tokio::time::sleep(LAUNCH_PAGE_LIFETIME).await;
+            let _ = std::fs::remove_file(file);
+        });
     }
 
+    let window_closed = tokio::select! {
+        _ = tokio::signal::ctrl_c() => false,
+        () = terminated() => false,
+        () = wait_for_window(&mut window) => true,
+    };
+
     eprintln!("dbg app: stopping");
+    if !window_closed && let Some(Opened::Window(child)) = &mut window {
+        close_window(child).await;
+    }
+    if let Some(file) = launch_file {
+        let _ = std::fs::remove_file(file);
+    }
     // Upgraded WebSocket connections can outlive a graceful stop, so it gets a deadline.
     let _ = tokio::time::timeout(Duration::from_secs(2), web.shutdown()).await;
     if let Some(p) = private {
@@ -313,22 +358,47 @@ async fn connect(endpoint: &Endpoint) -> io::Result<ServerStream> {
 // ---------------------------------------------------------------------------------------
 // The window
 
+/// Waits for a request to stop, such as `kill` sends, so the app stops as tidily as on
+/// Ctrl+C. Never returns on systems without one.
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            term.recv().await;
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+/// How long the page that forwards the browser to the app, with the token in it, is kept.
+const LAUNCH_PAGE_LIFETIME: Duration = Duration::from_secs(30);
+
 /// How the app was opened.
 enum Opened {
     /// A browser process of our own, in app mode, whose exit means the window closed.
-    Window(std::process::Child),
+    Window(tokio::process::Child),
     /// A tab in the default browser, which we cannot follow.
     Tab,
 }
 
-/// Opens the app in an app-mode window, or else in the default browser. Failure is not
-/// fatal: the address is printed either way.
-fn open(url: &str, in_browser: bool) -> Option<Opened> {
-    let target = launch_page(url);
+/// Opens the app in an app-mode window, or else in the default browser, and answers how,
+/// with the launch page written for it, if any. Failure is not fatal: the address is
+/// printed either way.
+fn open(url: &str, in_browser: bool) -> (Option<Opened>, Option<PathBuf>) {
+    let (target, launch_file) = match launch_page(url) {
+        Some(path) => (file_url(&path), Some(path)),
+        None => (url.to_owned(), None),
+    };
+    (open_target(&target, in_browser), launch_file)
+}
+
+fn open_target(target: &str, in_browser: bool) -> Option<Opened> {
     if !in_browser && let Some(browser) = find_browser() {
         let profile = state_dir().join("app-window");
         let _ = std::fs::create_dir_all(&profile);
-        let mut command = std::process::Command::new(&browser);
+        let mut command = tokio::process::Command::new(&browser);
         command
             .arg(format!("--app={target}"))
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -347,12 +417,12 @@ fn open(url: &str, in_browser: bool) -> Option<Opened> {
     }
     let status = if cfg!(windows) {
         std::process::Command::new("cmd")
-            .args(["/C", "start", "", &target])
+            .args(["/C", "start", "", target])
             .status()
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(&target).status()
+        std::process::Command::new("open").arg(target).status()
     } else {
-        std::process::Command::new("xdg-open").arg(&target).status()
+        std::process::Command::new("xdg-open").arg(target).status()
     };
     match status {
         Ok(s) if s.success() => Some(Opened::Tab),
@@ -363,22 +433,54 @@ fn open(url: &str, in_browser: bool) -> Option<Opened> {
     }
 }
 
-/// Waits until the app window's browser process exits. A browser that hands the window to
-/// an instance already running on the same profile exits at once; then the window cannot
-/// be followed and only Ctrl+C stops the app.
-async fn wait_for_window(mut child: std::process::Child) {
-    let started = Instant::now();
-    let exited = tokio::task::spawn_blocking(move || child.wait()).await;
-    if matches!(exited, Ok(Ok(_))) && started.elapsed() > Duration::from_secs(3) {
-        return;
+/// Waits until the app window's browser process exits, or forever when there is no window
+/// to follow. A browser that hands the window to an instance already running on the same
+/// profile exits at once; then the window cannot be followed and only Ctrl+C stops the app.
+async fn wait_for_window(window: &mut Option<Opened>) {
+    if let Some(Opened::Window(child)) = window {
+        let started = Instant::now();
+        if child.wait().await.is_ok() && started.elapsed() > Duration::from_secs(3) {
+            return;
+        }
     }
     std::future::pending::<()>().await;
 }
 
-/// What to hand the browser: a file only this user can read that forwards to the app, so
-/// the token does not appear in the process list where other users can see it. Falls back
-/// to the address itself.
-fn launch_page(url: &str) -> String {
+/// Closes the app window the way its close button would, so the browser profile is left in
+/// order for the next start, and forces it if the browser has not gone after two seconds.
+async fn close_window(child: &mut tokio::process::Child) {
+    // No id means the process has already exited.
+    let Some(pid) = child.id() else { return };
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        // SAFETY: kill() only sends a signal; `pid` is our own child, which has not been
+        // reaped (its id is still known), so the number cannot name another process.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Without /F, taskkill asks the process's windows to close.
+        let _ = tokio::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+    }
+    if tokio::time::timeout(Duration::from_secs(2), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.start_kill();
+    }
+}
+
+/// Writes the page to hand the browser: a file only this user can read that forwards to
+/// the app, so the token does not appear in the process list where other users can see it.
+/// None when it cannot be written; then the browser gets the address itself.
+fn launch_page(url: &str) -> Option<PathBuf> {
     let dir = state_dir();
     let path = dir.join("app-open.html");
     let html = format!(
@@ -386,13 +488,9 @@ fn launch_page(url: &str) -> String {
          <meta http-equiv=refresh content=\"0;url={url}\">\
          <p>Opening <a href=\"{url}\">the debugger</a>…</p>"
     );
-    if std::fs::create_dir_all(&dir).is_err() || write_private(&path, &html).is_err() {
-        return url.to_owned();
-    }
-    match path.canonicalize() {
-        Ok(p) => file_url(&p),
-        Err(_) => url.to_owned(),
-    }
+    std::fs::create_dir_all(&dir).ok()?;
+    write_private(&path, &html).ok()?;
+    path.canonicalize().ok()
 }
 
 #[cfg(unix)]
