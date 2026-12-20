@@ -1,0 +1,27 @@
+[package]
+name = "dbg-api"
+description = "The public API of the debug engine: methods, types, errors, safety tiers, JSON Schema and JSON-RPC transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["rpc"]
+# JSON-RPC 2.0 over byte streams: a server loop, a client, and local sockets.
+rpc = ["tokio/io-util", "tokio/net", "tokio/rt", "tokio/sync", "tokio/macros", "tokio/time"]
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "time"] }
+
+[lints]
+workspace = true

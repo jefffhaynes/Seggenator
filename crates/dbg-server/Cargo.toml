@@ -1,0 +1,25 @@
+[package]
+name = "dbg-server"
+description = "The debug server: the public API on the engine, with symbols, RTT, leases, confirmations, jobs and a journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dbg-api.workspace = true
+dbg-core = { workspace = true, default-features = false }
+dbg-engine.workspace = true
+dbg-rtt.workspace = true
+dbg-sym.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true
