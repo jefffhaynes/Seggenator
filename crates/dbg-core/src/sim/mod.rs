@@ -315,15 +315,18 @@ impl SimTarget {
     }
 
     /// Simulates the running core reaching the instruction at `pc`: it halts with
-    /// `DFSR.BKPT` if an enabled FPB comparator matches, and keeps running otherwise.
-    /// Returns whether it halted. Does nothing to a halted core.
+    /// `DFSR.BKPT` if an enabled FPB comparator matches or memory holds a `BKPT`
+    /// instruction there, and keeps running otherwise. Returns whether it halted. Does
+    /// nothing to a halted core.
     pub fn execute_to(&mut self, pc: u32) -> bool {
         if self.core.halted {
             return false;
         }
         self.core.regs[15] = pc;
         let debugen = self.core.control & cortex_m::DHCSR_C_DEBUGEN != 0;
-        if debugen && self.fpb_matches(pc) {
+        let halfword = (self.peek(pc & !3) >> (8 * (pc & 2))) & 0xFFFF;
+        let bkpt = halfword & 0xFF00 == 0xBE00;
+        if debugen && (self.fpb_matches(pc) || bkpt) {
             self.enter_debug(dfsr::BKPT);
             return true;
         }

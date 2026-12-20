@@ -6,6 +6,7 @@
 //! USB connection. Between jobs the worker polls the cores, so halts, resets and lockups
 //! become events even when no client asked.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -67,6 +68,26 @@ pub(crate) struct Context {
     held_in_reset: bool,
     /// Leave halted cores halted when the session closes.
     leave_halted: bool,
+    /// Software breakpoints: the address of each `BKPT` written into RAM, and the
+    /// halfword it replaced.
+    soft_breakpoints: BTreeMap<u64, u16>,
+}
+
+/// `BKPT #0`, the instruction a software breakpoint writes.
+const BKPT: u16 = 0xBE00;
+
+/// Whether a Thumb halfword is a `BKPT` instruction (any immediate).
+fn is_bkpt(halfword: u16) -> bool {
+    halfword & 0xFF00 == BKPT
+}
+
+/// The bytes of `[address, address + len)` that the halfword at `at` covers, as
+/// (offset in the range, byte index in the halfword) pairs.
+fn halfword_overlap(address: u64, len: u64, at: u64) -> impl Iterator<Item = (usize, usize)> {
+    (0..2u64).filter_map(move |i| {
+        let byte = at + i;
+        (byte >= address && byte < address + len).then(|| ((byte - address) as usize, i as usize))
+    })
 }
 
 impl std::fmt::Debug for Context {
@@ -119,6 +140,7 @@ impl Context {
             lost: None,
             held_in_reset: false,
             leave_halted: false,
+            soft_breakpoints: BTreeMap::new(),
         }
     }
 
@@ -212,6 +234,12 @@ impl Context {
     fn detach(&mut self) {
         if std::mem::take(&mut self.held_in_reset) {
             let _ = self.target.probe().set_reset(false);
+        }
+        for (address, original) in std::mem::take(&mut self.soft_breakpoints) {
+            let _ = self
+                .target
+                .memory()
+                .and_then(|mut m| m.write_bytes(address, &original.to_le_bytes()));
         }
         let _ = self.target.detach(self.leave_halted);
         let _ = self.target.probe().disconnect();
@@ -512,27 +540,48 @@ impl Context {
         Ok(self.core_state(index))
     }
 
-    /// If a breakpoint sits at the current PC, steps over it with the comparator disabled,
-    /// so that resuming does not stop at the same breakpoint again.
+    /// Gets past a breakpoint at the current PC, so that resuming or stepping does not stop
+    /// at it again, and returns whether that took the core one instruction on. A hardware
+    /// breakpoint is stepped over with its comparator disabled, and a software one with
+    /// the original instruction put back for the step. A `BKPT` instruction in the
+    /// firmware itself would halt again every time it ran, so PC moves past it.
     fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
         let Some(pc) = self.cores[index].pc else {
             return Ok(false);
         };
-        let Some(slot) = self.cores[index]
+        if let Some(slot) = self.cores[index]
             .breakpoints
             .iter()
             .position(|b| *b == Some(pc))
-        else {
-            return Ok(false);
-        };
-        self.with_core(index, |c| {
-            let info = fpb::info(c.memory())?;
-            fpb::clear_comparator(c.memory(), &info, slot as u8)?;
-            let stepped = c.step();
-            fpb::set_comparator(c.memory(), &info, slot as u8, pc)?;
-            stepped
-        })?;
-        Ok(true)
+        {
+            self.with_core(index, |c| {
+                let info = fpb::info(c.memory())?;
+                fpb::clear_comparator(c.memory(), &info, slot as u8)?;
+                let stepped = c.step();
+                fpb::set_comparator(c.memory(), &info, slot as u8, pc)?;
+                stepped
+            })?;
+            return Ok(true);
+        }
+        if let Some(&original) = self.soft_breakpoints.get(&pc) {
+            self.with_core(index, |c| {
+                c.memory().write_bytes(pc, &original.to_le_bytes())?;
+                let stepped = c.step();
+                c.memory().write_bytes(pc, &BKPT.to_le_bytes())?;
+                stepped
+            })?;
+            return Ok(true);
+        }
+        let mut at_pc = [0u8; 2];
+        let read = self
+            .target
+            .memory()
+            .and_then(|mut m| m.read_bytes(pc, &mut at_pc));
+        if read.is_ok() && is_bkpt(u16::from_le_bytes(at_pc)) {
+            self.with_core(index, |c| c.write_core_reg(CoreRegister::Pc, pc as u32 + 2))?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn step(&mut self, core: CoreId) -> Result<CoreState> {
@@ -628,28 +677,138 @@ impl Context {
 
     pub fn breakpoints(&self, core: CoreId) -> Result<Vec<Breakpoint>> {
         let index = self.core_index(core)?;
-        Ok(self.cores[index]
+        let hardware = self.cores[index]
             .breakpoints
             .iter()
             .enumerate()
             .filter_map(|(slot, b)| {
                 b.map(|address| Breakpoint {
                     address,
-                    comparator: slot as u8,
+                    comparator: Some(slot as u8),
                 })
-            })
-            .collect())
+            });
+        let software = self.soft_breakpoints.keys().map(|&address| Breakpoint {
+            address,
+            comparator: None,
+        });
+        Ok(hardware.chain(software).collect())
+    }
+
+    /// Whether a breakpoint at `address` needs to be a software one: the FPB is
+    /// revision 1, which only matches code below `0x2000_0000`, and the address is in RAM.
+    fn needs_soft_breakpoint(&mut self, index: usize, address: u64) -> Result<bool> {
+        if address < 0x2000_0000 || address & 1 != 0 {
+            return Ok(false);
+        }
+        let in_ram =
+            self.target.description().memory.iter().any(|r| {
+                r.kind == MemoryKind::Ram && r.contains(address) && r.contains(address + 1)
+            });
+        if !in_ram {
+            return Ok(false);
+        }
+        let info = self.with_core(index, |c| fpb::info(c.memory()))?;
+        Ok(info.revision == 1)
+    }
+
+    /// Writes a `BKPT` over the instruction at `address` in RAM, keeping the original.
+    fn set_soft_breakpoint(&mut self, address: u64) -> Result<Breakpoint> {
+        let result = self.target.memory().and_then(|mut m| {
+            let mut original = [0u8; 2];
+            m.read_bytes(address, &mut original)?;
+            m.write_bytes(address, &BKPT.to_le_bytes())?;
+            let mut back = [0u8; 2];
+            m.read_bytes(address, &mut back)?;
+            if u16::from_le_bytes(back) != BKPT {
+                m.write_bytes(address, &original)?;
+                return Err(dbg_core::Error::Target(format!(
+                    "the memory at {address:#010x} did not keep the breakpoint instruction"
+                )));
+            }
+            Ok(u16::from_le_bytes(original))
+        });
+        let original = result.map_err(|e| self.fail(e, address, 2))?;
+        self.soft_breakpoints.insert(address, original);
+        Ok(Breakpoint {
+            address,
+            comparator: None,
+        })
+    }
+
+    /// Forgets software breakpoints whose `BKPT` was overwritten, such as by loading a
+    /// new image, so that clearing one later does not write a stale instruction back.
+    fn drop_overwritten_soft_breakpoints(&mut self) {
+        let addresses: Vec<u64> = self.soft_breakpoints.keys().copied().collect();
+        for address in addresses {
+            let mut now = [0u8; 2];
+            let read = self
+                .target
+                .memory()
+                .and_then(|mut m| m.read_bytes(address, &mut now));
+            if read.is_err() || u16::from_le_bytes(now) != BKPT {
+                self.soft_breakpoints.remove(&address);
+            }
+        }
+    }
+
+    /// Shows the original instructions in place of software breakpoints in `data`, read
+    /// from `address`.
+    fn hide_soft_breakpoints(&self, address: u64, data: &mut [u8]) {
+        let len = data.len() as u64;
+        let first = address.saturating_sub(1);
+        for (&at, &original) in self.soft_breakpoints.range(first..address + len) {
+            let bytes = original.to_le_bytes();
+            for (offset, i) in halfword_overlap(address, len, at) {
+                data[offset] = bytes[i];
+            }
+        }
+    }
+
+    /// After `data` was written at `address`, takes the written bytes as the new original
+    /// instructions of software breakpoints there and puts their `BKPT`s back.
+    fn rearm_soft_breakpoints(&mut self, address: u64, data: &[u8]) -> Result<()> {
+        let len = data.len() as u64;
+        let first = address.saturating_sub(1);
+        let hit: Vec<u64> = self
+            .soft_breakpoints
+            .range(first..address + len)
+            .map(|(&at, _)| at)
+            .collect();
+        for at in hit {
+            let mut bytes = self.soft_breakpoints[&at].to_le_bytes();
+            for (offset, i) in halfword_overlap(address, len, at) {
+                bytes[i] = data[offset];
+            }
+            self.soft_breakpoints.insert(at, u16::from_le_bytes(bytes));
+            let result = self
+                .target
+                .memory()
+                .and_then(|mut m| m.write_bytes(at, &BKPT.to_le_bytes()));
+            result.map_err(|e| self.fail(e, at, 2))?;
+        }
+        Ok(())
     }
 
     pub fn set_breakpoint(&mut self, core: CoreId, address: u64) -> Result<Breakpoint> {
         let index = self.core_index(core)?;
+        if self.soft_breakpoints.contains_key(&address) {
+            return Ok(Breakpoint {
+                address,
+                comparator: None,
+            });
+        }
         let slots = &self.cores[index].breakpoints;
         if let Some(slot) = slots.iter().position(|b| *b == Some(address)) {
             return Ok(Breakpoint {
                 address,
-                comparator: slot as u8,
+                comparator: Some(slot as u8),
             });
         }
+        self.check_alive()?;
+        if self.needs_soft_breakpoint(index, address)? {
+            return self.set_soft_breakpoint(address);
+        }
+        let slots = &self.cores[index].breakpoints;
         let slot = slots
             .iter()
             .position(Option::is_none)
@@ -678,12 +837,21 @@ impl Context {
         self.cores[index].breakpoints[slot] = Some(address);
         Ok(Breakpoint {
             address,
-            comparator: slot as u8,
+            comparator: Some(slot as u8),
         })
     }
 
     pub fn clear_breakpoint(&mut self, core: CoreId, address: u64) -> Result<bool> {
         let index = self.core_index(core)?;
+        if let Some(original) = self.soft_breakpoints.remove(&address) {
+            self.check_alive()?;
+            let result = self
+                .target
+                .memory()
+                .and_then(|mut m| m.write_bytes(address, &original.to_le_bytes()));
+            result.map_err(|e| self.fail(e, address, 2))?;
+            return Ok(true);
+        }
         let Some(slot) = self.cores[index]
             .breakpoints
             .iter()
@@ -782,6 +950,7 @@ impl Context {
             .memory()
             .and_then(|mut m| m.read_bytes(address, &mut out));
         result.map_err(|e| self.fail(e, address, len as u64))?;
+        self.hide_soft_breakpoints(address, &mut out);
         Ok(out)
     }
 
@@ -800,7 +969,17 @@ impl Context {
             .memory()
             .and_then(|mut m| m.read_block_u32(address, &mut out));
         match result {
-            Ok(()) => Ok(out),
+            Ok(()) => {
+                if !self.soft_breakpoints.is_empty() {
+                    let mut bytes: Vec<u8> = out.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    self.hide_soft_breakpoints(address, &mut bytes);
+                    let (chunks, _) = bytes.as_chunks::<4>();
+                    for (word, chunk) in out.iter_mut().zip(chunks) {
+                        *word = u32::from_le_bytes(*chunk);
+                    }
+                }
+                Ok(out)
+            }
             Err(dbg_core::Error::Unaligned { .. }) => Err(Error::InvalidArgument(
                 "word reads need a 4-byte aligned address".into(),
             )),
@@ -835,7 +1014,8 @@ impl Context {
             .target
             .memory()
             .and_then(|mut m| m.write_bytes(address, data));
-        result.map_err(|e| self.fail(e, address, data.len() as u64))
+        result.map_err(|e| self.fail(e, address, data.len() as u64))?;
+        self.rearm_soft_breakpoints(address, data)
     }
 
     pub fn write_words(&mut self, address: u64, words: &[u32]) -> Result<()> {
@@ -846,7 +1026,10 @@ impl Context {
             .memory()
             .and_then(|mut m| m.write_block_u32(address, words));
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                self.rearm_soft_breakpoints(address, &bytes)
+            }
             Err(dbg_core::Error::Unaligned { .. }) => Err(Error::InvalidArgument(
                 "word writes need a 4-byte aligned address".into(),
             )),
@@ -941,6 +1124,8 @@ impl Context {
                 &mut report_progress,
             )
         });
+        // The flash routines used RAM, which may have held software breakpoints.
+        self.drop_overwritten_soft_breakpoints();
         // The flash routines changed registers and left the core halted at a breakpoint
         // in RAM; record it as halted on request.
         let observed = self.on_halted(0, Some(HaltReason::Request), false);
@@ -998,6 +1183,7 @@ impl Context {
             done += data.len() as u64;
             report(FlashPhase::Program, done);
         }
+        self.drop_overwritten_soft_breakpoints();
         if options.verify {
             let mut checked = 0;
             for &(address, data) in segments {

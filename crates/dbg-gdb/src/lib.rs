@@ -13,8 +13,10 @@
 //! - A target description with the core, system and floating-point registers of the core,
 //!   and a memory map, so that `load` programs flash through `flash.program` (verified,
 //!   only the sectors the image touches) and breakpoints in flash use hardware comparators.
-//! - Breakpoints (`break`, `hbreak`) on the core's hardware comparators, and watchpoints
-//!   (`watch`, `rwatch`, `awatch`) on its data watchpoint comparators. GDB removes and
+//! - Breakpoints (`break`, `hbreak`) on the core's hardware comparators, except in RAM on
+//!   cores whose comparators cannot reach it (FPB revision 1: the Cortex-M3 and M4), where
+//!   the debug API writes a `BKPT` instruction instead and hides it from memory reads.
+//!   Watchpoints (`watch`, `rwatch`, `awatch`) use the data watchpoint comparators. GDB removes and
 //!   re-inserts breakpoints at every stop; the server only changes the target's
 //!   comparators when the set GDB wants differs when the core next runs.
 //! - Run control: continue, interrupt (Ctrl-C), instruction step, and `run`, which resets

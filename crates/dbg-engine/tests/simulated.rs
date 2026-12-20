@@ -171,11 +171,85 @@ async fn running_out_of_comparators_says_so() {
         matches!(err, Error::NoFreeComparator { total: 6, .. }),
         "{err:?}"
     );
-    let err = session.set_breakpoint(CORE, 0x2000_0000).await.unwrap_err();
+    // RAM is beyond FPB revision 1, so a breakpoint there needs no comparator.
+    let bp = session.set_breakpoint(CORE, 0x2000_0000).await.unwrap();
+    assert_eq!(bp.comparator, None);
+    // Elsewhere above 0x2000_0000 neither works.
+    let err = session.set_breakpoint(CORE, 0x6000_0000).await.unwrap_err();
     assert!(matches!(
         err,
         Error::NoFreeComparator { .. } | Error::InvalidArgument(_)
     ));
+}
+
+#[tokio::test]
+async fn ram_breakpoints_beyond_the_fpb_are_software_and_hidden_from_reads() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let at = 0x2000_0100u64;
+    // `nop; bx lr`
+    sim.sim.lock().poke(at as u32, 0x4770_BF00);
+    let bp = session.set_breakpoint(CORE, at).await.unwrap();
+    assert_eq!(bp.comparator, None);
+    assert_eq!(sim.sim.lock().peek(at as u32), 0x4770_BE00, "BKPT written");
+    assert_eq!(session.breakpoints(CORE).await.unwrap(), [bp]);
+    // Reads see the program, not the breakpoint.
+    assert_eq!(
+        session.read_memory(at - 1, 4).await.unwrap()[1..],
+        [0x00, 0xBF, 0x70]
+    );
+    assert_eq!(session.read_words(at, 1).await.unwrap(), [0x4770_BF00]);
+
+    assert!(sim.sim.lock().execute_to(at as u32));
+    let state = session.wait_for_halt(CORE, WAIT).await.unwrap();
+    assert_eq!(
+        state.halt_reason,
+        Some(HaltReason::Breakpoint { address: at })
+    );
+    // Resuming steps the original instruction, then puts the BKPT back.
+    session.resume(CORE).await.unwrap();
+    assert_eq!(sim.sim.lock().core_register(15), at as u32 + 2);
+    assert_eq!(sim.sim.lock().peek(at as u32), 0x4770_BE00);
+
+    // A write over it changes the instruction the breakpoint keeps, and keeps it armed.
+    session.write_memory(at, vec![0x01, 0x20]).await.unwrap();
+    assert_eq!(sim.sim.lock().peek(at as u32), 0x4770_BE00);
+    assert_eq!(session.read_memory(at, 2).await.unwrap(), [0x01, 0x20]);
+
+    assert!(session.clear_breakpoint(CORE, at).await.unwrap());
+    assert_eq!(
+        sim.sim.lock().peek(at as u32),
+        0x4770_2001,
+        "program restored"
+    );
+    assert!(session.breakpoints(CORE).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn closing_the_session_removes_software_breakpoints() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().poke(0x2000_0200, 0x4770_BF00);
+    session.set_breakpoint(CORE, 0x2000_0202).await.unwrap();
+    assert_eq!(sim.sim.lock().peek(0x2000_0200), 0xBE00_BF00);
+    session.close_and_wait(WAIT).await.unwrap();
+    assert_eq!(sim.sim.lock().peek(0x2000_0200), 0x4770_BF00);
+}
+
+#[tokio::test]
+async fn a_bkpt_in_the_firmware_is_stepped_past() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let at = 0x0800_0600u32;
+    // `bkpt #0xAB` (a semihosting call, say), then `nop`.
+    sim.sim.lock().poke(at, 0xBF00_BEAB);
+    sim.sim.lock().execute_bkpt(at);
+    let state = session.wait_for_halt(CORE, WAIT).await.unwrap();
+    assert_eq!(state.pc, Some(u64::from(at)));
+    // A step would execute the BKPT and halt on it again; it moves past it instead.
+    let stepped = session.step(CORE).await.unwrap();
+    assert_eq!(stepped.pc, Some(u64::from(at) + 2));
+    assert_eq!(stepped.halt_reason, Some(HaltReason::Step));
 }
 
 #[tokio::test]
