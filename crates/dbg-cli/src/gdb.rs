@@ -1,7 +1,7 @@
 //! `dbg gdb`: a GDB server on TCP, through the debug server, so that GDB and the IDEs that
 //! drive it share the target with every other client.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -177,16 +177,39 @@ pub fn run(args: GdbArgs) -> Result<ExitCode, String> {
         let local = listener
             .local_addr()
             .map_err(|e| format!("cannot read the listening address: {e}"))?;
+        // `localhost` names ::1 before 127.0.0.1 on Windows and many other systems, and
+        // GDB tries the addresses in turn: told `localhost:3333`, it would wait for ::1 to
+        // refuse (about two seconds on Windows) on every connection. Listening on both
+        // loopback addresses spares that wait. Best effort: without IPv6, 127.0.0.1 serves.
+        let loopback6 = if args.address == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+            tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, local.port()))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let also = if loopback6.is_some() {
+            format!(" and [::1]:{}", local.port())
+        } else {
+            String::new()
+        };
         eprintln!(
-            "dbg gdb: serving {} of {session} on {local}, as {} ({kind}).",
+            "dbg gdb: serving {} of {session} on {local}{also}, as {} ({kind}).",
             gdb.describe(),
             args.name
         );
         eprintln!(
             "dbg gdb: connect with  arm-none-eabi-gdb firmware.elf -ex \"target extended-remote {local}\""
         );
+        let serve6 = async {
+            match loopback6 {
+                Some(listener) => gdb.serve(listener).await,
+                None => std::future::pending().await,
+            }
+        };
         let served = tokio::select! {
             r = gdb.serve(listener) => r.map_err(|e| format!("GDB server: {e}")),
+            r = serve6 => r.map_err(|e| format!("GDB server on [::1]: {e}")),
             () = stop_signal() => Ok(()),
         };
         gdb.shutdown().await;

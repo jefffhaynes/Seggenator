@@ -215,6 +215,20 @@ pub fn keeps_debug_powered(description: &TargetDescription) -> bool {
     description.family.as_deref() == Some("stm32n6")
 }
 
+/// Whether a reset would close the chip's debug access. On the STM32N6 in development
+/// boot, the boot ROM opens debug once after power-on; a system reset, or the reset line,
+/// closes it again on recent silicon until the board is power-cycled, and a reset would
+/// halt in the boot ROM rather than in the program loaded into RAM anyway. Debuggers
+/// restart such chips' programs from their vector table instead (see ST's "STM32N6 debug
+/// and programming workflows", which has IDEs use no reset at all).
+pub fn resets_close_debug(description: &TargetDescription) -> bool {
+    description.family.as_deref() == Some("stm32n6")
+        || description
+            .name
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("STM32N6"))
+}
+
 /// Reads an ADIv5 access port's `IDR`, treating a fault as "no access port there".
 fn ap_idr<P: Probe>(target: &mut Target<P>, apsel: u8) -> Result<Option<u32>> {
     let dp = target.debug_port();

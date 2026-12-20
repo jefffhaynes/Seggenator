@@ -1,0 +1,235 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+Bench-tests a VS Code Cortex-Debug session against `dbg gdb` on an STM32N6570-DK.
+
+.DESCRIPTION
+Starts a private dbg daemon and `dbg gdb` on the board through its STLINK-V3EC, then runs
+VS Code with the test in vscode/ (as an extension test, in a window of its own with a
+fresh profile). The test starts the Cortex-Debug configuration a person would write,
+with "servertype": "external" and "gdbTarget" pointing at `dbg gdb`, and checks:
+
+  1. The launch (Cortex-Debug's `monitor reset halt`, `load`, `monitor reset halt`, run to
+     main) stops at main. On the N6 the resets start the program again from its vector
+     table instead of resetting the chip, which would close debug access.
+  2. Watches, the variables view and memory reads.
+  3. A line breakpoint in the firmware's loop.
+  4. Pause and continue.
+  5. Step over.
+  6. Cortex-Debug's reset button.
+  7. Stopping the session.
+
+Afterwards the board is left running the bench firmware. Only SRAM is written. Needs VS
+Code with the Cortex-Debug extension (marus25.cortex-debug) installed, and
+arm-none-eabi-gdb.
+
+.PARAMETER Gdb
+arm-none-eabi-gdb for Cortex-Debug. Left out, the first one on PATH. Give the full path
+when an old GDB comes first on PATH; GDB 10 or later is known to work.
+
+.PARAMETER Code
+VS Code's executable (Code.exe on Windows, not code.cmd). Left out, the per-user install.
+
+.PARAMETER Probe
+The ST-LINK to use: its probe id from `dbg call probe.list` or its serial number. Left
+out, the only ST-LINK plugged in.
+
+.PARAMETER Port
+TCP port for `dbg gdb`.
+
+.PARAMETER GdbTarget
+The address Cortex-Debug connects to. Left out, localhost:<Port>, as people write it.
+
+.PARAMETER SpeedKhz
+SWD clock in kHz.
+
+.PARAMETER SkipBuild
+Use the dbg and firmware builds already in place.
+
+.EXAMPLE
+.\bench\stm32n6\vscode.ps1 -SkipBuild -Gdb 'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\13.2 Rel1\bin\arm-none-eabi-gdb.exe'
+#>
+[CmdletBinding()]
+param(
+    [string]$Gdb,
+    [string]$Code,
+    [string]$Probe,
+    [int]$Port = 3333,
+    [string]$GdbTarget,
+    [int]$SpeedKhz = 8000,
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
+try { [Console]::InputEncoding = $OutputEncoding } catch { }
+
+$here = $PSScriptRoot
+$repo = [IO.Path]::GetFullPath([IO.Path]::Combine($here, '..', '..'))
+$onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$exe = if ($onWindows) { '.exe' } else { '' }
+$dbg = [IO.Path]::Combine($repo, 'target', 'release', "dbg$exe")
+$firmwareDir = [IO.Path]::Combine($here, 'firmware')
+$elf = [IO.Path]::Combine($firmwareDir, 'target', 'thumbv8m.main-none-eabihf', 'release', 'n6-rtt-bench')
+$source = [IO.Path]::Combine($firmwareDir, 'src', 'main.rs')
+$testDir = [IO.Path]::Combine($here, 'vscode')
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$logDir = [IO.Path]::Combine($here, 'logs')
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = [IO.Path]::Combine($logDir, "vscode-$stamp.log")
+$journal = [IO.Path]::Combine($logDir, "vscode-journal-$stamp.jsonl")
+$resultsFile = [IO.Path]::Combine($logDir, "vscode-$stamp.json")
+$profileDir = [IO.Path]::Combine($logDir, "vscode-profile-$stamp")
+if (-not $GdbTarget) { $GdbTarget = "localhost:$Port" }
+
+function Write-Log([string]$Text) {
+    Add-Content -Path $log -Value $Text -Encoding UTF8
+}
+
+# Calls one API method through the daemon, as an agent, and returns the answer. An answer
+# with an error throws, with the server's message and hint.
+function Invoke-Dbg([string]$Method, [hashtable]$Params = @{}) {
+    $body = ConvertTo-Json -InputObject $Params -Compress -Depth 10
+    Write-Log ">> dbg call $Method $body"
+    $lines = $body | & $dbg call $Method - --json --as agent
+    $code = $LASTEXITCODE
+    $text = ($lines | Out-String).Trim()
+    if (-not $text) { throw "dbg call $Method printed nothing (exit $code); its error is above" }
+    Write-Log "<< (exit $code) $text"
+    $answer = $text | ConvertFrom-Json
+    if ($answer.PSObject.Properties.Name -contains 'error') {
+        throw "$Method failed: $($answer.error.message)"
+    }
+    $answer
+}
+
+if (-not $Gdb) {
+    $found = Get-Command 'arm-none-eabi-gdb' -ErrorAction SilentlyContinue
+    if (-not $found) { throw 'no arm-none-eabi-gdb on PATH: give one with -Gdb' }
+    $Gdb = $found.Source
+}
+if (-not $Code) {
+    $Code = if ($onWindows) {
+        [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe')
+    } else {
+        '/usr/share/code/code'
+    }
+}
+foreach ($file in @($Gdb, $Code)) {
+    if (-not (Test-Path $file)) { throw "$file is missing: give it with -Gdb or -Code" }
+}
+Write-Log "STM32N6 Cortex-Debug bench, $(Get-Date -Format o)"
+Write-Log "gdb $Gdb; VS Code $Code; target $GdbTarget"
+Write-Host "Log: $log"
+
+if (-not $SkipBuild) {
+    Push-Location $repo
+    try {
+        & cargo build --release -p dbg-cli
+        if ($LASTEXITCODE -ne 0) { throw 'building dbg failed' }
+    } finally { Pop-Location }
+    Push-Location $firmwareDir
+    try {
+        & cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw 'building the bench firmware failed' }
+    } finally { Pop-Location }
+}
+foreach ($file in @($dbg, $elf)) {
+    if (-not (Test-Path $file)) { throw "$file is missing: run without -SkipBuild" }
+}
+
+# A daemon of our own, so an older one left running cannot answer.
+$endpoint = if ($onWindows) { "dbg-vscode-n6-$PID" } else { [IO.Path]::Combine([IO.Path]::GetTempPath(), "dbg-vscode-n6-$PID.sock") }
+$env:DBG_ENDPOINT = $endpoint
+$daemon = Start-Process -FilePath $dbg -ArgumentList @('daemon', '--endpoint', $endpoint, '--journal', $journal) -PassThru `
+    -RedirectStandardOutput ([IO.Path]::Combine($logDir, "vscode-daemon-$stamp.out")) `
+    -RedirectStandardError ([IO.Path]::Combine($logDir, "vscode-daemon-$stamp.err"))
+Start-Sleep -Milliseconds 1500
+
+$server = $null
+$session = $null
+$results = @()
+$serverErr = [IO.Path]::Combine($logDir, "vscode-server-$stamp.err")
+try {
+    $answer = Invoke-Dbg 'probe.list'
+    $candidates = @($answer.probes | Where-Object { $_.kind -eq 'st-link' })
+    if ($Probe) {
+        $candidates = @($candidates | Where-Object { $_.probe -eq $Probe -or $_.serial -eq $Probe -or $_.probe -eq "probe:$Probe" })
+    }
+    if ($candidates.Count -ne 1) { throw "need exactly one ST-LINK, found $($candidates.Count); pick one with -Probe" }
+    $probeId = $candidates[0].probe
+
+    $serverArgs = @('gdb', '--endpoint', $endpoint, '--probe', $probeId, '--image', $elf, '--port', "$Port", '--speed-khz', "$SpeedKhz", '--as', 'app')
+    $server = Start-Process -FilePath $dbg -ArgumentList $serverArgs -PassThru `
+        -RedirectStandardOutput ([IO.Path]::Combine($logDir, "vscode-server-$stamp.out")) -RedirectStandardError $serverErr
+    $deadline = (Get-Date).AddSeconds(20)
+    while (-not ((Test-Path $serverErr) -and ((Get-Content $serverErr -Raw) -match 'serving'))) {
+        if ($server.HasExited) { throw "dbg gdb exited: $(Get-Content $serverErr -Raw)" }
+        if ((Get-Date) -gt $deadline) { throw "dbg gdb is not serving after 20 s" }
+        Start-Sleep -Milliseconds 200
+    }
+    $session = (Invoke-Dbg 'session.status').session
+
+    # VS Code in a window of its own, with a fresh profile, running the test in vscode/.
+    $env:DBG_BENCH_GDB = $Gdb
+    $env:DBG_BENCH_ELF = $elf
+    $env:DBG_BENCH_SOURCE = $source
+    $env:DBG_BENCH_TARGET = $GdbTarget
+    $env:DBG_BENCH_RESULTS = $resultsFile
+    $env:DBG_BENCH_LOG = $log
+    Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+    $codeArgs = @(
+        "--extensionDevelopmentPath=`"$testDir`"",
+        "--extensionTestsPath=`"$([IO.Path]::Combine($testDir, 'run.js'))`"",
+        "--user-data-dir=`"$profileDir`"",
+        '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--new-window',
+        "`"$firmwareDir`""
+    )
+    Write-Host "Running Cortex-Debug in VS Code against $GdbTarget ..."
+    $vscode = Start-Process -FilePath $Code -ArgumentList $codeArgs -PassThru
+    if (-not $vscode.WaitForExit(300000)) {
+        Stop-Process -Id $vscode.Id -ErrorAction SilentlyContinue
+        throw 'VS Code did not finish within 5 minutes'
+    }
+    if (-not (Test-Path $resultsFile)) { throw "the test wrote no results; see $log" }
+    $results = @(Get-Content $resultsFile -Raw | ConvertFrom-Json)
+
+    # What the session left behind, seen from the debug server.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $state = (Invoke-Dbg 'session.status').state.run
+        $was = $state
+        if ($state -eq 'halted') {
+            Invoke-Dbg 'core.resume' | Out-Null
+            $state = (Invoke-Dbg 'session.status').state.run
+        }
+        $first = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
+        Start-Sleep -Milliseconds 300
+        $second = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
+        if ($second -eq $first) { throw "BENCH_COUNTER stayed at $first" }
+        $results += [pscustomobject]@{ Check = 'The firmware runs after the session'; Result = 'PASS'; Ms = $timer.ElapsedMilliseconds; Detail = "Cortex-Debug left the core $was; it runs, BENCH_COUNTER $first then $second" }
+    } catch {
+        $results += [pscustomobject]@{ Check = 'The firmware runs after the session'; Result = 'FAIL'; Ms = $timer.ElapsedMilliseconds; Detail = $_.Exception.Message }
+    }
+} catch {
+    Write-Host "Stopped early: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Log "stopped early: $($_.Exception.Message)"
+    $results += [pscustomobject]@{ Check = 'The run'; Result = 'FAIL'; Ms = 0; Detail = $_.Exception.Message }
+} finally {
+    if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+    if ($session) {
+        try { Invoke-Dbg 'session.close' @{ session = $session } | Out-Null } catch { Write-Log "closing the session: $($_.Exception.Message)" }
+    }
+    Stop-Process -Id $daemon.Id -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+    if (Test-Path $serverErr) { Write-Log "dbg gdb said:`n$((Get-Content $serverErr -Raw))" }
+}
+
+$results | ConvertTo-Json -Depth 4 | Set-Content -Path $resultsFile -Encoding UTF8
+Write-Host ""
+$results | Format-Table -AutoSize -Wrap Check, Result, Ms, Detail | Out-String -Width 200 | Write-Host
+$failed = @($results | Where-Object { $_.Result -eq 'FAIL' }).Count
+$passed = @($results | Where-Object { $_.Result -eq 'PASS' }).Count
+Write-Host "$passed passed, $failed failed. Log: $log"
+if ($failed -gt 0) { exit 1 }
+exit 0

@@ -188,6 +188,18 @@ impl<P: Probe> Target<P> {
         if let Some(hz) = options.clock_hz {
             probe.set_clock(hz)?;
         }
+        let names_stm32n6 = options
+            .chip
+            .as_deref()
+            .and_then(|chip| chip.get(..7))
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("STM32N6"));
+        if options.connect_under_reset && names_stm32n6 {
+            return Err(Error::Target(
+                "connecting under reset would close the STM32N6's debug access until the \
+                 board is power-cycled; attach without a reset instead"
+                    .into(),
+            ));
+        }
         if options.connect_under_reset {
             probe.set_reset(true)?;
         }
