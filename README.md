@@ -203,13 +203,20 @@ arm-none-eabi-gdb firmware.elf -ex "target extended-remote localhost:3333"
 
 GDB gets the core, system and floating-point registers, memory, and a memory map, so
 `load` programs flash through `flash.program`: only the sectors the image touches are
-erased, and the result is verified. `break` and `hbreak` use the core's breakpoint
+erased, and the result is verified. Sections that lie in RAM are written straight to it,
+the way programs run on an STM32N6. `break` and `hbreak` use the core's breakpoint
 comparators; `watch`, `rwatch` and `awatch` use its data watchpoint comparators. Continue,
 Ctrl-C, stepping and `run` (reset and start again) work as usual. The memory map holds
 only the memory the chip's model lists, plus the Cortex-M peripheral and system windows,
 so GDB refuses other addresses and its stack unwinder's stray reads never reach the target; on an STM32N6, one read of an SRAM bank
 that is not powered yet stalls the bus until a power cycle. `set mem
-inaccessible-by-default off` in GDB lifts that. A fault stops with
+inaccessible-by-default off` in GDB lifts that. On an STM32N6, where a reset would close
+debug access until the board is power-cycled, `run` and `monitor reset` do not reset the
+chip: they start the program GDB loaded into RAM again from its vector table, with `VTOR`,
+`MSP` and `PC` from the table, the core's special registers as after a reset, SysTick
+stopped and every interrupt disabled; memory and the other peripherals keep their state.
+`dbg gdb` listens on both `127.0.0.1` and `[::1]`, so GDB and IDEs can be pointed at
+`localhost`. A fault stops with
 SIGSEGV and the debug server's diagnosis (the fault, its cause and the faulting line) is
 printed in GDB's console. `monitor help` lists the monitor commands: `reset [halt|run]`,
 `halt`, `go`, `fault`, `status`, and `call`, which makes any API call, as in
@@ -228,6 +235,11 @@ For VS Code, Cortex-Debug connects to a running `dbg gdb` as an external server:
   "runToEntryPoint": "main"
 }
 ```
+
+On an STM32N6, Cortex-Debug's `monitor reset halt` before and after `load` start the
+program in RAM again instead of resetting the chip. In a Rust
+firmware, watch statics by their path, such as `my_crate::COUNTER`. Cortex-Debug's Live
+Watch opens a second GDB connection, which `dbg gdb` refuses while the first is connected.
 
 GDB's calls are a person's when `dbg gdb` runs at a terminal, and an app's otherwise
 (`--as`). While GDB holds control, agents can still read memory, variables and RTT, but
@@ -285,11 +297,16 @@ is written for off-the-shelf probes but has not yet been run against real hardwa
 our own probe firmware builds on branch `claude/probe-hs-firmware-spike` but has not run
 on a board yet. `dbg list` enumerates real USB devices. RTT, the debug server, `dbg call`,
 `dbg mcp` and `dbg gdb` run end to end against the engine's simulator, including flashing, faults,
-backtraces and variables on a simulated STM32F4 with real firmware symbols.
+backtraces and variables on a simulated STM32F4 with real firmware symbols. On real
+hardware, they have run on an STM32N6570-DK through its on-board ST-LINK-V3
+([bench/stm32n6](bench/stm32n6/)): a session, SRAM reads and writes, run control,
+breakpoints, loading firmware into SRAM, RTT both ways, and `dbg gdb` with GDB 13.2 (`load`,
+`run`, breakpoints, a watchpoint, stepping, a fault and its diagnosis, and a detach that
+leaves the firmware running).
 
 ## Support matrix
 
-What the project covers, as of 20 December 2026, for 46 reasons people reach for a debug probe. The hardware, probe-hs Rev A with the [target adapter](hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 29, 8 fully and 21 in part, with 3 more planned, but only against the simulator: no board has run it yet, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run. [docs/support-matrix.md](docs/support-matrix.md) says what each row takes.
+What the project covers, as of 20 December 2026, for 46 reasons people reach for a debug probe. The hardware, probe-hs Rev A with the [target adapter](hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 29, 8 fully and 21 in part, with 3 more planned, mostly against the simulator: only the STM32N6 bench has run on a board, through the DK's on-board ST-LINK, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run. [docs/support-matrix.md](docs/support-matrix.md) says what each row takes.
 
 - **Hardware.** Yes: the board has the signals and parts. Partly: it works with the limit the row names. No: it needs new hardware.
 - **Software.** Exists: written; host code is tested against the simulator, and probe firmware builds but hasn't run on a board. Partly: some of the row is written. Planned: on the roadmap but not written. Gap: not planned yet.

@@ -314,6 +314,19 @@ pub enum ResetKind {
     Hold,
 }
 
+/// What a reset did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResetReport {
+    /// The session after the reset.
+    pub state: SessionState,
+    /// Set when the chip was not reset but core 0 was started again from the vector table
+    /// at this address, as on the STM32N6, where a reset would close debug access: `VTOR`,
+    /// `MSP` and `PC` come from the table, the core's special registers take their reset
+    /// values, SysTick stops and every interrupt is disabled and cleared. Memory and the
+    /// other peripherals keep their state.
+    pub restarted_from: Option<u64>,
+}
+
 /// A core register, written in JSON as its lowercase name: `r0`, `sp`, `pc`, `xpsr`,
 /// `msp`, `psp`, `primask`, `basepri`, `faultmask`, `control`, `fpscr`, `s0` to `s31`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

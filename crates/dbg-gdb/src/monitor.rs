@@ -5,13 +5,15 @@ use dbg_api::methods::core::{CoreHalt, CoreReset, CoreResume, ResetMode};
 use dbg_api::methods::fault::FaultDiagnose;
 use dbg_api::methods::lease::LeaseStatus;
 use dbg_api::methods::session::SessionStatus;
-use dbg_api::{Api, ApiError, ApiResult, Call};
+use dbg_api::{Addr, Api, ApiError, ApiResult, Call};
 use serde_json::Value;
 
 use crate::Inner;
 
 const HELP: &str = "\
-monitor reset [halt|run|hold]  reset the target; halt (the default) stops it at the reset vector
+monitor reset [halt|run|hold]  reset the target; halt (the default) stops it at the reset vector.
+                               On an STM32N6, which a reset would lock out of debug, the program
+                               GDB loaded into RAM starts again from its vector table instead
 monitor halt                   halt the core
 monitor go                     let the core run (GDB still thinks it is stopped)
 monitor fault                  explain the fault the core is in: cause, faulting line, call stack
@@ -23,8 +25,14 @@ monitor help                   this list
 GDB's own state (registers, stack) is refreshed at the next stop; after `monitor reset`
 use `stepi` or `flushregs` to see the new state.";
 
-/// Runs one monitor command and returns what it prints.
-pub(crate) async fn run(inner: &Inner, command: &str) -> ApiResult<String> {
+/// Runs one monitor command and returns what it prints. `vector_table` is that of the
+/// program GDB loaded into RAM, if it did: `monitor reset` starts it again from there on
+/// chips that cannot be reset.
+pub(crate) async fn run(
+    inner: &Inner,
+    command: &str,
+    vector_table: Option<Addr>,
+) -> ApiResult<String> {
     let command = command.trim();
     let (verb, rest) = command
         .split_once(char::is_whitespace)
@@ -43,7 +51,14 @@ pub(crate) async fn run(inner: &Inner, command: &str) -> ApiResult<String> {
                     )));
                 }
             };
-            Ok(inner.call(CoreReset { session, mode }).await?.summary)
+            Ok(inner
+                .call(CoreReset {
+                    session,
+                    mode,
+                    vector_table,
+                })
+                .await?
+                .summary)
         }
         "halt" => Ok(inner
             .call(CoreHalt {
