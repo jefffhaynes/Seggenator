@@ -71,6 +71,7 @@ enum Command {
     Mark(String, Reply<u64>),
     Trigger(Trigger),
     Tap(usize, Reply<Receiver<Vec<u8>>>),
+    Drain(Reply<()>),
     Stop,
 }
 
@@ -109,6 +110,7 @@ impl RttService {
             .name("rtt-poll".into())
             .spawn(move || {
                 let mut wait = Duration::ZERO;
+                let mut drained = Vec::new();
                 loop {
                     let command = match rx.recv_timeout(wait) {
                         Ok(c) => Some(c),
@@ -135,6 +137,7 @@ impl RttService {
                         Some(Command::Tap(channel, reply)) => {
                             let _ = reply.send(session.tap(channel));
                         }
+                        Some(Command::Drain(reply)) => drained.push(reply),
                         None => {}
                     }
                     if let Some(resets) = hooks.resets.as_mut() {
@@ -155,6 +158,10 @@ impl RttService {
                     s.fired.extend(report.fired);
                     let excess = s.fired.len().saturating_sub(100);
                     s.fired.drain(..excess);
+                    drop(s);
+                    for reply in drained.drain(..) {
+                        let _ = reply.send(());
+                    }
                 }
                 session.detach(&mut mem);
                 shared.lock().unwrap_or_else(|p| p.into_inner()).finished = true;
@@ -203,6 +210,19 @@ impl RttService {
     /// Drops a marker on the timeline and returns its `seq`.
     pub fn mark(&self, text: &str) -> Option<u64> {
         self.ask(|reply| Command::Mark(text.to_owned(), reply))
+    }
+
+    /// Polls the target now and returns once what it had written is in the log, or
+    /// after `timeout`. Use it when the core has just halted, so that the last lines the
+    /// firmware wrote, such as a fault handler's message, are read before anyone looks.
+    /// Returns whether the poll finished in time. Blocks; async callers should use a
+    /// blocking task.
+    pub fn drain(&self, timeout: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        if self.commands.send(Command::Drain(tx)).is_err() {
+            return false;
+        }
+        rx.recv_timeout(timeout).is_ok()
     }
 
     /// Adds a trigger.

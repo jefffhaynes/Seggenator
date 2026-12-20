@@ -168,6 +168,39 @@ impl Server {
 
 impl Api for Server {
     fn call(&self, call: Call) -> BoxFuture<'_, ApiResult<Value>> {
+        let client = call.client.id;
+        Box::pin(async move {
+            let mut answer = self.call_once(call).await;
+            if let Ok(value) = &mut answer {
+                self.hide_own_lease(client, value);
+            }
+            answer
+        })
+    }
+}
+
+impl Server {
+    /// The state block names who controls the session only when that is someone other
+    /// than the caller, so a client that holds the lease is not told that it does.
+    fn hide_own_lease(&self, client: u64, answer: &mut Value) {
+        let Some(state) = answer.get_mut("state").and_then(Value::as_object_mut) else {
+            return;
+        };
+        if !state.contains_key("controlled_by") {
+            return;
+        }
+        let holder = state
+            .get("session")
+            .and_then(|s| serde_json::from_value::<dbg_api::SessionHandle>(s.clone()).ok())
+            .and_then(|h| self.shared.find_session(h))
+            .and_then(|ses| ses.lease_holder());
+        if holder == Some(client) {
+            state.remove("controlled_by");
+        }
+    }
+
+    /// Runs a call once per idempotency key: a repeat gets the first call's answer.
+    fn call_once(&self, call: Call) -> BoxFuture<'_, ApiResult<Value>> {
         let Some(key) = call.meta.idempotency_key.clone() else {
             return self.router.call(call);
         };

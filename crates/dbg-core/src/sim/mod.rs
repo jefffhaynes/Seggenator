@@ -253,6 +253,20 @@ impl SimTarget {
         self.poke(word, value);
     }
 
+    /// Reads a word as a bus master other than the debugger would see it: chip models
+    /// and core registers answer, everything else is plain memory. Reading `DHCSR` clears
+    /// its sticky reset flag, as a debugger read does.
+    pub fn bus_read(&mut self, address: u32) -> u32 {
+        self.mem_read(address & !3)
+    }
+
+    /// Writes a word as a bus master other than the debugger would, such as the
+    /// firmware: chip models and core registers answer, so writing `AIRCR` with
+    /// `SYSRESETREQ` resets the chip; everything else is plain memory.
+    pub fn bus_write(&mut self, address: u32, value: u32) {
+        self.mem_write(address & !3, value);
+    }
+
     /// Whether the simulated core is halted.
     pub fn is_halted(&self) -> bool {
         self.core.halted

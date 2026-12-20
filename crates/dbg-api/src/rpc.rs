@@ -424,6 +424,17 @@ impl Endpoint {
     /// Fails with [`io::ErrorKind::AddrInUse`] if another server already answers here. A
     /// stale socket file left by a server that died is removed.
     pub async fn serve(&self, api: Arc<dyn Api>) -> io::Result<()> {
+        self.serve_with(api, |_| {}).await
+    }
+
+    /// Like [`serve`](Self::serve), calling `gone` with a connection's client id when the
+    /// connection ends, so that the server can release what that client held.
+    pub async fn serve_with(
+        &self,
+        api: Arc<dyn Api>,
+        gone: impl Fn(u64) + Send + Sync + 'static,
+    ) -> io::Result<()> {
+        let gone = Arc::new(gone);
         match self {
             #[cfg(unix)]
             Endpoint::Unix(path) => {
@@ -445,6 +456,7 @@ impl Endpoint {
                 loop {
                     let (stream, _) = listener.accept().await?;
                     let api = api.clone();
+                    let gone = gone.clone();
                     tokio::spawn(async move {
                         let (r, w) = stream.into_split();
                         let id = next_client_id();
@@ -452,6 +464,7 @@ impl Endpoint {
                         if let Err(e) = serve_connection(api, r, w, client).await {
                             tracing::debug!("connection {id} ended: {e}");
                         }
+                        gone(id);
                     });
                 }
             }
@@ -479,6 +492,7 @@ impl Endpoint {
                         .reject_remote_clients(true)
                         .create(name)?;
                     let api = api.clone();
+                    let gone = gone.clone();
                     tokio::spawn(async move {
                         let (r, w) = tokio::io::split(connected);
                         let id = next_client_id();
@@ -486,6 +500,7 @@ impl Endpoint {
                         if let Err(e) = serve_connection(api, r, w, client).await {
                             tracing::debug!("connection {id} ended: {e}");
                         }
+                        gone(id);
                     });
                 }
             }

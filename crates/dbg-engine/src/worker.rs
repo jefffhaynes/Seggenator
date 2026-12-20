@@ -166,10 +166,9 @@ impl Context {
             } else {
                 idle_interval
             };
-            // Poll on time even while jobs keep arriving (RTT reads the target
-            // continuously), so halts are noticed whatever else the session is doing.
-            let due = waiting.saturating_sub(last_poll.elapsed());
-            match jobs.recv_timeout(due) {
+            // Poll on schedule even when jobs keep arriving (an RTT reader sends them
+            // back to back), or halts would go unnoticed while clients are busy.
+            match jobs.recv_timeout(waiting.saturating_sub(last_poll.elapsed())) {
                 Ok(job) => job(&mut self),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,

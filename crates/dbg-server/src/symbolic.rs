@@ -257,3 +257,13 @@ pub(crate) fn brief(value: &Value) -> String {
         text
     }
 }
+
+/// "in motor_step at main.c:53" when the address is in a known function or
+/// line, "at 0x08000120" when it is a bare address.
+pub(crate) fn whereabouts(l: &Location) -> String {
+    if l.function.is_some() || l.file.is_some() {
+        format!("in {l}")
+    } else {
+        format!("at {l}")
+    }
+}

@@ -3934,6 +3934,57 @@
       ],
       "type": "object"
     },
+    "RttChannel": {
+      "description": "One RTT channel.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes moved through it so far.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "format": {
+          "description": "How its bytes are decoded, for up channels: \"text\", \"defmt\", \"cbor\", \"cobs\" or \"hex\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "full": {
+          "description": "Times the buffer was found full, so the firmware may have dropped or waited.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index": {
+          "description": "Channel number within its direction, as rtt.read's `ch:N` and rtt.send's `channel` take it.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The firmware's name for it, such as \"Terminal\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Size of its ring buffer in bytes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "size",
+        "bytes",
+        "full"
+      ],
+      "type": "object"
+    },
     "RttChannelStats": {
       "description": "One channel's activity.",
       "properties": {
@@ -4479,9 +4530,9 @@
           "type": "integer"
         },
         "down_channels": {
-          "description": "Down (host to target) channel names, by number.",
+          "description": "Down (host to target) channels, by number.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/RttChannel"
           },
           "type": "array"
         },
@@ -4492,9 +4543,9 @@
           "type": "integer"
         },
         "up_channels": {
-          "description": "Up (target to host) channel names, by number.",
+          "description": "Up (target to host) channels, by number.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/RttChannel"
           },
           "type": "array"
         },

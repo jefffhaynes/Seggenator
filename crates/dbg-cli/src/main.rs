@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 mod app;
 mod rtt;
+mod server;
 
 use clap::{Parser, Subcommand};
 use dbg_core::discovery::{self, UsbDevice};
@@ -29,17 +30,33 @@ enum Command {
     },
     /// Live RTT on every channel, recorded and searchable.
     Rtt(Box<rtt::RttArgs>),
+    /// Run the debug server, which owns the probes and serves the API to every client.
+    Daemon(server::DaemonArgs),
+    /// Make one API call through the debug server, starting it if needed.
+    Call(server::CallArgs),
+    /// List or answer requests for a person's confirmation.
+    Confirm(server::ConfirmArgs),
+    /// Print the API's JSON schema, or list its methods.
+    Schema(server::SchemaArgs),
+    /// Serve MCP on stdin and stdout for an AI agent, through the debug server.
+    Mcp(server::McpArgs),
     /// Open the debugger's app: console, debug views and probes in a window.
     App(Box<app::AppArgs>),
 }
 
 fn main() -> ExitCode {
+    quiet_broken_pipe();
     let cli = Cli::parse();
     let result = match cli.command {
         Command::List { probes, json } => list(probes, json)
             .map(|()| ExitCode::SUCCESS)
             .map_err(|e| e.to_string()),
         Command::Rtt(args) => rtt::run(*args),
+        Command::Daemon(args) => server::daemon(args),
+        Command::Call(args) => server::call(args),
+        Command::Confirm(args) => server::confirm(args),
+        Command::Schema(args) => server::schema(args),
+        Command::Mcp(args) => server::mcp(args),
         Command::App(args) => app::run(*args),
     };
     match result {
@@ -115,6 +132,19 @@ fn device_json(d: &UsbDevice) -> serde_json::Value {
         "kind": d.known.map(|k| k.kind.as_str()),
         "known_name": d.known.map(|k| k.name),
     })
+}
+
+/// Lets output piped into `head` or `less` end quietly when the reader
+/// closes the pipe. Rust ignores SIGPIPE, so without this every `println!`
+/// after the reader goes away panics with "failed printing to stdout".
+fn quiet_broken_pipe() {
+    #[cfg(unix)]
+    // SAFETY: restoring the default disposition of SIGPIPE at the start of
+    // `main`, before any other thread exists, has no memory-safety
+    // requirements.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
 }
 
 #[cfg(test)]

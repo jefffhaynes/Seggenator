@@ -63,6 +63,7 @@ mod usb;
 mod worker;
 
 pub use blocking::BlockingMemory;
+pub use dbg_core::recording::Recording;
 pub use engine::{Engine, EngineConfig, SessionOptions, Simulator};
 pub use error::{Error, Result};
 pub use image::FlashImage;

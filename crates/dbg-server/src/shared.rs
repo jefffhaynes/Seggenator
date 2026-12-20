@@ -162,6 +162,12 @@ pub(crate) async fn close_session(inner: &Inner, ses: &Arc<Ses>, resume: bool) {
         }
     }
     ses.stop_rtt();
-    ses.engine.close();
     inner.remove_session(ses.handle);
+    if let Err(e) = ses
+        .engine
+        .close_and_wait(std::time::Duration::from_secs(5))
+        .await
+    {
+        tracing::warn!("{} did not release its probe in time: {e}", ses.handle);
+    }
 }

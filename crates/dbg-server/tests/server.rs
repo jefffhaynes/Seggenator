@@ -114,7 +114,15 @@ async fn demo_target_sessions_leases_confirmations_rtt_and_breakpoints() {
     let halted = call(&server, &agent, "core.halt", json!({})).await.unwrap();
     assert_eq!(halted["was_running"], true);
     assert_eq!(halted["state"]["run"], "halted");
-    assert_eq!(halted["state"]["controlled_by"], "test-agent (agent)");
+    // The state block names the controller only to the others.
+    assert!(halted["state"].get("controlled_by").is_none(), "{halted}");
+    let seen = call(&server, &person, "session.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(seen["state"]["controlled_by"], "test-agent (agent)");
+    assert_eq!(seen["rtt"]["up_channels"][0]["index"], 0);
+    assert_eq!(seen["rtt"]["up_channels"][0]["name"], "Terminal");
+    assert_eq!(seen["rtt"]["up_channels"][1]["format"], "cbor");
     let regs = call(
         &server,
         &agent,
@@ -634,4 +642,103 @@ async fn stm32f4_flash_fault_backtrace_and_variables() {
     .await
     .unwrap();
     assert_eq!(journal["entries"].as_array().unwrap().len(), 1, "{journal}");
+}
+
+/// Waits until the session's RTT capture has found the control block.
+async fn wait_for_rtt(server: &Server, who: &Arc<ClientInfo>) {
+    for _ in 0..100 {
+        let status = call(server, who, "session.status", json!({}))
+            .await
+            .unwrap();
+        if status["rtt"]["attached"] == true {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("RTT never attached");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn demo_firmware_faults_halts_logging_and_resets() {
+    let demo = Demo::start(Scenario::Demo);
+    let server = Server::new(demo.engine.clone(), ServerConfig::default());
+    let agent = agent();
+    call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    wait_for_rtt(&server, &agent).await;
+
+    // The firmware's shell faults on request instead of waiting for its twelve seconds.
+    let sent = call(&server, &agent, "rtt.send", json!({"text": "fault"}))
+        .await
+        .unwrap();
+    assert!(sent["summary"].is_string(), "{sent}");
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"fault": true}], "timeout_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "fault", "{ran}");
+    assert_eq!(ran["state"]["run"], "halted");
+    let summary = ran["summary"].as_str().unwrap();
+    assert!(summary.contains("DIVBYZERO"), "{summary}");
+    assert!(summary.contains("at 0x00001a2c"), "{summary}");
+
+    let diagnosis = call(&server, &agent, "fault.diagnose", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(diagnosis["faulted"], true, "{diagnosis}");
+    assert_eq!(diagnosis["next"][0]["method"], "session.load_image");
+    let logged = diagnosis["rtt_tail"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["text"].as_str().unwrap_or("").contains("HardFault"));
+    assert!(logged, "{diagnosis}");
+
+    // A halted core logs nothing.
+    let before = call(&server, &agent, "session.status", json!({}))
+        .await
+        .unwrap()["rtt"]["records"]
+        .clone();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = call(&server, &agent, "session.status", json!({}))
+        .await
+        .unwrap()["rtt"]["records"]
+        .clone();
+    assert_eq!(before, after);
+
+    // Once it runs again, the watchdog resets the chip and the firmware boots.
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"reset": true}], "timeout_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "reset", "{ran}");
+    let ran = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"until": [{"rtt": {"match": "boot"}}], "timeout_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran["stopped_by"], "rtt", "{ran}");
+    let journal = call(&server, &agent, "record.query", json!({"client": "target"}))
+        .await
+        .unwrap();
+    let events: Vec<&str> = journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["method"].as_str())
+        .collect();
+    assert!(events.contains(&"target.fault"), "{events:?}");
+    assert!(events.contains(&"target.reset"), "{events:?}");
 }

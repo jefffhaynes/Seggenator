@@ -15,15 +15,19 @@ path = "src/main.rs"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap.workspace = true
 ctrlc = "3"
+dbg-api.workspace = true
 dbg-core.workspace = true
 dbg-engine.workspace = true
-dbg-api.workspace = true
+dbg-mcp.workspace = true
 dbg-rtt.workspace = true
 dbg-server.workspace = true
 dbg-web.workspace = true
 regex = "1"
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "net"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true

@@ -24,12 +24,12 @@ pub(crate) async fn halt(shared: Shared, _ctx: Ctx, p: CoreHalt) -> ApiResult<Re
     let was_running = !ses.is_halted(core);
     if was_running {
         ses.engine.halt(core).await.map_err(engine_error)?;
+        ses.drain_rtt().await;
     }
     let state = ses.state();
-    let at = state
-        .pc
-        .as_ref()
-        .map_or(String::new(), |l| format!(" at {l}"));
+    let at = state.pc.as_ref().map_or(String::new(), |l| {
+        format!(" {}", crate::symbolic::whereabouts(l))
+    });
     let summary = if was_running {
         format!("Halted core {}{at}.", core.0)
     } else {
@@ -304,17 +304,24 @@ pub(crate) async fn diagnose(
     let faulted = diagnosis.faulted;
     let mut reply = Reply::new(summary, diagnosis).with_state(ses.state());
     if faulted {
-        reply = reply
-            .next(Next::new(
+        reply = if ses.image().is_some() {
+            reply.next(Next::new(
                 "core.backtrace",
                 json!({"session": sid(&ses), "locals": true}),
                 "See the local variables of each frame.",
             ))
-            .next(Next::new(
-                "rtt.query",
-                json!({"session": sid(&ses), "query": "before:last-fault,2s"}),
-                "Read what the firmware logged just before.",
-            ));
+        } else {
+            reply.next(Next::new(
+                "session.load_image",
+                json!({"session": sid(&ses), "path": "<path to firmware.elf>"}),
+                "Load the firmware's ELF to see the faulting function, line and call stack.",
+            ))
+        };
+        reply = reply.next(Next::new(
+            "rtt.query",
+            json!({"session": sid(&ses), "query": "before:last-fault,2s"}),
+            "Read what the firmware logged just before.",
+        ));
     }
     Ok(reply)
 }

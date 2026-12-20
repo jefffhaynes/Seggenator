@@ -119,7 +119,9 @@ async fn handle(shared: &Shared, event: engine::Event) {
             let at = location(pc);
             let reason_api =
                 halt_reason(&reason, |a| ses.as_ref().and_then(|s| s.breakpoint_at(a)));
-            let place = at.as_ref().map_or(String::new(), |l| format!(" at {l}"));
+            let place = at.as_ref().map_or(String::new(), |l| {
+                format!(" {}", crate::symbolic::whereabouts(l))
+            });
             let (kind, summary) = match &reason {
                 engine::HaltReason::Fault { fault } => (
                     EventKind::Fault,

@@ -41,6 +41,7 @@ pub(crate) async fn diagnose(
     if !ses.is_halted(core) {
         return Err(ses.must_halt(core, "fault diagnosis"));
     }
+    ses.drain_rtt().await;
     let report = ses
         .engine
         .diagnose_fault(core)
@@ -137,7 +138,7 @@ pub(crate) async fn diagnose(
             s.push_str(&format!(": {}", what.join("; ")));
         }
         if let Some(l) = &location {
-            s.push_str(&format!(", in {l}"));
+            s.push_str(&format!(", {}", crate::symbolic::whereabouts(l)));
         }
         if let Some(caller) = frames.get(1) {
             s.push_str(&format!(", called from {}", caller.location));
