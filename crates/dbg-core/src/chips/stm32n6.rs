@@ -6,15 +6,20 @@
 //! that reaches the Cortex-M55, and an AXI-AP (2) on the system bus.
 //!
 //! Debug works only while the chip is in development boot (BOOT1 high), where the boot
-//! ROM opens debug and waits. A system reset closes debug again on recent silicon, and
-//! so does powering the debug domain down, so tools attach without resetting, leave the
-//! debug domain powered when they detach (see
+//! ROM opens debug and waits. A system reset closes debug again on recent silicon, so
+//! tools attach without resetting, leave the debug domain powered when they detach (see
 //! [`keeps_debug_powered`](super::keeps_debug_powered)) and load programs into SRAM. Code runs from SRAM or
 //! from external flash on XSPI2, which needs an external-flash loader this family does
 //! not provide: [`flash_driver`](super::flash_driver) has none for it.
 //!
 //! Addresses are the secure aliases, which a core in development boot runs in. The
 //! non-secure aliases of the SRAMs sit 0x1000_0000 lower.
+//!
+//! The memory map lists only the RAM that works from power-on: the TCMs and AXISRAM1 and
+//! 2. AXISRAM3 to 6, the AHB SRAMs and the backup SRAM need their power or clocks turned
+//! on first (RAMCFG, RCC, PWR), and a debugger access to unpowered SRAM can stall the bus
+//! so that every later access faults until a power cycle. Leaving them out keeps RTT's
+//! search for its control block, and any other walk over the map, away from them.
 
 use super::Identity;
 use crate::adi::DpRegister;
@@ -36,9 +41,9 @@ pub const CORE_AP: u8 = 1;
 /// What an STM32N6 that answers on its debug port but faults every access-port transfer
 /// means, and what to do about it.
 pub const DEBUG_CLOSED: &str = "the STM32N6 answers on its debug port but refuses access \
-     to its core, so its debug access is closed: set BOOT1 high and BOOT0 low (development \
-     boot) and power-cycle the board. On recent silicon a reset, or a debugger that powered \
-     the debug domain down when it disconnected, closes it again";
+     to its core: its debug access is closed, or its bus is stuck after an access to \
+     memory that was powered off. Set BOOT1 high and BOOT0 low (development boot) and \
+     power-cycle the board; on recent silicon a reset closes debug access again";
 
 /// Recognises an STM32N6 from the debug port's `TARGETID`. Debug ports older than DPv2
 /// have no `TARGETID` and are not STM32N6s.
@@ -64,27 +69,12 @@ fn describe() -> Identity {
     const KIB: u64 = 1024;
     let ram =
         |name: &str, start: u64, size: u64| MemoryRegion::new(name, MemoryKind::Ram, start, size);
-    let mut memory = vec![
+    let memory = vec![
         ram("ITCM", 0x1000_0000, 64 * KIB),
         MemoryRegion::new("Boot ROM", MemoryKind::Rom, 0x1800_0000, 128 * KIB),
         ram("DTCM", 0x3000_0000, 128 * KIB),
         ram("AXISRAM1", 0x3400_0000, 1024 * KIB),
         ram("AXISRAM2", 0x3410_0000, 1024 * KIB),
-    ];
-    for (i, start) in [0x3420_0000u64, 0x3427_0000, 0x342E_0000, 0x3435_0000]
-        .into_iter()
-        .enumerate()
-    {
-        memory.push(ram(
-            &format!("AXISRAM{} (off until powered up in RAMCFG)", i + 3),
-            start,
-            448 * KIB,
-        ));
-    }
-    memory.extend([
-        ram("AHBSRAM1", 0x3800_0000, 16 * KIB),
-        ram("AHBSRAM2", 0x3800_4000, 16 * KIB),
-        ram("Backup SRAM", 0x3C00_0000, 8 * KIB),
         MemoryRegion::new(
             "Peripherals (non-secure 0x4000_0000, secure 0x5000_0000)",
             MemoryKind::Peripheral,
@@ -103,7 +93,7 @@ fn describe() -> Identity {
             0xE000_0000,
             0x2000_0000,
         ),
-    ]);
+    ];
     let bsec = |start: u64| GuardedRange {
         start,
         size: 4 * KIB,
@@ -134,6 +124,17 @@ mod tests {
         assert!(!is_stm32n6(0x0450_0041));
         // Same part number from another designer (the RP2040's).
         assert!(!is_stm32n6(0x0486_0927));
+    }
+
+    #[test]
+    fn only_ram_that_works_from_power_on_is_listed() {
+        let ram: Vec<String> = describe()
+            .memory
+            .into_iter()
+            .filter(|r| r.kind == MemoryKind::Ram)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(ram, ["ITCM", "DTCM", "AXISRAM1", "AXISRAM2"]);
     }
 
     #[test]

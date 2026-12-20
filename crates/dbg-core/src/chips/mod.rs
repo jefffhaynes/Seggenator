@@ -172,9 +172,10 @@ pub(crate) fn explain_core_fault<P: Probe>(target: &mut Target<P>, error: Error)
     }
 }
 
-/// Whether detaching should leave the debug domain powered. On the STM32N6, powering it
-/// down closes the debug access the boot ROM opened, and every later attach faults until
-/// the board is power-cycled.
+/// Whether detaching should leave the debug domain powered. On the STM32N6, the debug
+/// access the boot ROM opened in development boot does not survive a reset and may not
+/// survive the debug domain powering down, after which every attach faults until the
+/// board is power-cycled; leaving it powered keeps the next attach working.
 pub fn keeps_debug_powered(description: &TargetDescription) -> bool {
     description.family.as_deref() == Some("stm32n6")
 }

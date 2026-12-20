@@ -251,7 +251,8 @@ try {
     if (-not $listed) { throw 'no probe to test' }
 
     $opened = Test-Step 'A session opens and finds an STM32N6' {
-        $answer = Invoke-Dbg 'session.open' @{ probe = $probeId; speed_khz = $SpeedKhz; connect = 'attach' }
+        # With the ELF, RTT finds its control block by symbol instead of searching RAM.
+        $answer = Invoke-Dbg 'session.open' @{ probe = $probeId; speed_khz = $SpeedKhz; connect = 'attach'; image = $elf }
         $script:session = $answer.session
         Assert ($answer.chip.name -eq 'STM32N6') "the chip was identified as $($answer.chip.name)"
         Assert ([string]$answer.chip.core -match 'M55') "the core is $($answer.chip.core), not a Cortex-M55"
