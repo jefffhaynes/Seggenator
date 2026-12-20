@@ -10,8 +10,13 @@
 //! - [`stm32n6`]: STM32N6, from the debug port's `TARGETID`, with its core behind access
 //!   port 1; SRAM only, as its external flash needs a loader.
 //!
-//! A chip no family recognises gets the architectural Cortex-M memory map and no flash
-//! driver.
+//! Chips outside these families can be described from outside, typically from a
+//! CMSIS-Pack read by `dbg-pack`: a [`ChipDefinition`] gives the memory map and the
+//! vendor's flash algorithms, which [`flash_driver`] runs through
+//! [`crate::flash::cmsis::CmsisFlash`].
+//!
+//! A chip no family recognises and nothing describes gets the architectural Cortex-M
+//! memory map and no flash driver.
 
 pub mod nrf52;
 pub mod rp2040;
@@ -21,6 +26,7 @@ pub mod stm32n6;
 use dbg_proto::Ack;
 
 use crate::adi::{ApAddress, DebugPort, DpIdr};
+use crate::flash::cmsis::{CmsisFlash, CmsisFlashRegion};
 use crate::flash::{FlashDriver, Workspace};
 use crate::target::{
     CoreAccess, GuardedRange, MemoryKind, MemoryRegion, Target, TargetDescription,
@@ -43,6 +49,35 @@ pub struct Identity {
     pub memory: Vec<MemoryRegion>,
     /// Irreversible ranges.
     pub guarded: Vec<GuardedRange>,
+    /// CMSIS flash algorithms, for chips described by a [`ChipDefinition`].
+    pub flash_algorithms: Vec<CmsisFlashRegion>,
+    /// Where a [`ChipDefinition`] came from.
+    pub source: Option<String>,
+}
+
+/// A chip described from outside the built-in families, such as from a CMSIS-Pack's
+/// device description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChipDefinition {
+    /// Chip name, such as `STM32L476RGTx`.
+    pub name: String,
+    /// Silicon vendor.
+    pub vendor: Option<String>,
+    /// The core the chip should have, such as `Cortex-M4`, as [`CpuId::core`] names it;
+    /// attaching fails if the core answers as another. `None` skips the check.
+    ///
+    /// [`CpuId::core`]: crate::cortex_m::CpuId::core
+    pub core: Option<String>,
+    /// The ADIv5 access port in front of the core, when the description names one.
+    pub access_port: Option<u8>,
+    /// The memory map. Flash regions need an erase size to be programmed.
+    pub memory: Vec<MemoryRegion>,
+    /// Ranges whose writes cannot be undone.
+    pub guarded: Vec<GuardedRange>,
+    /// Flash algorithms for the flash regions.
+    pub flash_algorithms: Vec<CmsisFlashRegion>,
+    /// Where the description came from, such as `CMSIS-Pack Keil.STM32L4xx_DFP 3.1.0`.
+    pub source: String,
 }
 
 /// Connects to the debug port: the classic JTAG-to-SWD switch first, then the dormant
@@ -247,6 +282,33 @@ fn identify_family<P: Probe>(target: &mut Target<P>, family: &str) -> Result<Opt
     }
 }
 
+/// The identity a [`ChipDefinition`] gives, once the core is checked against it.
+pub fn identify_defined<P: Probe>(
+    target: &Target<P>,
+    definition: &ChipDefinition,
+) -> Result<Identity> {
+    let found = target.description().cores.first().map(|c| c.core_type);
+    if let (Some(expected), Some(found)) = (definition.core.as_deref(), found)
+        && found != "Cortex-M"
+        && !expected.eq_ignore_ascii_case(found)
+    {
+        return Err(Error::Target(format!(
+            "{} has a {expected} core ({}), but the target's core answers as a {found}; \
+             check the chip name",
+            definition.name, definition.source
+        )));
+    }
+    Ok(Identity {
+        name: definition.name.clone(),
+        family: None,
+        vendor: definition.vendor.clone(),
+        memory: definition.memory.clone(),
+        guarded: definition.guarded.clone(),
+        flash_algorithms: definition.flash_algorithms.clone(),
+        source: Some(definition.source.clone()),
+    })
+}
+
 /// Reads a word, treating a bus fault as "nothing there": the sticky error is cleared
 /// and the result is `None`.
 pub(crate) fn try_read<P: Probe>(target: &mut Target<P>, address: u32) -> Result<Option<u32>> {
@@ -262,9 +324,18 @@ pub(crate) fn try_read<P: Probe>(target: &mut Target<P>, address: u32) -> Result
     }
 }
 
-/// A flash driver for the described chip, if its family has one. Drivers use the first
-/// 8 KiB of RAM at `0x2000_0000` (see [`Workspace`]).
+/// A flash driver for the described chip, if its family has one or the description
+/// carries CMSIS flash algorithms. Family drivers use the first 8 KiB of RAM at
+/// `0x2000_0000` (see [`Workspace`]); CMSIS algorithms use the RAM their description
+/// gives them.
 pub fn flash_driver(description: &TargetDescription) -> Option<Box<dyn FlashDriver>> {
+    if description.family.is_none() && !description.flash_algorithms.is_empty() {
+        // An algorithm that does not fit its RAM is reported when flashing starts.
+        return Some(match CmsisFlash::new(&description.flash_algorithms) {
+            Ok(driver) => Box::new(driver),
+            Err(e) => Box::new(Unusable(e.to_string())),
+        });
+    }
     let ram = description.memory.iter().find(|r| {
         r.kind == MemoryKind::Ram && r.start == 0x2000_0000 && r.size >= u64::from(Workspace::SIZE)
     })?;
@@ -289,6 +360,46 @@ pub fn flash_driver(description: &TargetDescription) -> Option<Box<dyn FlashDriv
         ))),
         "rp2040" => Some(Box::new(rp2040::Rp2040Flash::new(workspace))),
         _ => None,
+    }
+}
+
+/// A flash driver that fails with the reason no usable driver could be made.
+#[derive(Debug)]
+struct Unusable(String);
+
+impl FlashDriver for Unusable {
+    fn write_unit(&self) -> u32 {
+        4
+    }
+
+    fn max_program_len(&self) -> u32 {
+        4
+    }
+
+    fn begin(&mut self, _mem: &mut dyn crate::MemoryAccess) -> Result<()> {
+        Err(Error::Flash(self.0.clone()))
+    }
+
+    fn erase(
+        &mut self,
+        _mem: &mut dyn crate::MemoryAccess,
+        _address: u32,
+        _len: u32,
+    ) -> Result<()> {
+        Err(Error::Flash(self.0.clone()))
+    }
+
+    fn program(
+        &mut self,
+        _mem: &mut dyn crate::MemoryAccess,
+        _address: u32,
+        _data: &[u8],
+    ) -> Result<()> {
+        Err(Error::Flash(self.0.clone()))
+    }
+
+    fn end(&mut self, _mem: &mut dyn crate::MemoryAccess) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -325,5 +436,7 @@ pub fn generic<P: Probe>(target: &Target<P>) -> Identity {
             MemoryRegion::new("System", MemoryKind::Peripheral, 0xE000_0000, 0x2000_0000),
         ],
         guarded: Vec::new(),
+        flash_algorithms: Vec::new(),
+        source: None,
     }
 }

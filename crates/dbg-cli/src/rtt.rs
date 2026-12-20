@@ -105,14 +105,20 @@ enum RttCommand {
 #[derive(Clone, Debug, Args)]
 struct TargetArgs {
     /// Use a simulated board running demo firmware instead of a probe.
-    #[arg(long, conflicts_with_all = ["probe", "chip", "connect_under_reset"])]
+    #[arg(long, conflicts_with_all = ["probe", "chip", "pack", "connect_under_reset"])]
     sim: bool,
     /// Probe: its id, serial number, or a unique part of either. Default: the only probe.
     #[arg(long)]
     probe: Option<String>,
-    /// Chip name, such as nRF52840, instead of detection.
+    /// Chip name, such as nRF52840 or STM32L476RG, instead of detection. Chips outside
+    /// the built-in families are looked up in CMSIS-Packs: those given with --pack, then
+    /// those installed in the CMSIS pack root.
     #[arg(long)]
     chip: Option<String>,
+    /// A CMSIS-Pack describing the chip: a .pack file, an unpacked pack, a .pdsc file,
+    /// or a directory of packs (repeatable).
+    #[arg(long, value_name = "PATH")]
+    pack: Vec<PathBuf>,
     /// Hold reset while connecting, for firmware that turns off the debug pins.
     #[arg(long)]
     connect_under_reset: bool,
@@ -472,6 +478,7 @@ fn open_target(
     let probe = pick_probe(&probes, args.probe.as_deref())?;
     let options = SessionOptions {
         chip: args.chip.clone(),
+        packs: args.pack.clone(),
         connect_under_reset: args.connect_under_reset,
         halt: false,
         // A viewer must not change how the firmware behaves: let its fault handlers run

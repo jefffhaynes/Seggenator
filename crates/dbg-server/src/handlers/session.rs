@@ -6,7 +6,9 @@ use std::sync::Arc;
 use dbg_api::api::Ctx;
 use dbg_api::error::{ApiError, ApiResult, ErrorKind};
 use dbg_api::handle::ProbeHandle;
-use dbg_api::methods::chip::{ChipDetail, ChipInfo, CoreInfo, DebugFeatures, MemoryRegion};
+use dbg_api::methods::chip::{
+    ChipDetail, ChipInfo, ChipMatch, ChipMatches, ChipSearch, CoreInfo, DebugFeatures, MemoryRegion,
+};
 use dbg_api::methods::probe::{ProbeInfo, ProbeList, Probes};
 use dbg_api::methods::session::{
     ConnectMode, ImageInfo, SessionClose, SessionClosed, SessionInfo, SessionList,
@@ -230,6 +232,12 @@ pub(crate) async fn open(
     }
     let options = engine::SessionOptions {
         chip: p.chip.clone(),
+        packs: p
+            .pack
+            .iter()
+            .map(PathBuf::from)
+            .chain(shared.config.packs.iter().cloned())
+            .collect(),
         clock_hz: p.speed_khz.map(|k| k * 1000),
         connect_under_reset: p.connect == ConnectMode::ResetHalt,
         halt: p.connect != ConnectMode::Attach,
@@ -490,6 +498,10 @@ pub(crate) async fn chip(shared: Shared, _ctx: Ctx, p: ChipInfo) -> ApiResult<Re
         debug.breakpoints,
         debug.watchpoints
     );
+    let summary = match &target.source {
+        Some(source) => format!("{summary} Described by {source}."),
+        None => summary,
+    };
     Ok(Reply::new(
         summary,
         ChipDetail {
@@ -498,7 +510,117 @@ pub(crate) async fn chip(shared: Shared, _ctx: Ctx, p: ChipInfo) -> ApiResult<Re
             cores,
             memory,
             debug,
+            source: target.source.clone(),
         },
     )
     .with_state(ses.state()))
+}
+
+/// The most chips chip.search lists when the call does not say.
+const SEARCH_LIMIT: u32 = 20;
+
+/// The chips that the CMSIS-Packs on this machine describe, by name.
+pub(crate) async fn search(
+    shared: Shared,
+    _ctx: Ctx,
+    p: ChipSearch,
+) -> ApiResult<Reply<ChipMatches>> {
+    let limit = p.limit.unwrap_or(SEARCH_LIMIT).clamp(1, 500) as usize;
+    let mut places: Vec<PathBuf> = Vec::new();
+    if let Some(pack) = &p.pack {
+        let path = PathBuf::from(pack);
+        if !path.exists() {
+            return Err(ApiError::new(
+                ErrorKind::InvalidParams,
+                format!("pack {pack}: there is no such file or directory on the server's machine"),
+            ));
+        }
+        places.push(path);
+    }
+    places.extend(shared.config.packs.iter().cloned());
+    places.extend(engine::packs::pack_root());
+    let mut library = engine::packs::Library::new();
+    for place in &places {
+        library.add(place.clone());
+    }
+    let query = p.query.trim().to_owned();
+    let lookup = query.clone();
+    let (mut found, missing) = blocking(move || {
+        let found = library.search(&lookup, limit + 1);
+        // A search that finds nothing borrows the lookup's advice on which pack to install.
+        let missing = if found.is_empty() && !lookup.is_empty() {
+            match library.find(&lookup) {
+                Err(engine::packs::Error::NotFound(message)) => Some(message),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok((found, missing))
+    })
+    .await?;
+    let truncated = found.len() > limit;
+    found.truncate(limit);
+    let chips: Vec<ChipMatch> = found
+        .into_iter()
+        .map(|d| ChipMatch {
+            name: d.name,
+            vendor: d.vendor,
+            family: d.family,
+            cores: d.cores,
+            flash: d.flash,
+            ram: d.ram,
+            pack: d.pack,
+        })
+        .collect();
+    let built_in = engine::built_in_family(&query);
+    let mut summary = match chips.len() {
+        0 => match missing {
+            Some(message) => format!("{}.", capitalise(&message)),
+            None => format!("No chip in the CMSIS-Packs matches \"{query}\"."),
+        },
+        n => format!(
+            "{}{} chip{} match \"{query}\": {}{}.",
+            if truncated { "The first " } else { "" },
+            n,
+            if n == 1 { "" } else { "s" },
+            chips
+                .iter()
+                .take(8)
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            if n > 8 { ", ..." } else { "" }
+        ),
+    };
+    if let Some(family) = built_in {
+        summary.push_str(&format!(" {family} chips are built in and need no pack."));
+    }
+    let mut reply = Reply::new(
+        summary,
+        ChipMatches {
+            chips: chips.clone(),
+            truncated,
+            searched: places.iter().map(|p| p.display().to_string()).collect(),
+        },
+    );
+    if let Some(first) = chips.first() {
+        reply = reply.next(Next::new(
+            "session.open",
+            match &p.pack {
+                Some(pack) => json!({"chip": first.name, "pack": pack}),
+                None => json!({"chip": first.name}),
+            },
+            "Open a session on this chip.",
+        ));
+    }
+    Ok(reply)
+}
+
+fn capitalise(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }

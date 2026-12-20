@@ -7,9 +7,12 @@
 
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use crate::adi::{ApAddress, DebugPort, DpIdr, MemAp};
-use crate::chips;
+use crate::chips::{self, ChipDefinition};
 use crate::cortex_m::{Arch, CortexM, CpuId, VectorCatch, dwt, fpb};
+use crate::flash::cmsis::CmsisFlashRegion;
 use crate::memory::MemoryAccess;
 use crate::{Error, Probe, Result};
 
@@ -135,6 +138,12 @@ pub struct TargetDescription {
     pub memory: Vec<MemoryRegion>,
     /// Ranges whose writes are irreversible.
     pub guarded: Vec<GuardedRange>,
+    /// CMSIS flash algorithms that program the flash, for chips described by a
+    /// CMSIS-Pack rather than a built-in family.
+    pub flash_algorithms: Vec<CmsisFlashRegion>,
+    /// Where the description came from when not from a built-in family, such as
+    /// `CMSIS-Pack Keil.STM32F4xx_DFP 3.0.0`.
+    pub source: Option<String>,
 }
 
 /// Options for [`Target::attach`].
@@ -144,6 +153,10 @@ pub struct AttachOptions {
     pub clock_hz: Option<u32>,
     /// Chip name to use instead of detection, such as `nRF52840`.
     pub chip: Option<String>,
+    /// A description of the chip from outside the built-in families, such as one read
+    /// from a CMSIS-Pack. It takes the place of identification: the chip is only checked
+    /// to have the core the description names.
+    pub definition: Option<Arc<ChipDefinition>>,
     /// Hold the reset line while connecting, for targets whose firmware disables the debug
     /// pins or sleeps too deeply to attach.
     pub connect_under_reset: bool,
@@ -186,21 +199,29 @@ impl<P: Probe> Target<P> {
                 cores: Vec::new(),
                 memory: Vec::new(),
                 guarded: Vec::new(),
+                flash_algorithms: Vec::new(),
+                source: None,
             },
             selected,
         };
-        if let Err(e) = target.find_cores(options.chip.as_deref()) {
+        let definition = options.definition.as_deref();
+        if let Err(e) = target.find_cores(options.chip.as_deref(), definition) {
             return Err(chips::explain_core_fault(&mut target, e));
         }
         if options.connect_under_reset {
             target.release_reset_halted()?;
         }
-        let identity = chips::identify(&mut target, options.chip.as_deref())?;
+        let identity = match definition {
+            Some(definition) => chips::identify_defined(&target, definition)?,
+            None => chips::identify(&mut target, options.chip.as_deref())?,
+        };
         target.description.name = identity.name;
         target.description.family = identity.family;
         target.description.vendor = identity.vendor;
         target.description.memory = identity.memory;
         target.description.guarded = identity.guarded;
+        target.description.flash_algorithms = identity.flash_algorithms;
+        target.description.source = identity.source;
         target.description.memory.sort_by_key(|region| region.start);
         Ok(target)
     }
@@ -310,8 +331,20 @@ impl<P: Probe> Target<P> {
     }
 
     /// Finds the cores and describes each, into the description.
-    fn find_cores(&mut self, chip: Option<&str>) -> Result<()> {
-        let layout = chips::core_layout(self, chip)?;
+    fn find_cores(
+        &mut self,
+        chip: Option<&str>,
+        definition: Option<&ChipDefinition>,
+    ) -> Result<()> {
+        let layout = match definition.and_then(|d| d.access_port) {
+            Some(apsel) if self.selected.is_none() && self.description.dpidr.version() < 3 => {
+                vec![CoreAccess {
+                    ap: ApAddress::V1(apsel),
+                    targetsel: None,
+                }]
+            }
+            _ => chips::core_layout(self, chip)?,
+        };
         for (index, access) in layout.into_iter().enumerate() {
             let core = self.describe_core(index, access)?;
             self.description.cores.push(core);

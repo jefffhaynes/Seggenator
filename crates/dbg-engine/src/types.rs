@@ -203,6 +203,9 @@ pub struct TargetInfo {
     pub memory: Vec<MemoryRegion>,
     /// Ranges whose writes are irreversible.
     pub guarded: Vec<GuardedRange>,
+    /// Where the description came from when not from a built-in family, such as
+    /// `CMSIS-Pack Keil.STM32L4xx_DFP 3.1.0`.
+    pub source: Option<String>,
 }
 
 /// Whether a core is running.

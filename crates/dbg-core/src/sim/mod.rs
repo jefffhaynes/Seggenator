@@ -14,7 +14,12 @@
 //!   - [`RunMode::FreeRun`] leaves the core running until something halts it: a halt
 //!     request, or a test calling [`SimTarget::execute_to`] (which honours FPB
 //!     breakpoints) or [`SimTarget::raise_fault`] (which honours vector catch).
-//! - A single step advances PC by 2.
+//!   - [`RunMode::Execute`] runs the code at PC with an ARMv6-M interpreter
+//!     until a `BKPT` instruction or an FPB breakpoint halts the core, or an
+//!     instruction faults. A fault is taken as a HardFault: with its vector catch set
+//!     the core halts on the handler, otherwise it locks up. Each such run is recorded
+//!     in [`SimTarget::calls`]. Tests of real flash algorithms use this.
+//! - A single step advances PC by 2, or runs one instruction in [`RunMode::Execute`].
 //! - `DFSR` records why the core halted, FPB and DWT registers report six code
 //!   comparators and four watchpoint comparators, and `MVFR0` reports an FPU, as a
 //!   Cortex-M4F would.
@@ -47,6 +52,7 @@ use crate::probe::{Probe, Transport};
 use crate::{Error, Result};
 
 pub mod chips;
+mod thumb;
 
 use chips::CoreConfig;
 pub use chips::{Nrf52Sim, Rp2040Sim, SimChip, SimFlash, Stm32F4Sim, XipState};
@@ -89,7 +95,17 @@ pub enum RunMode {
     CallReturn,
     /// Resuming leaves the core running until a halt request or a test event.
     FreeRun,
+    /// Resuming runs the code at PC, instruction by instruction, until a breakpoint or a
+    /// fault, or until [`EXECUTE_BUDGET`] instructions have run (the core then keeps
+    /// running until a halt request).
+    Execute,
 }
+
+/// Most instructions one resume runs in [`RunMode::Execute`].
+pub const EXECUTE_BUDGET: u64 = 20_000_000;
+
+/// `HFSR.FORCED`: a fault escalated to HardFault.
+const HFSR_FORCED: u32 = 1 << 30;
 
 /// How natively run code ended.
 #[derive(Clone, Copy, Debug)]
@@ -607,20 +623,32 @@ impl SimTarget {
             }
             self.core.halted = true;
         } else if was_halted && step {
-            self.core.regs[15] = self.core.regs[15].wrapping_add(2);
-            self.core.dfsr |= dfsr::HALTED;
+            if self.run_mode == RunMode::Execute {
+                self.core.halted = false;
+                let stop = self.execute(1);
+                self.after_execute(stop);
+                if !self.core.halted && !self.core.locked_up {
+                    self.core.halted = true;
+                    self.core.dfsr |= dfsr::HALTED;
+                }
+            } else {
+                self.core.regs[15] = self.core.regs[15].wrapping_add(2);
+                self.core.dfsr |= dfsr::HALTED;
+            }
         } else if was_halted {
             let known = self.run_known_code();
             if known.is_none() && self.run_mode == RunMode::FreeRun {
                 self.core.halted = false;
                 return;
             }
-            let mut regs = [0; 16];
-            regs.copy_from_slice(&self.core.regs[..16]);
-            self.calls.push(SimCall {
-                regs,
-                xpsr: self.core.regs[16],
-            });
+            if known.is_none() && self.run_mode == RunMode::Execute {
+                self.record_call();
+                self.core.halted = false;
+                let stop = self.execute(EXECUTE_BUDGET);
+                self.after_execute(stop);
+                return;
+            }
+            self.record_call();
             match known.unwrap_or(Outcome::Returned(self.call_result)) {
                 Outcome::Returned(r0) => {
                     self.core.regs[0] = r0;
@@ -629,6 +657,31 @@ impl SimTarget {
                 }
                 Outcome::Hung => self.core.halted = false,
             }
+        }
+    }
+
+    /// Records the registers of a call that resuming the core starts.
+    fn record_call(&mut self) {
+        let mut regs = [0; 16];
+        regs.copy_from_slice(&self.core.regs[..16]);
+        self.calls.push(SimCall {
+            regs,
+            xpsr: self.core.regs[16],
+        });
+    }
+
+    /// Updates the core's state after the interpreter stopped.
+    fn after_execute(&mut self, stop: thumb::Stop) {
+        match stop {
+            thumb::Stop::Breakpoint => self.enter_debug(dfsr::BKPT),
+            thumb::Stop::Fault { pc, cfsr } => {
+                self.raise_fault(3, pc, cfsr, HFSR_FORCED);
+                if !self.core.halted {
+                    // The simulator does not run fault handlers.
+                    self.core.locked_up = true;
+                }
+            }
+            thumb::Stop::Budget => {}
         }
     }
 

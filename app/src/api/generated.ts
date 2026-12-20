@@ -170,6 +170,8 @@ export type ChipDetailReply = {
   name: string;
   /** Calls that would likely help next, most useful first. Callers may ignore them. */
   next?: Next[];
+  /** Where the chip's description came from when it is not one the server knows itself, such as "CMSIS-Pack Keil.STM32L4xx_DFP 2.7.0". */
+  source?: string | null;
   /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
   state?: State | null;
   /** One or two plain sentences saying what happened, for people and agents alike. */
@@ -182,6 +184,54 @@ export type ChipDetailReply = {
 export type ChipInfo = {
   /** The session. May be left out when exactly one session is open. */
   session?: SessionHandle | null;
+};
+
+/** A chip a CMSIS-Pack describes. */
+export type ChipMatch = {
+  /** Cores, such as "Cortex-M4". A multi-core chip lists each as "Pname: core"; open one with a chip of "name:Pname". */
+  cores: string[];
+  /** Family, such as "STM32L4 Series". */
+  family: string;
+  /** Bytes of flash the pack's flash algorithms program. */
+  flash: number;
+  /** The name to pass as session.open's chip. */
+  name: string;
+  /** The pack, as "Vendor.Name version". */
+  pack: string;
+  /** Bytes of RAM. */
+  ram: number;
+  /** Silicon vendor. */
+  vendor: string;
+};
+
+/**
+ * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
+ *
+ * On the wire the method's fields sit beside `summary`, `state` and `next` in one object.
+ */
+export type ChipMatchesReply = {
+  /** The chips, by name. */
+  chips: ChipMatch[];
+  /** Calls that would likely help next, most useful first. Callers may ignore them. */
+  next?: Next[];
+  /** Where packs were looked for, in order: this call's pack, the server's packs, then the CMSIS pack root. */
+  searched: string[];
+  /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
+  state?: State | null;
+  /** One or two plain sentences saying what happened, for people and agents alike. */
+  summary: string;
+  /** Whether more chips matched than were listed. */
+  truncated: boolean;
+};
+
+/** Find chips by name in the CMSIS-Packs on the server's machine, for session.open's chip. Chips of the built-in families (STM32F4, STM32N6, nRF52 and RP2040) need no pack; any other Cortex-M chip needs its vendor's device family pack, installed in the CMSIS pack root or given as pack. */
+export type ChipSearch = {
+  /** The most chips to list. Defaults to 20. */
+  limit?: number | null;
+  /** A CMSIS-Pack to search first: a .pack or .pdsc file, an unpacked pack, or a directory of packs, on the server's machine. */
+  pack?: string | null;
+  /** Part of a chip name, such as "STM32L476" or "nrf5340". Case does not matter. */
+  query: string;
 };
 
 /** The chip, in brief. chip.info has the detail. */
@@ -1640,12 +1690,14 @@ export type SessionLoadImage = {
 
 /** Attach to the target behind a probe and open a session on it. Returns the session handle that every other call takes, plus the chip and the target's state. Opening is non-invasive by default: the core keeps running. If a session is already open on the probe, this returns it instead of opening a second one, so several clients share it. */
 export type SessionOpen = {
-  /** Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected from its debug registers. */
+  /** Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names. */
   chip?: string | null;
   /** How to connect: "attach" leaves the core running, "halt" halts it where it is, "reset_halt" resets it and halts at the reset vector. */
   connect?: ConnectMode;
   /** Path of the firmware ELF, for symbols and source lines. Can also be set later with session.load_image. */
   image?: string | null;
+  /** A CMSIS-Pack describing the chip: a .pack or .pdsc file, an unpacked pack, or a directory of packs, on the server's machine. Searched before the server's own packs and those installed in the CMSIS pack root. */
+  pack?: string | null;
   /** Probe from probe.list. May be left out when exactly one probe is plugged in. */
   probe?: ProbeHandle | null;
   /** SWD/JTAG clock in kHz. Left out, the probe's default is used. */
@@ -2002,6 +2054,8 @@ export interface Methods {
   "session.load_image": { params: SessionLoadImage; result: ImageInfoReply };
   /** Cores, memory map, flash and debug features. Tier: observe. */
   "chip.info": { params: ChipInfo; result: ChipDetailReply };
+  /** Find chip names in CMSIS-Packs for session.open. Tier: observe. */
+  "chip.search": { params: ChipSearch; result: ChipMatchesReply };
   /** Halt a core. Tier: control. */
   "core.halt": { params: CoreHalt; result: HaltedReply };
   /** Resume a halted core. Tier: control. */
@@ -2088,6 +2142,7 @@ export const METHOD_INFO: Record<MethodName, { tier: Tier; summary: string; idem
   "session.status": { tier: "observe", summary: "Run state, PC, halt reason, image, breakpoints, RTT.", idempotent: true },
   "session.load_image": { tier: "observe", summary: "Load an ELF for symbols and lines, without flashing.", idempotent: false },
   "chip.info": { tier: "observe", summary: "Cores, memory map, flash and debug features.", idempotent: true },
+  "chip.search": { tier: "observe", summary: "Find chip names in CMSIS-Packs for session.open.", idempotent: true },
   "core.halt": { tier: "control", summary: "Halt a core.", idempotent: true },
   "core.resume": { tier: "control", summary: "Resume a halted core.", idempotent: true },
   "core.step": { tier: "control", summary: "Step by instruction or source line.", idempotent: false },

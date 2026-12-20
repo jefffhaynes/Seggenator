@@ -41,6 +41,7 @@ pub(crate) fn router(shared: Shared) -> Router<Shared> {
         .route::<m_session::SessionStatus, _, _>(session::status)
         .route::<m_session::SessionLoadImage, _, _>(session::load_image)
         .route::<chip::ChipInfo, _, _>(session::chip)
+        .route::<chip::ChipSearch, _, _>(session::search)
         .route::<m_core::CoreHalt, _, _>(core::halt)
         .route::<m_core::CoreResume, _, _>(core::resume)
         .route::<m_core::CoreStep, _, _>(core::step)
@@ -108,6 +109,7 @@ const QUIET: &[&str] = &[
     "sym.lookup",
     "sym.source",
     "chip.info",
+    "chip.search",
     "mem.read",
     "var.inspect",
     "core.registers",

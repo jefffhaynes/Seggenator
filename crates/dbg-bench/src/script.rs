@@ -36,6 +36,7 @@ impl Attach {
     pub fn session_options(&self, record: Option<PathBuf>) -> SessionOptions {
         SessionOptions {
             chip: self.chip.clone(),
+            packs: Vec::new(),
             clock_hz: self.clock_hz,
             connect_under_reset: self.connect_under_reset,
             halt: self.halt,

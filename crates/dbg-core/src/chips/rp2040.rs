@@ -86,6 +86,8 @@ fn describe() -> Identity {
             ),
         ],
         guarded: Vec::new(),
+        flash_algorithms: Vec::new(),
+        source: None,
     }
 }
 
