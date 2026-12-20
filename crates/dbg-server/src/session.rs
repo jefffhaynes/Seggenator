@@ -1,0 +1,418 @@
+//! One open session: the engine session plus what the server keeps beside it, such as the
+//! firmware image, breakpoints, the lease and RTT capture.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use dbg_api::client::{ClientInfo, ClientKind};
+use dbg_api::error::{ApiError, ApiResult, ErrorKind};
+use dbg_api::handle::{BreakpointHandle, ProbeHandle, SessionHandle};
+use dbg_api::methods::breakpoint::BreakpointInfo;
+use dbg_api::methods::lease::LeaseInfo;
+use dbg_api::methods::session::{ChipSummary, RttStatus};
+use dbg_api::reply::Next;
+use dbg_api::state::{CoreState, ImageStatus, Location, RunState, State};
+use dbg_engine as engine;
+use dbg_rtt::RttLog;
+use dbg_rtt::service::RttService;
+use serde_json::json;
+
+use crate::convert::{halt_reason, run_state};
+use crate::image::Image;
+
+/// A breakpoint the server set.
+#[derive(Clone, Debug)]
+pub(crate) struct Bp {
+    pub handle: BreakpointHandle,
+    pub address: u64,
+    pub location: Location,
+    /// What the client asked for, such as "main.c:48".
+    pub requested: String,
+    /// Stop only when this holds, such as "speed > 100".
+    pub condition: Option<String>,
+    /// Stop only from this hit on.
+    pub hit_count: Option<u32>,
+    pub hits: u32,
+    /// Set by the server for a step or a run, not by a client; not listed.
+    pub temporary: bool,
+}
+
+impl Bp {
+    pub fn info(&self) -> BreakpointInfo {
+        BreakpointInfo {
+            breakpoint: self.handle,
+            location: self.location.clone(),
+            requested: self.requested.clone(),
+            condition: self.condition.clone(),
+            hit_count: self.hit_count,
+            hits: self.hits,
+        }
+    }
+}
+
+struct Lease {
+    holder: Arc<ClientInfo>,
+    last_used: Instant,
+}
+
+/// One open session.
+pub(crate) struct Ses {
+    pub handle: SessionHandle,
+    pub probe: ProbeHandle,
+    pub engine: engine::Session,
+    image: RwLock<Option<Arc<Image>>>,
+    image_status: Mutex<ImageStatus>,
+    rtt: Mutex<Option<RttService>>,
+    /// Every RTT record of the session, across restarts of the capture.
+    pub rtt_log: RttLog,
+    pub breakpoints: Mutex<Vec<Bp>>,
+    lease: Mutex<Option<Lease>>,
+    clients: Mutex<BTreeMap<u64, String>>,
+    /// Held across multi-step run control (source steps, run_until) so that two of them
+    /// never interleave on one core.
+    pub control: tokio::sync::Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Ses {
+    pub fn new(engine: engine::Session) -> Ses {
+        Ses {
+            handle: SessionHandle(engine.id().0),
+            probe: ProbeHandle::new(engine.probe().id.0.clone()),
+            engine,
+            image: RwLock::new(None),
+            image_status: Mutex::new(ImageStatus::None),
+            rtt: Mutex::new(None),
+            rtt_log: RttLog::new(),
+            breakpoints: Mutex::new(Vec::new()),
+            lease: Mutex::new(None),
+            clients: Mutex::new(BTreeMap::new()),
+            control: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    // The firmware image.
+
+    pub fn image(&self) -> Option<Arc<Image>> {
+        self.image.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The image, or an error that says how to load one.
+    pub fn require_image(&self, purpose: &str) -> ApiResult<Arc<Image>> {
+        self.image().ok_or_else(|| {
+            ApiError::new(
+                ErrorKind::NoImage,
+                format!("{} has no firmware image loaded, which {purpose} needs", self.handle),
+            )
+            .hint("Load the firmware's ELF file (built with debug information) with session.load_image.")
+            .next(Next::new(
+                "session.load_image",
+                json!({"session": self.handle, "path": "<path to firmware.elf>"}),
+                "Load the ELF the target runs.",
+            ))
+        })
+    }
+
+    pub fn set_image(&self, image: Arc<Image>, status: ImageStatus) {
+        *self.image.write().unwrap_or_else(|p| p.into_inner()) = Some(image);
+        *lock(&self.image_status) = status;
+    }
+
+    pub fn image_status(&self) -> ImageStatus {
+        *lock(&self.image_status)
+    }
+
+    /// An address with its function and source line, when an image is loaded.
+    pub fn location(&self, address: u64) -> Location {
+        match self.image() {
+            Some(image) => image.location(address),
+            None => Location::address(address),
+        }
+    }
+
+    /// What a value points into, such as "g_motor+4" or "motor_step+0x12".
+    pub fn points_to(&self, value: u64) -> Option<String> {
+        let image = self.image()?;
+        if value < 0x100 {
+            return None;
+        }
+        image.symbols.symbolize(value)
+    }
+
+    // The target.
+
+    pub fn chip(&self) -> ChipSummary {
+        let target = self.engine.target();
+        ChipSummary {
+            name: target.chip.clone(),
+            core: target
+                .cores
+                .first()
+                .map(|c| c.core_type.clone())
+                .unwrap_or_default(),
+            cores: target.cores.len() as u8,
+        }
+    }
+
+    /// A core of the target, by index; core 0 when left out.
+    pub fn core(&self, core: Option<u8>) -> ApiResult<engine::CoreId> {
+        let index = core.unwrap_or(0);
+        let count = self.engine.target().cores.len();
+        if usize::from(index) >= count.max(1) {
+            return Err(ApiError::invalid_params(format!(
+                "{} has {count} core{}; core {index} does not exist",
+                self.chip().name,
+                if count == 1 { "" } else { "s" }
+            ))
+            .hint("Cores are numbered from 0; leave `core` out for core 0."));
+        }
+        Ok(engine::CoreId(index))
+    }
+
+    /// The run state of a core, from the engine's latest poll.
+    pub fn core_state(&self, core: engine::CoreId) -> Option<engine::CoreState> {
+        self.engine.state().cores.into_iter().find(|c| c.id == core)
+    }
+
+    pub fn is_halted(&self, core: engine::CoreId) -> bool {
+        self.core_state(core)
+            .is_some_and(|c| matches!(c.run, engine::RunState::Halted | engine::RunState::LockedUp))
+    }
+
+    /// An error saying a core must be halted first, with the call that does it.
+    pub fn must_halt(&self, core: engine::CoreId, purpose: &str) -> ApiError {
+        ApiError::new(
+            ErrorKind::NotHalted,
+            format!("core {} is running; {purpose} needs it halted", core.0),
+        )
+        .hint("Halt it with core.halt, or stop it where you want with core.run_until or a breakpoint.")
+        .next(Next::new(
+            "core.halt",
+            json!({"session": self.handle, "core": core.0}),
+            "Halt the core, then repeat the call.",
+        ))
+    }
+
+    /// The state block every answer about this session carries.
+    pub fn state(&self) -> State {
+        let s = self.engine.state();
+        let attached = s.attached && self.engine.is_open();
+        let mut cores = s.cores.iter();
+        let first = cores.next();
+        let run = first.map_or(
+            if attached {
+                RunState::Unknown
+            } else {
+                RunState::Detached
+            },
+            |c| run_state(c.run, attached),
+        );
+        let mut state = State::new(self.handle, run);
+        if let Some(c) = first {
+            state.pc = c.pc.map(|pc| self.location(pc));
+            if matches!(run, RunState::Halted | RunState::LockedUp) {
+                state.halt_reason = c
+                    .halt_reason
+                    .as_ref()
+                    .map(|r| halt_reason(r, |a| self.breakpoint_at(a)));
+            }
+        }
+        state.vtref_v = s.target_voltage_mv.map(|mv| f32::from(mv) / 1000.0);
+        state.image = Some(self.image_status());
+        state.controlled_by = lock(&self.lease).as_ref().map(|l| l.holder.label());
+        state.other_cores = cores
+            .map(|c| CoreState {
+                core: c.id.0,
+                run: run_state(c.run, attached),
+                pc: c.pc.map(|pc| self.location(pc)),
+            })
+            .collect();
+        state
+    }
+
+    // Breakpoints.
+
+    /// The client breakpoint at an address, if any.
+    pub fn breakpoint_at(&self, address: u64) -> Option<BreakpointHandle> {
+        lock(&self.breakpoints)
+            .iter()
+            .find(|b| b.address == address && !b.temporary)
+            .map(|b| b.handle)
+    }
+
+    /// Client breakpoints, oldest first.
+    pub fn breakpoint_infos(&self) -> Vec<BreakpointInfo> {
+        lock(&self.breakpoints)
+            .iter()
+            .filter(|b| !b.temporary)
+            .map(Bp::info)
+            .collect()
+    }
+
+    // Clients and the lease.
+
+    /// Notes that a client used the session.
+    pub fn touch_client(&self, client: &ClientInfo) {
+        lock(&self.clients).insert(client.id, client.label());
+    }
+
+    pub fn clients(&self) -> Vec<String> {
+        lock(&self.clients).values().cloned().collect()
+    }
+
+    pub fn forget_client(&self, client: u64) {
+        lock(&self.clients).remove(&client);
+    }
+
+    /// Gives the lease to `client` if it may have it, renewing it if it already does.
+    /// Returns a sentence when control changed hands.
+    pub fn claim(&self, client: &Arc<ClientInfo>, idle: Duration) -> ApiResult<Option<String>> {
+        let mut lease = lock(&self.lease);
+        let take = |lease: &mut Option<Lease>| {
+            *lease = Some(Lease {
+                holder: client.clone(),
+                last_used: Instant::now(),
+            });
+        };
+        match lease.as_mut() {
+            None => {
+                take(&mut lease);
+                Ok(Some(format!("{} took control of {}", client.label(), self.handle)))
+            }
+            Some(l) if l.holder.id == client.id => {
+                l.last_used = Instant::now();
+                Ok(None)
+            }
+            Some(l) if l.last_used.elapsed() >= idle => {
+                let before = format!(
+                    "{} took control of {} from {}, idle for {} s",
+                    client.label(),
+                    self.handle,
+                    l.holder.label(),
+                    l.last_used.elapsed().as_secs()
+                );
+                take(&mut lease);
+                Ok(Some(before))
+            }
+            Some(l) if client.kind == ClientKind::Person && l.holder.kind != ClientKind::Person => {
+                let before = format!(
+                    "{} took control of {} from {}",
+                    client.label(),
+                    self.handle,
+                    l.holder.label()
+                );
+                take(&mut lease);
+                Ok(Some(before))
+            }
+            Some(l) => Err(ApiError::new(
+                ErrorKind::LeaseHeld,
+                format!(
+                    "{} is controlled by {}, active {} s ago",
+                    self.handle,
+                    l.holder.label(),
+                    l.last_used.elapsed().as_secs()
+                ),
+            )
+            .hint(format!(
+                "Reading still works. Control passes to the next caller once the holder has been idle for {} s; a person can take it at any time.",
+                idle.as_secs()
+            ))
+            .next(Next::new(
+                "lease.status",
+                json!({"session": self.handle}),
+                "See who holds it and how long it has been idle.",
+            ))),
+        }
+    }
+
+    /// Releases the lease if `client` holds it. Returns whether it did.
+    pub fn release(&self, client: u64) -> bool {
+        let mut lease = lock(&self.lease);
+        if lease.as_ref().is_some_and(|l| l.holder.id == client) {
+            *lease = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn lease_info(&self, client: &ClientInfo) -> LeaseInfo {
+        let lease = lock(&self.lease);
+        LeaseInfo {
+            session: self.handle,
+            holder: lease.as_ref().map(|l| l.holder.label()),
+            holder_kind: lease.as_ref().map(|l| l.holder.kind),
+            yours: lease.as_ref().is_some_and(|l| l.holder.id == client.id),
+            idle_s: lease
+                .as_ref()
+                .map(|l| (l.last_used.elapsed().as_secs_f64() * 10.0).round() / 10.0),
+        }
+    }
+
+    // RTT.
+
+    /// Starts (or restarts) RTT capture, using the image to find the control block and
+    /// decode defmt when one is loaded. Records go on in the same log.
+    pub fn start_rtt(&self) {
+        self.stop_rtt();
+        let image = self.image();
+        let firmware = image.as_ref().and_then(|i| i.firmware.clone());
+        let locate = dbg_rtt::engine::locate(self.engine.target(), firmware.as_deref());
+        let mut config = dbg_rtt::SessionConfig::new(locate);
+        config.firmware = firmware;
+        config.source = Some(self.handle.to_string());
+        let service = dbg_rtt::engine::start(&self.engine, config, self.rtt_log.clone());
+        *lock(&self.rtt) = Some(service);
+    }
+
+    /// Stops RTT capture; the log stays readable.
+    pub fn stop_rtt(&self) {
+        let service = lock(&self.rtt).take();
+        if let Some(service) = service {
+            service.stop();
+        }
+    }
+
+    /// Runs `f` on the RTT service, if capture is running.
+    pub fn with_rtt<R>(&self, f: impl FnOnce(&RttService) -> R) -> Option<R> {
+        lock(&self.rtt).as_ref().map(f)
+    }
+
+    pub fn rtt_status(&self) -> Option<RttStatus> {
+        let status = self.with_rtt(RttService::status)?;
+        let name = |c: &dbg_rtt::session::ChannelStatus| match &c.name {
+            Some(n) if !n.is_empty() => format!("{} ({n})", c.index),
+            _ => c.index.to_string(),
+        };
+        let up = status
+            .channels
+            .iter()
+            .filter(|c| c.direction == dbg_rtt::layout::Direction::Up)
+            .map(name)
+            .collect();
+        let down = status
+            .channels
+            .iter()
+            .filter(|c| c.direction == dbg_rtt::layout::Direction::Down)
+            .map(name)
+            .collect();
+        let next = self.rtt_log.next_seq();
+        Some(RttStatus {
+            attached: status.attached,
+            waiting_for: status.waiting_for,
+            up_channels: up,
+            down_channels: down,
+            records: self.rtt_log.len() as u64,
+            cursor: next.saturating_sub(1),
+        })
+    }
+}
+
+impl Drop for Ses {
+    fn drop(&mut self) {
+        self.stop_rtt();
+    }
+}

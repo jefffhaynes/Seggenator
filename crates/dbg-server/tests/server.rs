@@ -1,0 +1,637 @@
+//! The server end to end on simulated targets: sessions, leases, confirmations, the
+//! journal, RTT, breakpoints and run_until on the demo target; flashing, faults,
+//! backtraces and variables on a simulated STM32F407 running the dbg-sym test firmware.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dbg_api::{Api, ApiResult, Call, ClientInfo, ClientKind, ErrorKind};
+use dbg_engine::sim::{SimChip, SimTarget, Stm32F4Sim};
+use dbg_engine::{Engine, EngineConfig};
+use dbg_server::sim::{Demo, Scenario};
+use dbg_server::{Server, ServerConfig};
+use serde_json::{Value, json};
+
+async fn call(
+    server: &Server,
+    who: &Arc<ClientInfo>,
+    method: &str,
+    params: Value,
+) -> ApiResult<Value> {
+    server.call(Call::json(who.clone(), method, params)?).await
+}
+
+fn agent() -> Arc<ClientInfo> {
+    Arc::new(ClientInfo::new(1, "test-agent", ClientKind::Agent))
+}
+
+fn person() -> Arc<ClientInfo> {
+    Arc::new(ClientInfo::new(2, "jeff", ClientKind::Person))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn demo_target_sessions_leases_confirmations_rtt_and_breakpoints() {
+    let demo = Demo::start(Scenario::Steady);
+    let server = Server::new(demo.engine.clone(), ServerConfig::default());
+    let (agent, person) = (agent(), person());
+
+    let d = call(&server, &agent, "api.describe", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        d["methods"].as_array().unwrap().len(),
+        dbg_api::registry::METHODS.len()
+    );
+    assert_eq!(server.methods().len(), dbg_api::registry::METHODS.len());
+
+    let probes = call(&server, &agent, "probe.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(probes["probes"].as_array().unwrap().len(), 1, "{probes}");
+    assert_eq!(probes["next"][0]["method"], "session.open");
+
+    let e = call(&server, &agent, "core.halt", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotFound);
+    assert_eq!(e.next[0].method, "session.open");
+
+    let opened = call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(opened["opened"], true, "{opened}");
+    assert_eq!(opened["session"], "ses:1");
+    assert_eq!(opened["state"]["run"], "running");
+    let joined = call(&server, &person, "session.open", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(joined["opened"], false);
+    assert_eq!(joined["session"], "ses:1");
+
+    // RTT: the demo firmware logs; capture finds the control block by scanning RAM.
+    let mut status = Value::Null;
+    for _ in 0..50 {
+        status = call(&server, &agent, "session.status", json!({}))
+            .await
+            .unwrap();
+        if status["rtt"]["attached"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status["rtt"]["attached"], true, "{status}");
+    let mut got = Value::Null;
+    for _ in 0..20 {
+        let r = call(
+            &server,
+            &agent,
+            "rtt.read",
+            json!({"cursor": 0, "filter": "ch:0", "wait_ms": 500}),
+        )
+        .await
+        .unwrap();
+        if !r["lines"].as_array().unwrap().is_empty() {
+            got = r;
+            break;
+        }
+    }
+    assert!(
+        got["lines"].as_array().is_some_and(|l| !l.is_empty()),
+        "no RTT lines"
+    );
+    assert_eq!(got["next"][0]["method"], "rtt.read");
+    let recent = call(&server, &agent, "rtt.read", json!({"max_lines": 3}))
+        .await
+        .unwrap();
+    assert!(recent["lines"].as_array().unwrap().len() <= 3);
+    let activity = call(&server, &agent, "rtt.summary", json!({}))
+        .await
+        .unwrap();
+    assert!(activity["records"].as_u64().unwrap() > 0, "{activity}");
+
+    // Control takes the lease; a person takes it over; reading works for everyone.
+    let halted = call(&server, &agent, "core.halt", json!({})).await.unwrap();
+    assert_eq!(halted["was_running"], true);
+    assert_eq!(halted["state"]["run"], "halted");
+    assert_eq!(halted["state"]["controlled_by"], "test-agent (agent)");
+    let regs = call(
+        &server,
+        &agent,
+        "core.registers",
+        json!({"names": ["pc", "SP"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(regs["registers"].as_array().unwrap().len(), 2);
+    call(&server, &person, "core.resume", json!({}))
+        .await
+        .unwrap();
+    let e = call(&server, &agent, "core.halt", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::LeaseHeld, "{e:?}");
+    assert!(e.message.contains("jeff (person)"), "{}", e.message);
+    assert_eq!(e.next[0].method, "lease.status");
+    call(
+        &server,
+        &agent,
+        "mem.read",
+        json!({"address": "0x20000000", "length": 16}),
+    )
+    .await
+    .unwrap();
+    let lease = call(&server, &agent, "lease.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(lease["holder"], "jeff (person)");
+    assert_eq!(lease["yours"], false);
+    call(&server, &person, "lease.release", json!({}))
+        .await
+        .unwrap();
+    call(&server, &agent, "core.halt", json!({})).await.unwrap();
+
+    // RAM writes are checked by reading back.
+    let w = call(
+        &server,
+        &agent,
+        "mem.write",
+        json!({"address": "0x2001f000", "hex": "01020304"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w["verified"], true, "{w}");
+    let r = call(
+        &server,
+        &agent,
+        "mem.read",
+        json!({"address": "0x2001f000", "length": 4, "format": "words"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r["words"][0], "0x04030201");
+    let e = call(
+        &server,
+        &agent,
+        "mem.write",
+        json!({"address": "0x100", "hex": "00"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        e.kind,
+        ErrorKind::Unsupported,
+        "flash is not written by mem.write"
+    );
+
+    // A write to option bytes needs a person's confirmation, which only a person gives.
+    let params = json!({"address": "0x1fffc000", "hex": "aa"});
+    let e = call(&server, &agent, "mem.write", params.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::ConfirmationRequired, "{e:?}");
+    let cfm = e.details.as_ref().unwrap()["confirmation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pending = call(&server, &person, "confirm.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(pending["pending"].as_array().unwrap().len(), 1);
+    let e = call(
+        &server,
+        &agent,
+        "confirm.grant",
+        json!({"confirmation": cfm}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::PolicyDenied);
+    let granted = call(
+        &server,
+        &person,
+        "confirm.grant",
+        json!({"confirmation": cfm}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(granted["granted"], true);
+    let mut confirmed = params.clone();
+    confirmed["_meta"] = json!({"confirmation": cfm});
+    let w = call(&server, &agent, "mem.write", confirmed.clone())
+        .await
+        .unwrap();
+    assert_eq!(w["length"], 1);
+    let e = call(&server, &agent, "mem.write", confirmed)
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("already used"), "{}", e.message);
+
+    // A breakpoint by address, and run_until stopping at it.
+    let bp = call(
+        &server,
+        &agent,
+        "breakpoint.set",
+        json!({"location": "0x00000200"}),
+    )
+    .await
+    .unwrap();
+    let handle = bp["breakpoint"].as_str().unwrap().to_owned();
+    assert_eq!(bp["next"][0]["method"], "core.run_until");
+    let runner = {
+        let server = server.clone();
+        let agent = agent.clone();
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            call(
+                &server,
+                &agent,
+                "core.run_until",
+                json!({"until": [{"breakpoint": handle}], "timeout_ms": 5000}),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(demo.simulator.sim.lock().execute_to(0x200));
+    let outcome = runner.await.unwrap().unwrap();
+    assert_eq!(outcome["stopped_by"], "breakpoint", "{outcome}");
+    assert_eq!(outcome["condition"], 0);
+    assert_eq!(outcome["state"]["halt_reason"]["breakpoint"], handle);
+    let list = call(&server, &agent, "breakpoint.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["breakpoints"][0]["hits"], 1);
+
+    // A run that times out, halting.
+    let timed = call(
+        &server,
+        &agent,
+        "core.run_until",
+        json!({"timeout_ms": 200, "on_timeout": "halt"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(timed["stopped_by"], "timeout");
+    assert_eq!(timed["state"]["run"], "halted");
+    let cleared = call(&server, &agent, "breakpoint.clear", json!({"all": true}))
+        .await
+        .unwrap();
+    assert_eq!(cleared["cleared"].as_array().unwrap().len(), 1);
+
+    // Instruction steps.
+    let pc0 = call(&server, &agent, "core.registers", json!({"names": ["pc"]}))
+        .await
+        .unwrap()["registers"][0]["value"]
+        .clone();
+    let stepped = call(
+        &server,
+        &agent,
+        "core.step",
+        json!({"mode": "instruction", "count": 3}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stepped["steps"], 3);
+    assert_ne!(stepped["to"]["address"], pc0);
+    let e = call(&server, &agent, "core.step", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NoImage, "source steps need an image");
+
+    // Events and the journal.
+    let ev = call(
+        &server,
+        &agent,
+        "events.wait",
+        json!({"after": 0, "kinds": ["lease"], "timeout_ms": 100}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        ev["event"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("took control"),
+        "{ev}"
+    );
+    let journal = call(
+        &server,
+        &person,
+        "record.query",
+        json!({"client": "test-agent", "limit": 50}),
+    )
+    .await
+    .unwrap();
+    let methods: Vec<&str> = journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["method"].as_str().unwrap())
+        .collect();
+    assert!(methods.contains(&"mem.write"), "{methods:?}");
+    assert!(methods.contains(&"core.halt"), "{methods:?}");
+    let refused = call(
+        &server,
+        &person,
+        "record.query",
+        json!({"errors_only": true, "limit": 50}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        refused["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["outcome"] == "lease_held"),
+        "{refused}"
+    );
+
+    // The same idempotency key gives the first answer without running again.
+    let keyed = json!({"address": "0x2001f010", "hex": "0a", "_meta": {"idempotency_key": "k1"}});
+    let a = call(&server, &agent, "mem.write", keyed.clone())
+        .await
+        .unwrap();
+    let b = call(&server, &agent, "mem.write", keyed).await.unwrap();
+    assert_eq!(a, b);
+
+    // Resources.
+    let slice = call(
+        &server,
+        &agent,
+        "resource.read",
+        json!({"uri": "dbg://ses/1/mem/0x20000000?len=32"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        slice["text"].as_str().unwrap().starts_with("20000000:"),
+        "{slice}"
+    );
+
+    let closed = call(&server, &agent, "session.close", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(closed["session"], "ses:1");
+    let sessions = call(&server, &agent, "session.list", json!({}))
+        .await
+        .unwrap();
+    assert!(sessions["sessions"].as_array().unwrap().is_empty());
+}
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../dbg-sym/tests/fixture")
+        .join(name)
+}
+
+fn hex_u32(v: &Value) -> u32 {
+    u32::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stm32f4_flash_fault_backtrace_and_variables() {
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let simulator = engine.add_simulator(SimTarget::with_chip(SimChip::Stm32F4(
+        Stm32F4Sim::stm32f407(),
+    )));
+    let server = Server::new(
+        engine,
+        ServerConfig {
+            rtt: false,
+            ..Default::default()
+        },
+    );
+    let agent = agent();
+    let elf = fixture("firmware-stm32f4.elf");
+
+    let opened = call(
+        &server,
+        &agent,
+        "session.open",
+        json!({"image": elf.display().to_string()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened["image"]["status"], "differs", "{opened}");
+    assert!(
+        opened["chip"]["name"].as_str().unwrap().contains("STM32F4"),
+        "{opened}"
+    );
+
+    let flashed = call(&server, &agent, "flash.program", json!({"then": "run"}))
+        .await
+        .unwrap();
+    assert_eq!(flashed["job_state"], "done", "{flashed}");
+    assert_eq!(flashed["verified"], true);
+    assert_eq!(flashed["image"]["status"], "matches");
+    assert_eq!(flashed["state"]["image"], "matches");
+
+    // Put the core where the firmware divides by zero, then take the fault.
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(fixture("snapshot-stm32f4.json")).unwrap()).unwrap();
+    {
+        let mut sim = simulator.sim.lock();
+        for region in snapshot["memory"].as_array().unwrap() {
+            let address = hex_u32(&region["address"]);
+            let text = region["hex"].as_str().unwrap();
+            let bytes: Vec<u8> = (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect();
+            sim.poke_bytes(address, &bytes);
+        }
+        let regs = &snapshot["registers"];
+        for (i, name) in [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+        ]
+        .iter()
+        .enumerate()
+        {
+            sim.set_core_register(i, hex_u32(&regs[*name]));
+        }
+        sim.set_core_register(14, hex_u32(&regs["lr"]));
+        sim.set_core_register(16, hex_u32(&regs["xpsr"]));
+        sim.set_core_register(17, hex_u32(&regs["sp"]));
+    }
+    // The fault enters UsageFault_Handler through a vector table in RAM.
+    let handler = call(
+        &server,
+        &agent,
+        "sym.lookup",
+        json!({"query": "UsageFault_Handler"}),
+    )
+    .await
+    .unwrap();
+    let handler = hex_u32(&handler["matches"][0]["location"]["address"]);
+    {
+        let mut sim = simulator.sim.lock();
+        sim.poke(0x2001_0000 + 4 * 6, handler | 1);
+        sim.poke(0xE000_ED08, 0x2001_0000);
+    }
+    let runner = {
+        let server = server.clone();
+        let agent = agent.clone();
+        tokio::spawn(async move {
+            call(
+                &server,
+                &agent,
+                "core.run_until",
+                json!({"until": [{"fault": true}], "timeout_ms": 5000}),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pc = hex_u32(&snapshot["registers"]["pc"]);
+    simulator.sim.lock().raise_fault(6, pc, 1 << 25, 0);
+    let outcome = runner.await.unwrap().unwrap();
+    assert_eq!(outcome["stopped_by"], "fault", "{outcome}");
+    assert_eq!(outcome["fault"]["causes"][0], "DIVBYZERO", "{outcome}");
+    assert_eq!(
+        outcome["fault"]["location"]["function"], "ratio",
+        "{outcome}"
+    );
+    assert_eq!(outcome["next"][0]["method"], "fault.diagnose");
+
+    let d = call(&server, &agent, "fault.diagnose", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(d["faulted"], true, "{d}");
+    assert_eq!(d["state"]["pc"]["function"], "UsageFault_Handler", "{d}");
+    assert_eq!(d["exception"], "UsageFault");
+    assert_eq!(d["location"]["file"], "util.c");
+    assert_eq!(d["location"]["line"], 8);
+    let frames: Vec<&str> = d["backtrace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["location"]["function"].as_str().unwrap_or("?"))
+        .collect();
+    assert_eq!(&frames[..3], ["ratio", "motor_step", "main"], "{d}");
+    assert_eq!(d["backtrace"][1]["location"]["line"], 53);
+    assert!(
+        d["summary"]
+            .as_str()
+            .unwrap()
+            .contains("called from motor_step"),
+        "{}",
+        d["summary"]
+    );
+
+    let bt = call(&server, &agent, "core.backtrace", json!({"locals": true}))
+        .await
+        .unwrap();
+    assert!(bt["frames"].as_array().unwrap().len() >= 4, "{bt}");
+
+    // Variables by name, in the faulting frame and globally.
+    let counter = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "main.c::counter"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(counter["value"], 43, "{counter}");
+    let set = call(
+        &server,
+        &agent,
+        "var.set",
+        json!({"expression": "main.c::counter", "value": 44}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(set["old"], 43);
+    assert_eq!(set["new"], 44);
+    let motor = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "g_motor"}),
+    )
+    .await
+    .unwrap();
+    assert!(motor["type"].as_str().unwrap().contains("motor"), "{motor}");
+    let e = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "no_such_thing"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::SymbolNotFound);
+
+    let found = call(&server, &agent, "sym.lookup", json!({"query": "motor_*"}))
+        .await
+        .unwrap();
+    assert!(
+        found["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "motor_step"),
+        "{found}"
+    );
+    let source = call(
+        &server,
+        &agent,
+        "sym.source",
+        json!({"file": "main.c", "from_line": 53, "to_line": 53}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(source["lines"].as_array().unwrap().len(), 1, "{source}");
+    assert!(
+        source["lines"][0].as_str().unwrap().contains("ratio("),
+        "{source}"
+    );
+
+    // Breakpoints by function and by line, with a condition checked at set time.
+    let bp = call(
+        &server,
+        &agent,
+        "breakpoint.set",
+        json!({"location": "motor_step"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bp["location"]["function"], "motor_step", "{bp}");
+    let bp2 = call(
+        &server,
+        &agent,
+        "breakpoint.set",
+        json!({"location": "main.c:53", "condition": "counter > 40"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bp2["condition"], "counter > 40");
+    let e = call(
+        &server,
+        &agent,
+        "breakpoint.set",
+        json!({"location": "main.c:53", "condition": "x >"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::InvalidParams);
+    let list = call(&server, &agent, "breakpoint.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["breakpoints"].as_array().unwrap().len(), 2);
+
+    let journal = call(
+        &server,
+        &agent,
+        "record.query",
+        json!({"method": "target.fault"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(journal["entries"].as_array().unwrap().len(), 1, "{journal}");
+}

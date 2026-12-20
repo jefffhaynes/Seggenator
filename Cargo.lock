@@ -416,6 +416,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbg-server"
+version = "0.1.0"
+dependencies = [
+ "dbg-api",
+ "dbg-core",
+ "dbg-engine",
+ "dbg-rtt",
+ "dbg-sym",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "dbg-sym"
 version = "0.1.0"
 dependencies = [
