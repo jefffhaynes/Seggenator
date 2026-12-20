@@ -137,9 +137,10 @@ head (3.8 mm) and a 5 mm washer. The closest parts: the USB-C at 3.58 mm from (2
 body at 3.68 mm from (45.75, 7.5); the 10-pin header's body at 3.53 mm and the 20-pin header's body at 3.55 mm
 from (50.6, 27.35), which sits between them; and nothing within 9 mm of (3, 35).
 
-For the case: the 20-pin box header is 9 mm tall, the 10-pin header 4.9 mm and the USB-C 3.3 mm; every other
-part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the blue status LED D1 at (29.3, 7.0)
-and the green target-power LED D2 at (29.3, 35.0). The BOOT button, SW1, is at (23, 31).
+For the case: the 20-pin box header is 8.6 mm tall (ZHOURI's drawing; allow 9), the 10-pin header 4.9 mm and the
+USB-C 3.3 mm; every other part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the blue
+status LED D1 at (29.3, 7.0) and the green target-power LED D2 at (29.3, 35.0). The BOOT button, SW1, is at
+(23, 31).
 
 ## Cost
 
@@ -294,14 +295,15 @@ translator's decoupling capacitor, and the test pads' silkscreen ring is a littl
 0.15 mm line) so it clears the parts around the reset pad.
 
 **3D models.** Every footprint but the test pads' has a STEP model, which Waffle keeps gzipped in `models/` and
-uses in its 3D view and STEP export (for the case). Most are JLCPCB's own models, the ones its placement preview
-shows, from the EasyEDA/LCSC library for each part's LCSC number. Each was moved into our footprint's frame by
-fitting our pads onto the EasyEDA footprint's (`tools/models3d/`), so pin 1 and the body sit as JLCPCB will place
-them. Those models are the EasyEDA library's, under its terms, not this folder's licence. The 10-pin header J2
-(C56143520) has no model in that library, so `tools/models3d/box_header.py` draws one from Hong Cheng's drawing:
-a 12.65 × 5.8 mm base, a 5.0 mm wide shroud 4.9 mm tall with 0.8 mm walls, the 2.45 mm key slot on the odd-pin
-side, 0.4 mm square contacts and SMD tails 6.5 mm tip to tip. The drawing doesn't number the pins, so the slot's
-side follows the footprint (and the 2.54 mm box headers).
+uses in its 3D view and STEP export (for the case). We draw them all ourselves with `tools/models3d/models.py`, at
+each package's nominal size: from the makers' drawings for the LEDs (KENTO KT-0603B and KT-0805G), the button (XKB
+TS-1187A), the USB-C receptacle (HRO TYPE-C-31-M-12) and both box headers (Hong Cheng HC-JN127-4.9L-2x5PS and
+ZHOURI DC3-2.54-20PAS), and from the JEDEC/EIA outlines their datasheets follow for the chip parts, the SOT
+packages, the QFN and the crystal. Each model is built on its footprint's own pads, so pin 1 and every lead sit on
+their copper, and the script checks that before it writes a file. The models are plain (boxes and extruded
+outlines) but true to size, which is what the case needs, and as our own work they fall under this folder's
+licence like the rest of the design. Hong Cheng's drawing doesn't number J2's pins, so its key slot follows the
+footprint; ZHOURI's marks pin 1 on the slot side, as J3's footprint has it.
 
 **Placement.** USB-C at the left edge with the ESD array beside it and the LDO above. The MCU sits in the
 middle-left, turned so the pins that feed the translators face right, with its crystal below-left and its
