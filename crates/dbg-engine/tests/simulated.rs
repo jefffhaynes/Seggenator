@@ -555,10 +555,22 @@ async fn closing_can_leave_halted_cores_halted() {
     let session = engine.open(&sim.id, options).await.unwrap();
     session.close_and_wait(WAIT).await.unwrap();
 
-    let mut sim = sim.sim.lock();
-    assert!(sim.is_halted());
-    assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 1, "C_DEBUGEN stays on");
-    assert_eq!(sim.bus_read(0xE000_EDFC) & 0xFF1, 0, "no vector catch");
+    {
+        let mut sim = sim.sim.lock();
+        assert!(sim.is_halted());
+        assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 1, "C_DEBUGEN stays on");
+        assert_eq!(sim.bus_read(0xE000_EDFC) & 0xFF1, 0, "no vector catch");
+    }
+
+    // The choice can also be made just before closing.
+    let session = engine
+        .open(&sim.id, SessionOptions::default())
+        .await
+        .unwrap();
+    session.halt(CORE).await.unwrap();
+    session.leave_halted_on_close(true).await.unwrap();
+    session.close_and_wait(WAIT).await.unwrap();
+    assert!(sim.sim.lock().is_halted());
 }
 
 #[tokio::test]

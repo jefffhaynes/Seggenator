@@ -199,6 +199,11 @@ impl Context {
         self.emit(EventKind::SessionClosed);
     }
 
+    /// Whether closing the session leaves halted cores halted.
+    pub fn set_leave_halted(&mut self, leave: bool) {
+        self.leave_halted = leave;
+    }
+
     /// Hands the target back to its firmware and closes the probe: releases a reset held
     /// by the session, removes breakpoints, watchpoints and vector catch, lets halted cores
     /// run unless the session was opened to leave them halted, and turns halting debug off
@@ -248,12 +253,12 @@ impl Context {
 
     fn convert(&mut self, e: dbg_core::Error) -> Error {
         let e = Error::from(e);
-        if let Error::ProbeLost(m) = &e {
-            if self.lost.is_none() {
-                self.lost = Some(m.clone());
-                self.mark_detached();
-                self.emit(EventKind::ProbeLost { message: m.clone() });
-            }
+        if let Error::ProbeLost(m) = &e
+            && self.lost.is_none()
+        {
+            self.lost = Some(m.clone());
+            self.mark_detached();
+            self.emit(EventKind::ProbeLost { message: m.clone() });
         }
         e
     }

@@ -182,6 +182,8 @@ pub(crate) async fn close_session(inner: &Inner, ses: &Arc<Ses>, resume: bool) {
             }
         }
     }
+    // Closing otherwise lets halted cores run and turns halting debug off.
+    let _ = ses.engine.leave_halted_on_close(!resume).await;
     ses.stop_rtt();
     inner.remove_session(ses.handle);
     if let Err(e) = ses
