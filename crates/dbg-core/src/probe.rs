@@ -38,6 +38,25 @@ pub trait Probe {
 
     /// Target reference voltage in millivolts.
     fn target_voltage(&mut self) -> Result<u16>;
+
+    /// Product, protocol and firmware details for people, beyond what
+    /// [`info`](Probe::info) reports. Probes that know nothing more return the default.
+    fn details(&mut self) -> ProbeDetails {
+        ProbeDetails::default()
+    }
+}
+
+/// Free-text details of a probe, from [`Probe::details`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProbeDetails {
+    /// Wire protocol and version, such as `CMSIS-DAP 2.1.0`.
+    pub protocol: Option<String>,
+    /// Probe firmware version as the probe writes it.
+    pub firmware: Option<String>,
+    /// Product name the probe reports.
+    pub product: Option<String>,
+    /// Serial number the probe reports.
+    pub serial_number: Option<String>,
 }
 
 macro_rules! forward_probe {
@@ -65,6 +84,9 @@ macro_rules! forward_probe {
         }
         fn target_voltage(&mut self) -> Result<u16> {
             (**self).target_voltage()
+        }
+        fn details(&mut self) -> ProbeDetails {
+            (**self).details()
         }
     };
 }

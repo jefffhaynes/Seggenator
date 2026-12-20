@@ -19,6 +19,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
+dbg-core = { workspace = true, default-features = false }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 

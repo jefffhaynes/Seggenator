@@ -1,10 +1,14 @@
 //! The engine: the registry of probes and open sessions.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use dbg_core::cmsis_dap::CmsisDap;
+use dbg_core::cmsis_dap::sim::DapSim;
+use dbg_core::recording::{Recorder, Recording, Replay};
 use dbg_core::sim::{SharedSim, SimTarget};
 use dbg_core::target::{self, AttachOptions, Target};
 use tokio::sync::{broadcast, oneshot};
@@ -12,7 +16,7 @@ use tokio::sync::{broadcast, oneshot};
 use crate::error::{Error, Result};
 use crate::session::{Session, SessionInner};
 use crate::types::*;
-use crate::worker::{AttachSetup, BoxProbe, Context, Shared};
+use crate::worker::{AttachSetup, BoxProbe, BoxTransport, Context, Shared};
 
 /// Engine settings.
 #[derive(Clone, Debug)]
@@ -51,6 +55,9 @@ pub struct SessionOptions {
     /// [`HaltReason::Fault`] with the faulting state intact. Turn it off for firmware that
     /// relies on its own fault handlers running.
     pub catch_faults: bool,
+    /// Record every CMSIS-DAP packet of the session to this file, in the format of
+    /// `dbg_core::recording`, for bug reports and for replay tests.
+    pub record: Option<PathBuf>,
 }
 
 impl Default for SessionOptions {
@@ -61,6 +68,7 @@ impl Default for SessionOptions {
             connect_under_reset: false,
             halt: false,
             catch_faults: true,
+            record: None,
         }
     }
 }
@@ -95,11 +103,13 @@ pub(crate) struct EngineInner {
 #[derive(Debug, Default)]
 struct Registry {
     simulators: BTreeMap<ProbeId, SharedSim>,
+    replays: BTreeMap<ProbeId, Recording>,
     sessions: BTreeMap<SessionId, Session>,
     /// Probes with an open (or opening) session.
     open: BTreeMap<ProbeId, SessionId>,
     next_session: u32,
     next_simulator: u32,
+    next_replay: u32,
 }
 
 impl EngineInner {
@@ -161,24 +171,40 @@ impl Engine {
         Simulator { id, sim }
     }
 
-    /// Every probe the engine can open: simulators, then USB probes.
+    /// Registers a recorded session as a probe. Opening it replays the recording: the
+    /// session's calls must send exactly the recorded commands. Background polling is off
+    /// for replayed sessions, so that the traffic does not depend on timing.
+    pub fn add_replay(&self, recording: Recording) -> ProbeId {
+        let mut registry = self.inner.registry();
+        let id = ProbeId(format!("replay-{}", registry.next_replay));
+        registry.next_replay += 1;
+        registry.replays.insert(id.clone(), recording);
+        id
+    }
+
+    /// Every probe the engine can open: simulators, replays, then USB probes.
     pub async fn probes(&self) -> Result<Vec<ProbeDescriptor>> {
         let mut list: Vec<ProbeDescriptor> = {
             let registry = self.inner.registry();
-            registry
+            let local = |id: &ProbeId, name: &str, kind| ProbeDescriptor {
+                id: id.clone(),
+                name: name.into(),
+                kind,
+                vendor_id: None,
+                product_id: None,
+                serial_number: None,
+                location: None,
+                session: registry.open.get(id).copied(),
+            };
+            let sims = registry
                 .simulators
                 .keys()
-                .map(|id| ProbeDescriptor {
-                    id: id.clone(),
-                    name: "Simulated probe".into(),
-                    kind: ProbeKind::Simulated,
-                    vendor_id: None,
-                    product_id: None,
-                    serial_number: None,
-                    location: None,
-                    session: registry.open.get(id).copied(),
-                })
-                .collect()
+                .map(|id| local(id, "Simulated probe", ProbeKind::Simulated));
+            let replays = registry
+                .replays
+                .keys()
+                .map(|id| local(id, "Recorded session", ProbeKind::Replay));
+            sims.chain(replays).collect()
         };
         #[cfg(feature = "usb")]
         if self.inner.config.usb {
@@ -233,8 +259,13 @@ impl Engine {
         result
     }
 
-    fn open_probe(&self, descriptor: &ProbeDescriptor) -> Result<(BoxProbe, &'static str)> {
-        match descriptor.kind {
+    /// Opens the packet transport of a probe, wrapped in a recorder if asked.
+    fn open_probe(
+        &self,
+        descriptor: &ProbeDescriptor,
+        options: &SessionOptions,
+    ) -> Result<BoxProbe> {
+        let transport: BoxTransport = match descriptor.kind {
             ProbeKind::Simulated => {
                 let sim = self
                     .inner
@@ -243,15 +274,38 @@ impl Engine {
                     .get(&descriptor.id)
                     .cloned()
                     .ok_or_else(|| Error::ProbeNotFound(descriptor.id.clone()))?;
-                Ok((Box::new(sim), "simulator"))
+                // Simulators speak CMSIS-DAP with full-speed packets, like a basic probe.
+                Box::new(DapSim::new(sim, 64, 4))
+            }
+            ProbeKind::Replay => {
+                let recording = self
+                    .inner
+                    .registry()
+                    .replays
+                    .get(&descriptor.id)
+                    .cloned()
+                    .ok_or_else(|| Error::ProbeNotFound(descriptor.id.clone()))?;
+                Box::new(Replay::new(recording))
             }
             #[cfg(feature = "usb")]
-            ProbeKind::CmsisDap => crate::usb::open(descriptor).map(|p| (p, "CMSIS-DAP")),
-            _ => Err(Error::Unsupported(format!(
-                "opening {:?} probes is not available in this build",
-                descriptor.kind
-            ))),
-        }
+            ProbeKind::CmsisDap => crate::usb::open(descriptor)?,
+            #[cfg(not(feature = "usb"))]
+            ProbeKind::CmsisDap => {
+                return Err(Error::Unsupported("this build has no USB support".into()));
+            }
+        };
+        let transport: BoxTransport = match &options.record {
+            Some(path) => {
+                let file = std::fs::File::create(path).map_err(|e| {
+                    Error::InvalidArgument(format!("cannot create {}: {e}", path.display()))
+                })?;
+                let comments = [format!("probe: {} ({})", descriptor.id, descriptor.name)];
+                let comments: Vec<&str> = comments.iter().map(String::as_str).collect();
+                Box::new(Recorder::new(transport, file, &comments)?)
+            }
+            None => transport,
+        };
+        Ok(Box::new(CmsisDap::new(transport)?))
     }
 
     async fn start(
@@ -260,8 +314,12 @@ impl Engine {
         descriptor: ProbeDescriptor,
         options: SessionOptions,
     ) -> Result<Session> {
-        let (probe, protocol) = self.open_probe(&descriptor)?;
+        let probe = self.open_probe(&descriptor, &options)?;
         let simulated = descriptor.kind == ProbeKind::Simulated;
+        let poll = match descriptor.kind {
+            ProbeKind::Replay => None,
+            _ => Some(self.inner.config.poll_interval),
+        };
         let shared = Arc::new(Shared {
             state: RwLock::new(SessionState {
                 session: id,
@@ -275,12 +333,11 @@ impl Engine {
         let (jobs_tx, jobs_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = oneshot::channel();
         let events = self.inner.events.clone();
-        let poll = self.inner.config.poll_interval;
         let thread_shared = shared.clone();
         std::thread::Builder::new()
             .name(format!("dbg-session-{id}"))
             .spawn(move || {
-                let attached = attach(probe, protocol, simulated, &options);
+                let attached = attach(probe, simulated, &options);
                 let (target, probe_info, info) = match attached {
                     Ok(v) => v,
                     Err(e) => {
@@ -334,19 +391,16 @@ impl Engine {
 /// Opens the target behind `probe` and describes it. Runs on the session thread.
 fn attach(
     mut probe: BoxProbe,
-    protocol: &str,
     simulated: bool,
     options: &SessionOptions,
 ) -> Result<(Target<BoxProbe>, ProbeInfo, TargetInfo)> {
     let raw = probe.info()?;
+    let details = probe.details();
     let caps = raw.capabilities;
     use dbg_core::proto::Capabilities as C;
     let probe_info = ProbeInfo {
-        firmware: Some(format!(
-            "{}.{}.{}",
-            raw.firmware.major, raw.firmware.minor, raw.firmware.patch
-        )),
-        protocol: protocol.to_owned(),
+        firmware: details.firmware.clone(),
+        protocol: details.protocol.clone().unwrap_or_else(|| "unknown".into()),
         capabilities: ProbeCapabilities {
             swd: caps.contains(C::SWD),
             jtag: caps.contains(C::JTAG),
@@ -355,7 +409,7 @@ fn attach(
             target_power: caps.contains(C::TARGET_POWER),
             probe_side_rtt: false,
         },
-        clock_hz: None,
+        clock_hz: options.clock_hz,
     };
     let attach_options = AttachOptions {
         clock_hz: options.clock_hz,

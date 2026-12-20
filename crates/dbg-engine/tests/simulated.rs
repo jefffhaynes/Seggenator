@@ -420,3 +420,63 @@ async fn events_serialize_as_tagged_json() {
     let target = serde_json::to_value(session.target()).unwrap();
     assert_eq!(target["cores"][0]["registers"][15], "pc");
 }
+
+#[tokio::test]
+async fn simulators_speak_cmsis_dap() {
+    let engine = engine();
+    let (_sim, session) = open(&engine).await;
+    let info = session.probe_info();
+    assert_eq!(info.protocol, "CMSIS-DAP 2.1.1");
+    assert_eq!(info.firmware.as_deref(), Some("0.1.0"));
+    assert!(info.capabilities.swd);
+}
+
+/// A recorded session replays through the engine and gives the same answers.
+#[tokio::test]
+async fn recorded_sessions_replay() {
+    let dir = std::env::temp_dir().join(format!("dbg-engine-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("session.dbgrec");
+
+    // Background polling off (a one-hour interval), so the traffic depends only on calls.
+    let quiet = || {
+        Engine::new(EngineConfig {
+            usb: false,
+            poll_interval: Duration::from_secs(3600),
+            ..Default::default()
+        })
+    };
+    async fn script(session: &Session) -> (Vec<u8>, u64) {
+        let bytes = session.read_memory(0x2000_0010, 6).await.unwrap();
+        session.halt(CORE).await.unwrap();
+        let pc = session
+            .read_registers(CORE, vec![Register::PC])
+            .await
+            .unwrap()[0]
+            .value;
+        (bytes, pc)
+    }
+
+    let engine = quiet();
+    let sim = engine.add_simulator(SimTarget::free_running());
+    sim.sim.lock().poke_bytes(0x2000_0010, b"replay");
+    sim.sim.lock().set_core_register(15, 0x0800_1234);
+    let options = SessionOptions {
+        record: Some(path.clone()),
+        ..Default::default()
+    };
+    let session = engine.open(&sim.id, options).await.unwrap();
+    let recorded = script(&session).await;
+    assert_eq!(recorded, (b"replay".to_vec(), 0x0800_1234));
+
+    let recording = dbg_core::recording::Recording::load(&path).unwrap();
+    assert!(recording.comments[0].starts_with("probe: sim-0"));
+    let engine = quiet();
+    let replay = engine.add_replay(recording);
+    let session = engine
+        .open(&replay, SessionOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(script(&session).await, recorded);
+    std::fs::remove_dir_all(&dir).ok();
+}

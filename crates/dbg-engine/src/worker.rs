@@ -26,6 +26,9 @@ use crate::types::*;
 /// A probe the worker owns.
 pub(crate) type BoxProbe = Box<dyn Probe + Send>;
 
+/// A CMSIS-DAP packet transport the worker owns.
+pub(crate) type BoxTransport = Box<dyn dbg_core::cmsis_dap::DapTransport + Send>;
+
 /// Work sent to the worker. It runs with exclusive use of the target.
 pub(crate) type Job = Box<dyn FnOnce(&mut Context) + Send>;
 
@@ -147,10 +150,14 @@ impl Context {
 
     /// Runs jobs until every session handle is dropped or the session is closed, polling
     /// the cores in between.
-    pub fn run(mut self, jobs: Receiver<Job>, poll_interval: Duration) {
+    /// `poll_interval` of `None` turns background polling off: the cores are only read
+    /// when a call asks, which keeps replayed sessions deterministic.
+    pub fn run(mut self, jobs: Receiver<Job>, poll_interval: Option<Duration>) {
+        let polling = poll_interval.is_some();
+        let poll_interval = poll_interval.unwrap_or(Duration::from_secs(3600));
         let idle_interval = poll_interval.max(Duration::from_millis(100)) * 5;
         loop {
-            let waiting = if self.lost.is_some() {
+            let waiting = if self.lost.is_some() || !polling {
                 Duration::from_secs(3600)
             } else if self.cores.iter().any(|c| c.run != RunState::Halted) {
                 poll_interval
