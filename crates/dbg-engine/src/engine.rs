@@ -56,7 +56,9 @@ pub struct SessionOptions {
     /// relies on its own fault handlers running.
     pub catch_faults: bool,
     /// Record every CMSIS-DAP packet of the session to this file, in the format of
-    /// `dbg_core::recording`, for bug reports and for replay tests.
+    /// `dbg_core::recording`, for bug reports and for replay tests. A recorded session
+    /// does not poll the cores in the background, so that its traffic depends only on the
+    /// calls made and replays exactly.
     pub record: Option<PathBuf>,
 }
 
@@ -135,6 +137,11 @@ impl EngineInner {
     /// lets go of the probe and calls [`release`](Self::release).
     pub(crate) fn close(&self, session: SessionId) {
         self.registry().sessions.remove(&session);
+    }
+
+    /// Whether `session` still holds its claim on `probe`.
+    pub(crate) fn holds(&self, session: SessionId, probe: &ProbeId) -> bool {
+        self.registry().open.get(probe) == Some(&session)
     }
 
     /// Drops a session's claim on its probe; called by the worker thread as it ends.
@@ -362,6 +369,7 @@ impl Engine {
                 .is_some_and(|sim| matches!(sim.lock().chip(), SimChip::Generic));
         let poll = match descriptor.kind {
             ProbeKind::Replay => None,
+            _ if options.record.is_some() => None,
             _ => Some(self.inner.config.poll_interval),
         };
         let shared = Arc::new(Shared {
