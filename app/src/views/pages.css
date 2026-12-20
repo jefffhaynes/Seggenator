@@ -1,0 +1,87 @@
+.form-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr);
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.form-grid label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.form-grid .input {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.flash-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.flash-progress progress {
+  width: 200px;
+  accent-color: var(--accent);
+}
+
+.err {
+  color: var(--error);
+}
+
+.activity-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.lease-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.journal td.summary {
+  white-space: normal;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.journal tr[data-outcome="event"] td {
+  background: var(--panel-2);
+}
+
+.journal code {
+  margin-right: 6px;
+}
+
+.actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.danger-card {
+  border-color: color-mix(in srgb, var(--error) 40%, transparent);
+  background: var(--error-bg);
+}
+
+.confirm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-top: 10px;
+}
+
+.confirm-row > div:first-child {
+  flex: 1;
+}
+
+.confirm-row p {
+  margin: 6px 0 0;
+}
