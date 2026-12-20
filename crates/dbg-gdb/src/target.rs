@@ -256,6 +256,7 @@ mod tests {
                 background_reads: true,
                 swo: false,
             },
+            source: None,
         }
     }
 

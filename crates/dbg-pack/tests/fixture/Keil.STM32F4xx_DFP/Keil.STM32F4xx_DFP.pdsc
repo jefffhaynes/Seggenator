@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A cut-down copy of the description in Keil.STM32F4xx_DFP (see ../README.md): the
+     family header and two STM32F407 devices, unchanged apart from the cuts. -->
+<package schemaVersion="1.7.36" xmlns:xs="http://www.w3.org/2001/XMLSchema-instance" xs:noNamespaceSchemaLocation="https://raw.githubusercontent.com/Open-CMSIS-Pack/Open-CMSIS-Pack-Spec/v1.7.36/schema/PACK.xsd">
+  <vendor>Keil</vendor>
+  <name>STM32F4xx_DFP</name>
+  <description overview="Documents/OVERVIEW.md">STMicroelectronics STM32F4 Series Device Support</description>
+  <url>https://www.keil.com/pack/</url>
+  <repository type="git">https://github.com/Open-CMSIS-Pack/STM32F4xx_DFP.git</repository>
+  <license>LICENSES</license>
+
+  <releases>
+    <release version="3.1.2-dev">
+      Active development ...
+    </release>
+  </releases>
+
+  <devices>
+    <family Dfamily="STM32F4 Series" Dvendor="STMicroelectronics:13">
+      <processor Dcore="Cortex-M4" DcoreVersion="r0p1" Dfpu="1" Dmpu="1" Dendian="Little-endian" Ddsp="DSP"/>
+
+      <description>
+High-performance STM32F4 MCUs with Arm Cortex-M4 core, MPU, DSP, FPU, 225 DMIPS at 180MHz.
+      </description>
+
+      <!-- ************************  Subfamily 'STM32F407'  **************************** -->
+      <subFamily DsubFamily="STM32F407">
+        <processor Dclock="168000000"/>
+        <debug svd="CMSIS/SVD/STM32F407.svd"/>
+        <compile define="STM32F407xx"/>
+
+        <feature type="VCC"           n="1.80"    m="3.60"/>
+
+        <!-- *************************  Device 'STM32F407VG'  ***************************** -->
+        <device Dname="STM32F407VG">
+
+          <memory    name="Flash" access="rx"                     start="0x08000000" size="0x00100000" default="1" startup="1"/>
+          <memory    name="SRAM1" access="rwx"                    start="0x20000000" size="0x00020000" default="1"/>
+          <memory    name="SRAM2" access="rwx"                    start="0x10000000" size="0x00010000" default="0"/>
+          <algorithm name="CMSIS/Flash/STM32F4xx_1024.FLM"        start="0x08000000" size="0x00100000" default="1"/>
+          <algorithm name="CMSIS/Flash/STM32F40xxx_41xxx_OPT.FLM" start="0x1FFFC000" size="0x00000004" default="0"/>
+          <algorithm name="CMSIS/Flash/STM32F4xx_OTP.FLM"         start="0x1FFF7800" size="0x00000210" default="0"/>
+
+          <feature type="ADC"           n="16"      m="12"/>
+
+          <variant Dvariant="STM32F407VGTx"> <feature type="QFP" n="100"/> </variant>
+        </device>
+
+        <!-- *************************  Device 'STM32F407VE'  ***************************** -->
+        <device Dname="STM32F407VE">
+
+          <memory    name="Flash" access="rx"                     start="0x08000000" size="0x00080000" default="1" startup="1"/>
+          <memory    name="SRAM1" access="rwx"                    start="0x20000000" size="0x00020000" default="1"/>
+          <memory    name="SRAM2" access="rwx"                    start="0x10000000" size="0x00010000" default="0"/>
+          <algorithm name="CMSIS/Flash/STM32F4xx_512.FLM"         start="0x08000000" size="0x00080000" default="1"/>
+          <algorithm name="CMSIS/Flash/STM32F40xxx_41xxx_OPT.FLM" start="0x1FFFC000" size="0x00000004" default="0"/>
+          <algorithm name="CMSIS/Flash/STM32F4xx_OTP.FLM"         start="0x1FFF7800" size="0x00000210" default="0"/>
+
+          <feature type="ADC"           n="16"      m="12"/>
+
+          <variant Dvariant="STM32F407VETx"> <feature type="QFP" n="100"/> </variant>
+        </device>
+      </subFamily>
+    </family>
+  </devices>
+</package>

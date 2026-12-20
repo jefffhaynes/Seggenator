@@ -108,6 +108,8 @@ fn describe() -> Identity {
         vendor: Some("STMicroelectronics".into()),
         memory,
         guarded: vec![bsec(0x4600_9000), bsec(0x5600_9000)],
+        flash_algorithms: Vec::new(),
+        source: None,
     }
 }
 

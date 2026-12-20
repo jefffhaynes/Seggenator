@@ -161,6 +161,8 @@ fn describe(part: u32, flash_size: u32, ram_kib: u32) -> Identity {
         vendor: Some("Nordic Semiconductor".into()),
         memory,
         guarded,
+        flash_algorithms: Vec::new(),
+        source: None,
     }
 }
 

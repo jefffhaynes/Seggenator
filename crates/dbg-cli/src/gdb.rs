@@ -33,15 +33,21 @@ pub struct GdbArgs {
     #[arg(long, default_value = "127.0.0.1")]
     address: IpAddr,
     /// Serve this open session, such as "ses:1", instead of opening one.
-    #[arg(long, conflicts_with_all = ["probe", "chip", "connect"])]
+    #[arg(long, conflicts_with_all = ["probe", "chip", "pack", "connect"])]
     session: Option<String>,
     /// The probe to open a session on, such as "probe:stlink-004A00213433", from
     /// `dbg call probe.list`. May be left out with one probe plugged in.
     #[arg(long)]
     probe: Option<String>,
-    /// Chip name, instead of detecting it.
+    /// Chip name, instead of detecting it. Chips outside the built-in families are
+    /// looked up in CMSIS-Packs: the one given with --pack, then those installed in the
+    /// CMSIS pack root. `dbg call chip.search '{"query": "STM32L476"}'` finds names.
     #[arg(long)]
     chip: Option<String>,
+    /// A CMSIS-Pack describing the chip: a .pack file, an unpacked pack, a .pdsc file, or
+    /// a directory of packs.
+    #[arg(long)]
+    pack: Option<PathBuf>,
     /// The firmware's ELF file. GDB reads its own copy; this one gives the debug server
     /// the symbols it uses to explain faults and name functions to other clients.
     #[arg(long)]
@@ -85,12 +91,15 @@ pub fn run(args: GdbArgs) -> Result<ExitCode, String> {
             args.name.clone(),
             kind,
         ));
-        let image = args.image.as_ref().map(|p| {
+        // The debug server opens these files, maybe from another working directory.
+        let absolute = |p: &PathBuf| {
             std::path::absolute(p)
                 .unwrap_or_else(|_| p.clone())
                 .to_string_lossy()
                 .into_owned()
-        });
+        };
+        let image = args.image.as_ref().map(absolute);
+        let pack = args.pack.as_ref().map(absolute);
         let session = match &args.session {
             Some(text) => {
                 let handle: SessionHandle = text
@@ -135,6 +144,7 @@ pub fn run(args: GdbArgs) -> Result<ExitCode, String> {
                         SessionOpen {
                             probe,
                             chip: args.chip.clone(),
+                            pack,
                             image,
                             connect: match args.connect {
                                 ConnectArg::Attach => ConnectMode::Attach,

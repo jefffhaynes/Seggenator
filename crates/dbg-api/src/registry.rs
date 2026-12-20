@@ -14,6 +14,7 @@ pub static METHODS: &[MethodInfo] = &[
     MethodInfo::of::<session::SessionStatus>(),
     MethodInfo::of::<session::SessionLoadImage>(),
     MethodInfo::of::<chip::ChipInfo>(),
+    MethodInfo::of::<chip::ChipSearch>(),
     MethodInfo::of::<core::CoreHalt>(),
     MethodInfo::of::<core::CoreResume>(),
     MethodInfo::of::<core::CoreStep>(),

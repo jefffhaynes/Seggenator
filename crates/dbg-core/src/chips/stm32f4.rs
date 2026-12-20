@@ -272,6 +272,8 @@ fn describe(part: &Part, flash_kib: u32) -> Identity {
         vendor: Some("STMicroelectronics".into()),
         memory,
         guarded,
+        flash_algorithms: Vec::new(),
+        source: None,
     }
 }
 

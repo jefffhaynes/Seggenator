@@ -8,9 +8,12 @@
 //! Drivers for specific chips live in [`crate::chips`] and are found with
 //! [`chips::flash_driver`](crate::chips::flash_driver). Drivers that run code on the
 //! target use [`call_function`] and the copy routine in [`stub`]. [`FlashLoader`] runs
-//! flash algorithms that follow the CMSIS-Pack (FLM) calling convention.
+//! flash algorithms that follow the CMSIS-Pack (FLM) calling convention, and
+//! [`cmsis::CmsisFlash`] is the driver for chips described by CMSIS-Packs, running the
+//! vendor's own algorithms.
 
 mod algorithm;
+pub mod cmsis;
 pub mod stub;
 
 use std::collections::BTreeMap;
@@ -38,6 +41,11 @@ pub trait FlashDriver: Send {
 
     /// Most bytes one [`program`](Self::program) call takes.
     fn max_program_len(&self) -> u32;
+
+    /// Value of an erased byte at `address`: 0xFF for most flash.
+    fn erased_value(&self, _address: u32) -> u8 {
+        0xFF
+    }
 
     /// Halts the core, loads any code the driver needs and unlocks the controller.
     fn begin(&mut self, mem: &mut dyn MemoryAccess) -> Result<()>;
@@ -126,6 +134,8 @@ pub struct Outcome {
 #[derive(Debug)]
 struct Sector {
     start: u32,
+    /// Value of an erased byte.
+    erased: u8,
     /// The bytes the sector should end up holding.
     desired: Vec<u8>,
     /// Which bytes the image sets.
@@ -159,7 +169,7 @@ pub fn program(
     options: &ProgramOptions,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Outcome> {
-    let mut sectors = plan(memory, image)?;
+    let mut sectors = plan(memory, image, &|address| driver.erased_value(address))?;
     driver.begin(mem)?;
     let result = run(mem, driver, &mut sectors, options, progress);
     let ended = driver.end(mem);
@@ -168,8 +178,13 @@ pub fn program(
     Ok(outcome)
 }
 
-/// Finds the sectors `image` touches and fills in their desired contents.
-fn plan(memory: &[MemoryRegion], image: &[(u32, &[u8])]) -> Result<BTreeMap<u32, Sector>> {
+/// Finds the sectors `image` touches and fills in their desired contents; bytes the image
+/// does not set start out as `erased` gives them.
+fn plan(
+    memory: &[MemoryRegion],
+    image: &[(u32, &[u8])],
+    erased: &dyn Fn(u32) -> u8,
+) -> Result<BTreeMap<u32, Sector>> {
     let mut sectors = BTreeMap::new();
     for &(address, data) in image {
         let mut offset = 0usize;
@@ -180,7 +195,8 @@ fn plan(memory: &[MemoryRegion], image: &[(u32, &[u8])]) -> Result<BTreeMap<u32,
             let (start, size) = sector_of(memory, at)?;
             let sector = sectors.entry(start).or_insert_with(|| Sector {
                 start,
-                desired: vec![0xFF; size as usize],
+                erased: erased(start),
+                desired: vec![erased(start); size as usize],
                 covered: vec![false; size as usize],
                 current: None,
             });
@@ -290,7 +306,7 @@ fn run(
                 let erased = s
                     .current
                     .as_ref()
-                    .is_some_and(|c| c.iter().all(|&b| b == 0xFF));
+                    .is_some_and(|c| c.iter().all(|&b| b == s.erased));
                 !erased
             })
             .map(|s| (s.start, s.len()))
@@ -323,7 +339,7 @@ fn run(
     for start in &work {
         let sector = &sectors[start];
         for (i, chunk) in sector.desired.chunks(max).enumerate() {
-            if let Some((from, to)) = programmed_span(chunk, unit) {
+            if let Some((from, to)) = programmed_span(chunk, unit, sector.erased) {
                 let address = sector.start + (i * max + from) as u32;
                 chunks.push((address, &chunk[from..to]));
             }
@@ -397,10 +413,10 @@ fn group(sectors: &[(u32, u32)]) -> Vec<(u32, u32)> {
 }
 
 /// The part of `chunk` that needs programming, widened to whole units: `None` if every
-/// byte is erased.
-fn programmed_span(chunk: &[u8], unit: usize) -> Option<(usize, usize)> {
-    let first = chunk.iter().position(|&b| b != 0xFF)?;
-    let last = chunk.iter().rposition(|&b| b != 0xFF)?;
+/// byte is `erased`.
+fn programmed_span(chunk: &[u8], unit: usize, erased: u8) -> Option<(usize, usize)> {
+    let first = chunk.iter().position(|&b| b != erased)?;
+    let last = chunk.iter().rposition(|&b| b != erased)?;
     let from = first / unit * unit;
     let to = ((last / unit) + 1) * unit;
     Some((from, to.min(chunk.len())))
@@ -446,6 +462,20 @@ pub fn call_function(
     return_to: u32,
     timeout: Duration,
 ) -> Result<u32> {
+    call_routine(mem, pc, args, None, stack_top, return_to, timeout)
+}
+
+/// [`call_function`], also setting R9 to `static_base` when given, as code built with
+/// read-write position independence (CMSIS flash algorithms) expects.
+pub fn call_routine(
+    mem: &mut dyn MemoryAccess,
+    pc: u32,
+    args: [u32; 4],
+    static_base: Option<u32>,
+    stack_top: u32,
+    return_to: u32,
+    timeout: Duration,
+) -> Result<u32> {
     let mut core = CortexM::new(mem).with_timeout(timeout);
     let setup = [
         (CoreRegister::R0, args[0]),
@@ -460,6 +490,9 @@ pub fn call_function(
     ];
     for (reg, value) in setup {
         core.write_core_reg(reg, value)?;
+    }
+    if let Some(sb) = static_base {
+        core.write_core_reg(CoreRegister::R9, sb)?;
     }
     core.clear_dfsr()?;
     core.resume()?;
@@ -529,7 +562,7 @@ mod tests {
     fn plans_cover_every_touched_sector() {
         let memory = [flash(0, 0x10_000, 0x1000)];
         let data = vec![0xAA; 0x1800];
-        let sectors = plan(&memory, &[(0x0F00, &data)]).unwrap();
+        let sectors = plan(&memory, &[(0x0F00, &data)], &|_| 0xFF).unwrap();
         let starts: Vec<u32> = sectors.keys().copied().collect();
         assert_eq!(starts, [0x0000, 0x1000, 0x2000]);
         assert!(!sectors[&0x0000].fully_covered());
@@ -541,18 +574,21 @@ mod tests {
     #[test]
     fn data_outside_flash_is_refused() {
         let memory = [flash(0, 0x1000, 0x1000)];
-        let err = plan(&memory, &[(0x0FFE, &[1, 2, 3, 4])]).unwrap_err();
+        let err = plan(&memory, &[(0x0FFE, &[1, 2, 3, 4])], &|_| 0xFF).unwrap_err();
         assert!(err.to_string().contains("0x00001000"), "{err}");
     }
 
     #[test]
     fn programmed_spans_skip_erased_ends() {
         let mut chunk = vec![0xFF; 64];
-        assert_eq!(programmed_span(&chunk, 4), None);
+        assert_eq!(programmed_span(&chunk, 4, 0xFF), None);
         chunk[5] = 0;
         chunk[17] = 0;
-        assert_eq!(programmed_span(&chunk, 4), Some((4, 20)));
-        assert_eq!(programmed_span(&chunk, 256), Some((0, 64)));
+        assert_eq!(programmed_span(&chunk, 4, 0xFF), Some((4, 20)));
+        assert_eq!(programmed_span(&chunk, 256, 0xFF), Some((0, 64)));
+        // Flash that erases to zero needs the ones programmed instead.
+        assert_eq!(programmed_span(&chunk, 4, 0x00), Some((0, 64)));
+        assert_eq!(programmed_span(&[0; 8], 4, 0x00), None);
     }
 
     #[test]

@@ -19,12 +19,12 @@ The project is built in layers. Each one talks only to the layers next to it.
 | 1. Probe hardware | The physical probe: target connector, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
 | 2. Probe firmware | Runs on the probe. Drives SWD/JTAG and SWO, and serves the wire protocol over USB. | [`firmware/`](firmware/) |
 | 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
-| 4. Host core library | Probe abstraction, CMSIS-DAP v2 and ST-LINK/V2 and V3 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-capi`](crates/dbg-capi) |
+| 4. Host core library | Probe abstraction, CMSIS-DAP v2 and ST-LINK/V2 and V3 over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM; any other Cortex-M chip through its vendor's CMSIS-Pack and flash algorithms), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-pack`](crates/dbg-pack), [`crates/dbg-capi`](crates/dbg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
 | 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
 | 4e. Symbols | ELF and DWARF: functions, inlined frames, source lines, CFI unwinding, local and global variables, and C expressions over them. | [`crates/dbg-sym`](crates/dbg-sym) |
-| 5. The API | One typed, versioned API for every client: 47 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
+| 5. The API | One typed, versioned API for every client: 48 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
 | 6. Clients | An MCP server for AI agents, a GDB server for GDB and the IDEs that drive it, and a command line tool that people and scripts use the same way. | [`crates/dbg-mcp`](crates/dbg-mcp), [`crates/dbg-gdb`](crates/dbg-gdb), [`crates/dbg-cli`](crates/dbg-cli) |
 | 7. App | A desktop app for people: a lightweight RTT viewer and flasher, debug views, probes and an activity log of what agents did. A client of the API like any other, served on localhost by `dbg app`. | [`app/`](app/), [`crates/dbg-web`](crates/dbg-web) |
 
@@ -39,7 +39,8 @@ The project is built in layers. Each one talks only to the layers next to it.
 - **Testable without hardware.** `dbg-core` ships a simulated target (`dbg_core::sim`)
   that models DP banking, power-up acknowledges, sticky errors, MEM-AP auto-increment and
   the Cortex-M debug registers, with chip models (STM32F4, nRF52, RP2040) whose flash
-  controllers behave like the real ones, plus a loopback transport that serves
+  controllers behave like the real ones and an ARMv6-M interpreter that runs vendors'
+  flash algorithms against them, plus a loopback transport that serves
   wire-protocol frames the way probe firmware would. Recorded sessions on real boards
   replay as tests.
 - **Agents first.** Every client, the MCP server and the command line included, goes
@@ -55,6 +56,7 @@ The project is built in layers. Each one talks only to the layers next to it.
 crates/
   dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
   dbg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
+  dbg-pack/    CMSIS-Packs: chips by name, with their memory maps and flash algorithms (FLM)
   dbg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
   dbg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
                and replays the recordings as tests
@@ -159,6 +161,32 @@ or, for any MCP client that reads a JSON configuration:
 `dbg daemon --sim` first. The agent and a person at `dbg call` share the target: one of them controls it at a time,
 a person can always take control from an agent, and the agent is told who has it.
 
+### Chips
+
+STM32F4, nRF52 and RP2040 chips are detected and flashed by code of our own, and STM32N6
+chips are detected and load programs into SRAM. Any other Cortex-M chip works by name from its vendor's CMSIS-Pack, the device family pack that
+Keil MDK, `cpackget` and pyOCD use: the engine reads the chip's memory map from the pack,
+and runs the pack's own flash algorithms (FLM files) on the target to program it. Packs
+installed in the CMSIS pack root (`$CMSIS_PACK_ROOT`, or `%LOCALAPPDATA%\Arm\Packs` on
+Windows and `~/.cache/arm/packs` elsewhere) are found by themselves; `--pack` adds a
+downloaded `.pack` file, an unpacked pack or a directory of packs.
+
+```
+cpackget add Keil::STM32L4xx_DFP                               # once: install the pack
+cargo run -p dbg-cli -- call chip.search '{"query": "STM32L476"}'
+cargo run -p dbg-cli -- call session.open '{"chip": "STM32L476RG"}'
+cargo run -p dbg-cli -- rtt --chip STM32H745XIHx:CM4 --pack Keil.STM32H7xx_DFP.3.1.1.pack
+```
+
+A name may leave out the package and temperature codes (`STM32L476RG` for
+`STM32L476RGTx`), and `name:core` picks one core of a multi-core chip. When no pack
+describes the chip, the error says how to get one, naming the pack when the pack root's
+index lists the chip. Packs don't carry everything a
+hand-written family has: debug sequences (the pack's scripts for special connects and
+resets) aren't run, the only writes guarded are those to the option bytes and OTP areas the
+pack names, and an FLM built with Thumb-2 instructions runs on real chips but not in the
+simulator, which interprets ARMv6-M.
+
 ### GDB and IDEs
 
 `dbg gdb` serves the GDB remote protocol on a TCP port, 3333 by default, for GDB and the
@@ -261,7 +289,7 @@ backtraces and variables on a simulated STM32F4 with real firmware symbols.
 
 ## Support matrix
 
-What the project covers, as of 20 December 2026, for 46 reasons people reach for a debug probe. The hardware, probe-hs Rev A with the [target adapter](hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 28, 8 fully and 20 in part, with 3 more planned, but only against the simulator: no board has run it yet, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run. [docs/support-matrix.md](docs/support-matrix.md) says what each row takes.
+What the project covers, as of 20 December 2026, for 46 reasons people reach for a debug probe. The hardware, probe-hs Rev A with the [target adapter](hardware/target-adapter/), serves 43 of 46 scenarios, 35 fully. The software covers 29, 8 fully and 21 in part, with 3 more planned, but only against the simulator: no board has run it yet, and the probe firmware on branch [`claude/probe-hs-firmware-spike`](https://github.com/jefffhaynes/Seggenator/tree/claude/probe-hs-firmware-spike) builds but has not run. [docs/support-matrix.md](docs/support-matrix.md) says what each row takes.
 
 - **Hardware.** Yes: the board has the signals and parts. Partly: it works with the limit the row names. No: it needs new hardware.
 - **Software.** Exists: written; host code is tested against the simulator, and probe firmware builds but hasn't run on a board. Partly: some of the row is written. Planned: on the roadmap but not written. Gap: not planned yet.
@@ -295,7 +323,7 @@ What the project covers, as of 20 December 2026, for 46 reasons people reach for
 
 | Scenario | Hardware | Software |
 |---|---|---|
-| STM32N6 (external XSPI flash, hot attach) | Yes | Gap |
+| STM32N6 (external XSPI flash, hot attach) | Yes | Partly |
 | External QSPI or OSPI flash | Yes | Partly |
 | Multi-core chips | Yes | Partly |
 | Raspberry Pi RP2040 and RP2350 | Yes | Partly |
