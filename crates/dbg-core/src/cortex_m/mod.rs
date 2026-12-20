@@ -618,7 +618,7 @@ impl<M: MemoryAccess> CortexM<M> {
         self.dhcsr()?;
         self.request_system_reset()?;
         let mut reset_seen = false;
-        self.wait("the core to halt after reset", |dhcsr| {
+        self.wait_through_reset("the core to halt after reset", |dhcsr| {
             reset_seen |= dhcsr & DHCSR_S_RESET_ST != 0;
             reset_seen && dhcsr & DHCSR_S_HALT != 0
         })?;
@@ -638,7 +638,7 @@ impl<M: MemoryAccess> CortexM<M> {
         // Clear C_HALT so that the core runs out of reset.
         self.write_dhcsr(DHCSR_C_DEBUGEN)?;
         self.request_system_reset()?;
-        self.wait("the core to come out of reset", |dhcsr| {
+        self.wait_through_reset("the core to come out of reset", |dhcsr| {
             dhcsr & DHCSR_S_RESET_ST != 0
         })
         .map(drop)
@@ -698,6 +698,34 @@ impl<M: MemoryAccess> CortexM<M> {
     fn write_dhcsr(&mut self, control: u32) -> Result<()> {
         self.mem
             .write_u32(u64::from(regs::DHCSR), DHCSR_DBGKEY | control)
+    }
+
+    /// Polls `DHCSR` while the chip resets, until `done` accepts it, returning the
+    /// accepted value. Many chips answer debug accesses with a fault, or not at all, for
+    /// a moment while they come out of reset, so failed reads are retried (with the
+    /// bus's sticky errors cleared) until the timeout, a millisecond apart. If the core
+    /// never answers, the last error is returned.
+    fn wait_through_reset(
+        &mut self,
+        what: &'static str,
+        mut done: impl FnMut(u32) -> bool,
+    ) -> Result<u32> {
+        let start = Instant::now();
+        loop {
+            let last_error = match self.dhcsr() {
+                Ok(dhcsr) if done(dhcsr) => return Ok(dhcsr),
+                Ok(_) => None,
+                Err(e @ Error::Ack { .. }) => {
+                    let _ = self.mem.recover();
+                    Some(e)
+                }
+                Err(e) => return Err(e),
+            };
+            if start.elapsed() >= self.timeout {
+                return Err(last_error.unwrap_or(Error::Timeout(what)));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Polls `DHCSR` until `done` accepts it, returning the accepted value.
@@ -795,6 +823,41 @@ mod tests {
             );
         }
         assert_eq!(dp.probe().resets, 1);
+    }
+
+    #[test]
+    fn resets_ride_out_faults_while_the_chip_comes_out_of_reset() {
+        let mut dp = connected();
+        dp.probe().poke(0x0000_0000, 0x2000_8000);
+        dp.probe().poke(0x0000_0004, 0x0800_0201);
+        dp.probe().faults_after_reset = 3;
+        {
+            let mut core = CortexM::new(MemAp::new(&mut dp, ApAddress::V1(0)));
+            core.reset_and_halt().unwrap();
+            assert_eq!(core.read_core_reg(CoreRegister::Pc).unwrap(), 0x0800_0200);
+            core.reset_and_run().unwrap();
+            assert!(!core.status().unwrap().halted);
+        }
+        assert_eq!(dp.probe().resets, 2);
+    }
+
+    #[test]
+    fn a_core_that_never_answers_after_reset_reports_the_fault() {
+        let mut dp = connected();
+        dp.probe().faults_after_reset = u32::MAX;
+        let mut core = CortexM::new(MemAp::new(&mut dp, ApAddress::V1(0)))
+            .with_timeout(Duration::from_millis(20));
+        let err = core.reset_and_halt().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Ack {
+                    ack: crate::proto::Ack::Fault,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]

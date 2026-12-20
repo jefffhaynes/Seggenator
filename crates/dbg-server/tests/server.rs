@@ -1252,3 +1252,46 @@ async fn watchpoints_by_address_and_symbol() {
     drop(demo);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fault_catching_can_be_turned_off_at_open() {
+    // DEMCR: vector catch bits VC_HARDERR (10) down to VC_CORERESET (0).
+    const DEMCR: &str = "0xe000edfc";
+    const VECTOR_CATCH: u32 = 0x7F1;
+    let read_demcr = async |server: &Server, who: &Arc<ClientInfo>| {
+        let r = call(
+            server,
+            who,
+            "mem.read",
+            json!({"address": DEMCR, "length": 4, "format": "words"}),
+        )
+        .await
+        .unwrap();
+        hex_u32(&r["words"][0])
+    };
+
+    let demo = Demo::start(Scenario::Steady);
+    let server = Server::new(demo.engine.clone(), ServerConfig::default());
+    let agent = agent();
+    call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    assert_ne!(
+        read_demcr(&server, &agent).await & VECTOR_CATCH,
+        0,
+        "faults are caught by default"
+    );
+    call(&server, &agent, "session.close", json!({}))
+        .await
+        .unwrap();
+
+    call(
+        &server,
+        &agent,
+        "session.open",
+        json!({"catch_faults": false}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_demcr(&server, &agent).await & VECTOR_CATCH, 0);
+}

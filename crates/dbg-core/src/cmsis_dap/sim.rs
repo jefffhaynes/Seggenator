@@ -21,6 +21,10 @@ pub struct DapSim<P> {
     responses: VecDeque<Vec<u8>>,
     max_in_flight: usize,
     commands: usize,
+    /// The command, counted from 1 as [`commands`](Self::commands) counts them, whose
+    /// response comes back with a wrong command byte, as a probe with a firmware bug
+    /// might send.
+    pub garble_response: Option<usize>,
 }
 
 impl<P: Probe> DapSim<P> {
@@ -33,6 +37,7 @@ impl<P: Probe> DapSim<P> {
             responses: VecDeque::new(),
             max_in_flight: 0,
             commands: 0,
+            garble_response: None,
         }
     }
 
@@ -49,6 +54,11 @@ impl<P: Probe> DapSim<P> {
     /// Commands handled so far.
     pub fn commands(&self) -> usize {
         self.commands
+    }
+
+    /// Responses waiting to be read.
+    pub fn pending(&self) -> usize {
+        self.responses.len()
     }
 
     fn info(&self, which: u8) -> Vec<u8> {
@@ -251,7 +261,10 @@ impl<P: Probe> DapTransport for DapSim<P> {
             ));
         }
         self.commands += 1;
-        let response = self.serve(packet);
+        let mut response = self.serve(packet);
+        if self.garble_response == Some(self.commands) {
+            response[0] = 0x7F;
+        }
         self.responses.push_back(response);
         self.max_in_flight = self.max_in_flight.max(self.responses.len());
         Ok(())

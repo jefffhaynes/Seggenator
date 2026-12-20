@@ -191,6 +191,10 @@ fn lane(address: u64) -> u32 {
 }
 
 impl<P: Probe> MemoryAccess for MemAp<'_, P> {
+    fn recover(&mut self) -> Result<()> {
+        self.dp.clear_sticky_errors()
+    }
+
     fn read_block_u32(&mut self, address: u64, out: &mut [u32]) -> Result<()> {
         let reads = self.read_units(address, out.len(), CSW_SIZE_WORD)?;
         out.copy_from_slice(&reads);
