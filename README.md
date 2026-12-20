@@ -26,7 +26,7 @@ The project is built in layers. Each one talks only to the layers next to it.
 | 4e. Symbols | ELF and DWARF: functions, inlined frames, source lines, CFI unwinding, local and global variables, and C expressions over them. | [`crates/dbg-sym`](crates/dbg-sym) |
 | 5. The API | One typed, versioned API for every client: 43 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
 | 6. Clients | An MCP server for AI agents, and a command line tool that people and scripts use the same way. | [`crates/dbg-mcp`](crates/dbg-mcp), [`crates/dbg-cli`](crates/dbg-cli) |
-| 7. App | A desktop app for people: RTT console, debug views, probes and an activity log of what agents did. A client of the API like any other, served on localhost by `dbg app`. | [`app/`](app/), [`crates/dbg-web`](crates/dbg-web) |
+| 7. App | A desktop app for people: a lightweight RTT viewer and flasher, debug views, probes and an activity log of what agents did. A client of the API like any other, served on localhost by `dbg app`. | [`app/`](app/), [`crates/dbg-web`](crates/dbg-web) |
 
 ### Design notes
 
@@ -157,15 +157,25 @@ a person can always take control from an agent, and the agent is told who has it
 
 ### The app
 
-`dbg app` opens the debugger's app in a window of its own: a live RTT console with search,
-filters, plots and halt-on triggers; source, breakpoints, call stack, registers, memory,
-watches and a fault report; probes and firmware; and an activity log of every call people
-and agents made.
+`dbg app` opens the debugger's app in a window of its own. At its simplest it is a
+lightweight RTT viewer and flasher, in the spirit of SEGGER's RTT Viewer and J-Flash Lite:
+
+- **Console**: every RTT channel live on one timeline, with search, filters, plots,
+  halt-on triggers, input to the target, and logging to a file.
+- **Flash**: drop or pick an ELF, Intel HEX or raw binary file and flash it, with verify
+  and what to do after (run, run to main, reset and halt). F8 flashes the latest build
+  again from any view, and the app can flash each new build as the file changes. The chip
+  can be erased.
+
+Beyond that, it has source-level debugging (source, breakpoints, call stack, registers,
+memory, watches and a fault report), probes and sessions, and an activity log of every
+call people and agents made.
 
 ```
-(cd app && npm ci && npm run build)   # once, and after changing the front end
-cargo run -p dbg-cli -- app --sim     # a simulated STM32F407 that only this app sees
-cargo run -p dbg-cli -- app           # the debug server's probes, shared with agents
+(cd app && npm ci && npm run build)       # once, and after changing the front end
+cargo run -p dbg-cli -- app --sim         # a simulated STM32F407 that only this app sees
+cargo run -p dbg-cli -- app               # the debug server's probes, shared with agents
+cargo run -p dbg-cli -- app --view flash  # open straight into the flasher (or console)
 ```
 
 Without `--sim`, the app is a client of the same debug server as `dbg mcp` and `dbg call`,
