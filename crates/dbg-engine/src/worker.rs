@@ -78,6 +78,8 @@ pub(crate) struct Context {
 
 /// `BKPT #0`, the instruction a software breakpoint writes.
 const BKPT: u16 = 0xBE00;
+/// `BKPT 0xAB`: a semihosting call, with the operation in R0 and its argument in R1.
+const SEMIHOSTING_BKPT: u16 = 0xBEAB;
 
 /// Whether a Thumb halfword is a `BKPT` instruction (any immediate).
 fn is_bkpt(halfword: u16) -> bool {
@@ -549,6 +551,11 @@ impl Context {
     /// breakpoint is stepped over with its comparator disabled, and a software one with
     /// the original instruction put back for the step. A `BKPT` instruction in the
     /// firmware itself would halt again every time it ran, so PC moves past it.
+    ///
+    /// Semihosting calls (`BKPT 0xAB`) are not serviced: one is moved past with R0, its
+    /// result, set to -1, which semihosting calls return when they fail. Left as it was,
+    /// R0 would still hold the operation number, which the firmware would take for a
+    /// result, such as a valid file handle from `SYS_OPEN`.
     fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
         let Some(pc) = self.cores[index].pc else {
             return Ok(false);
@@ -581,8 +588,14 @@ impl Context {
             .target
             .memory()
             .and_then(|mut m| m.read_bytes(pc, &mut at_pc));
-        if read.is_ok() && is_bkpt(u16::from_le_bytes(at_pc)) {
-            self.with_core(index, |c| c.write_core_reg(CoreRegister::Pc, pc as u32 + 2))?;
+        let instruction = u16::from_le_bytes(at_pc);
+        if read.is_ok() && is_bkpt(instruction) {
+            self.with_core(index, |c| {
+                if instruction == SEMIHOSTING_BKPT {
+                    c.write_core_reg(CoreRegister::R0, u32::MAX)?;
+                }
+                c.write_core_reg(CoreRegister::Pc, pc as u32 + 2)
+            })?;
             return Ok(true);
         }
         Ok(false)

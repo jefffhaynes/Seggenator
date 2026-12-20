@@ -253,6 +253,35 @@ async fn a_bkpt_in_the_firmware_is_stepped_past() {
 }
 
 #[tokio::test]
+async fn a_semihosting_call_is_stepped_past_as_failed() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let at = 0x0800_0600u32;
+    // `bkpt #0xAB`, then `nop`, with SYS_OPEN (0x01) in R0.
+    {
+        let mut sim = sim.sim.lock();
+        sim.poke(at, 0xBF00_BEAB);
+        sim.set_core_register(0, 0x01);
+        sim.execute_bkpt(at);
+    }
+    session.wait_for_halt(CORE, WAIT).await.unwrap();
+    session.step(CORE).await.unwrap();
+    // Not serviced: R0, the call's result, says it failed, rather than handle 1.
+    assert_eq!(sim.sim.lock().core_register(0), u32::MAX);
+
+    // Any other BKPT leaves R0 alone.
+    {
+        let mut sim = sim.sim.lock();
+        sim.poke(at, 0xBF00_BE01);
+        sim.set_core_register(0, 0x01);
+        sim.execute_bkpt(at);
+    }
+    session.wait_for_halt(CORE, WAIT).await.unwrap();
+    session.step(CORE).await.unwrap();
+    assert_eq!(sim.sim.lock().core_register(0), 0x01);
+}
+
+#[tokio::test]
 async fn faults_halt_the_core_and_decode() {
     let engine = engine();
     let (sim, session) = open(&engine).await;
