@@ -49,6 +49,7 @@ enum Command {
 
 fn main() -> ExitCode {
     quiet_broken_pipe();
+    keep_standard_handles_out_of_children();
     let cli = Cli::parse();
     let result = match cli.command {
         Command::List { probes, json } => list(probes, json)
@@ -148,6 +149,45 @@ fn quiet_broken_pipe() {
     // requirements.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+/// Stops programs that `dbg` starts from holding on to the standard input, output and error
+/// it was given, unless they are passed on to them on purpose.
+///
+/// Windows hands a new process every inheritable handle of the process that starts it, and
+/// the handles a parent gives a child for its standard streams are inheritable. So a debug
+/// server that `dbg call` starts, which runs on after `dbg call` exits, would otherwise keep
+/// the write end of a pipe reading `dbg call`'s output open, and whatever reads that pipe
+/// (a script capturing the output, an MCP client, the `dbg-app` launcher) would wait for the
+/// end of the output until the debug server exits. Clearing the flag on these three handles
+/// does not stop `Stdio::inherit()` from passing them on: the standard library gives each
+/// child an inheritable copy of its own.
+fn keep_standard_handles_out_of_children() {
+    #[cfg(windows)]
+    {
+        type Handle = *mut std::ffi::c_void;
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+        const HANDLE_FLAG_INHERIT: u32 = 0x1;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(which: u32) -> Handle;
+            fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
+        }
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: GetStdHandle takes no pointers and returns a handle owned by this
+            // process, null, or INVALID_HANDLE_VALUE (-1). SetHandleInformation only changes
+            // a flag on a valid handle, which is checked first. Its result is ignored: a
+            // handle that cannot take the flag is not one a reader is waiting on.
+            unsafe {
+                let handle = GetStdHandle(which);
+                if !handle.is_null() && handle.addr() != usize::MAX {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
     }
 }
 

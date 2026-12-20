@@ -1,0 +1,84 @@
+# nfpm configuration for the dbg .deb and .rpm packages. packaging/linux/package.sh runs
+# nfpm with these environment variables set:
+#   VERSION    the release version, such as 0.1.0
+#   ARCH       the architecture in Go's names: amd64 or arm64
+#   BIN_DIR    the folder holding the built dbg and dbg-app
+#   GLIBC_MIN  the newest glibc symbol version the binaries need, such as 2.34
+# Paths are relative to the repository root, where package.sh runs nfpm.
+name: dbg
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: devel
+priority: optional
+maintainer: Seggenator <https://github.com/jefffhaynes/Seggenator>
+vendor: Seggenator
+homepage: https://github.com/jefffhaynes/Seggenator
+license: MIT OR Apache-2.0
+description: |-
+  Open debug probe tools for microcontrollers
+  dbg flashes and debugs Arm Cortex-M chips through CMSIS-DAP and ST-LINK probes,
+  and shows their RTT logs. A debug server shares each target between a desktop
+  app, the command line, GDB and IDEs, and AI agents over MCP.
+
+contents:
+  - src: ${BIN_DIR}/dbg
+    dst: /usr/bin/dbg
+    expand: true
+    file_info:
+      mode: 0755
+  - src: ${BIN_DIR}/dbg-app
+    dst: /usr/bin/dbg-app
+    expand: true
+    file_info:
+      mode: 0755
+  - src: packaging/linux/60-dbg.rules
+    dst: /usr/lib/udev/rules.d/60-dbg.rules
+    file_info:
+      mode: 0644
+  - src: packaging/linux/dbg.desktop
+    dst: /usr/share/applications/dbg.desktop
+    file_info:
+      mode: 0644
+  - src: app/public/icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/dbg.svg
+    file_info:
+      mode: 0644
+  - src: LICENSE-MIT
+    dst: /usr/share/licenses/dbg/LICENSE-MIT
+    type: license
+    packager: rpm
+  - src: LICENSE-APACHE
+    dst: /usr/share/licenses/dbg/LICENSE-APACHE
+    type: license
+    packager: rpm
+  - src: packaging/linux/copyright
+    dst: /usr/share/doc/dbg/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  postremove: packaging/linux/postremove.sh
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC_MIN})
+  rpm:
+    depends:
+      - glibc >= ${GLIBC_MIN}
+
+deb:
+  fields:
+    Bugs: https://github.com/jefffhaynes/Seggenator/issues
+
+rpm:
+  # The postinstall script makes the plugdev group with groupadd.
+  requires:
+    post:
+      - /usr/sbin/groupadd
+  summary: Open debug probe tools for microcontrollers
+  group: Development/Debuggers
+  compression: zstd

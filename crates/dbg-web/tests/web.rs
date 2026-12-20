@@ -336,6 +336,38 @@ async fn closing_a_socket_reports_the_client() {
 }
 
 #[tokio::test]
+async fn open_pages_count_the_sockets_open_now() {
+    let server = serve(api(), WebOptions::default()).await.unwrap();
+    let pages = server.open_pages();
+    assert_eq!(*pages.borrow(), 0);
+    let wait_for = |pages: &tokio::sync::watch::Receiver<usize>, n: usize| {
+        let mut pages = pages.clone();
+        async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                pages.wait_for(|&open| open == n),
+            )
+            .await
+            .expect("the count changes")
+            .expect("the server is running");
+        }
+    };
+
+    let mut first = connect(&server.rpc_url(), None).await.unwrap();
+    // A call answered means the socket is being served, so it has been counted.
+    call(&mut first, 1, "probe.list", json!({})).await;
+    let mut second = connect(&server.rpc_url(), None).await.unwrap();
+    call(&mut second, 1, "probe.list", json!({})).await;
+    wait_for(&pages, 2).await;
+
+    first.close(None).await.unwrap();
+    wait_for(&pages, 1).await;
+    second.close(None).await.unwrap();
+    wait_for(&pages, 0).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn sockets_can_be_relayed_to_a_separate_debug_server() {
     // A stand-in for `dbg daemon`: each connection is one client of `api()`, and a report
     // goes out when a connection closes.

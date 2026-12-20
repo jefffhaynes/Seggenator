@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer for dbg, built with WiX Toolset v5 by packaging/windows/package.ps1.
+
+  A per-user install, so it needs no administrator rights: dbg.exe and dbg-app.exe go to
+  %LOCALAPPDATA%\Programs\dbg, that folder is added to the user's PATH, and a Start menu
+  entry named dbg opens the app through dbg-app.exe. Installing a newer version replaces an
+  older one; uninstalling from Settings > Apps removes all of it.
+
+  Preprocessor variables (wix build -d NAME=VALUE):
+    Version  the release version, such as 0.1.0
+    BinDir   the folder holding the built dbg.exe and dbg-app.exe
+    RepoDir  the repository root
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="dbg"
+           Manufacturer="Seggenator"
+           Version="$(var.Version)"
+           UpgradeCode="F023F48F-5F06-40A2-B1EA-B534B0DFA596"
+           Scope="perUser"
+           Compressed="yes">
+    <SummaryInformation Description="dbg: open debug probe tools for microcontrollers" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of dbg is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="dbg.ico" SourceFile="$(var.RepoDir)\packaging\icons\dbg.ico" />
+    <Property Id="ARPPRODUCTICON" Value="dbg.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jefffhaynes/Seggenator" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/jefffhaynes/Seggenator/blob/main/docs/getting-started.md" />
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.RepoDir)\packaging\windows\license.rtf" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Open dbg from the Start menu, or run dbg in a new terminal: dbg app --sim tries the app on a simulated board. The getting-started guide is linked from dbg's entry in Settings &gt; Apps." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="dbg" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="dbg">
+      <ComponentGroupRef Id="Programs" />
+      <ComponentRef Id="StartMenuEntry" />
+    </Feature>
+  </Package>
+
+  <!--
+    Files in a per-user folder can't be a component's key path, so each component is keyed
+    by a value under HKCU, and the folders this package creates are removed on uninstall.
+    WiX can't generate the GUID of a component that holds files but is keyed by a registry
+    value, so those components have fixed GUIDs. Keep each one as long as its component
+    installs the same files to the same place, so upgrades and uninstalls find them.
+  -->
+  <Fragment>
+    <ComponentGroup Id="Programs" Directory="INSTALLFOLDER">
+      <Component Id="Dbg" Guid="7DDDC200-88B9-4B4C-954F-3F7430A502C1">
+        <File Id="dbg.exe" Source="$(var.BinDir)\dbg.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="dbg.exe"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]"
+                     Part="last" Action="set" System="no" Permanent="no" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="Launcher" Guid="3200FDE6-E36B-4F37-8207-C316B96F4637">
+        <File Id="dbg_app.exe" Source="$(var.BinDir)\dbg-app.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="dbg-app.exe"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Licenses" Guid="7F20CB45-6F91-439D-80DF-BB5642B3178B">
+        <File Id="LICENSE_MIT" Source="$(var.RepoDir)\LICENSE-MIT" Name="LICENSE-MIT.txt" KeyPath="no" />
+        <File Id="LICENSE_APACHE" Source="$(var.RepoDir)\LICENSE-APACHE" Name="LICENSE-APACHE.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="Licenses"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuEntry">
+        <Shortcut Id="AppShortcut" Name="dbg"
+                  Description="Flash, debug and watch RTT logs on microcontrollers"
+                  Target="[INSTALLFOLDER]dbg-app.exe" WorkingDirectory="INSTALLFOLDER"
+                  Icon="dbg.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Seggenator\dbg" Name="StartMenuEntry"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Fragment>
+</Wix>

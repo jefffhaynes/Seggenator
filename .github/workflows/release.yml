@@ -1,0 +1,309 @@
+# Builds dbg's release packages for Linux, macOS and Windows, tests each one installed,
+# and, for a version tag, puts them in a draft GitHub release.
+#
+#   - Push a tag vX.Y.Z (matching the version in Cargo.toml): the packages and SHA256SUMS
+#     go into a draft release named after the tag. Nothing is published until someone
+#     opens the draft on GitHub and presses Publish.
+#   - Pull requests that change packaging, and manual runs (Actions > Release > Run
+#     workflow): the same builds and tests, with the packages kept as the run's artifacts.
+#
+# Packages:
+#   Linux x86_64 and aarch64  .deb, .rpm, .tar.gz (built on Ubuntu 22.04, so glibc 2.35+)
+#   macOS universal           .pkg, .tar.gz (ad hoc signed, not notarized)
+#   Windows x86_64            .msi (per user, no admin rights), .zip
+#
+# packaging/README.md describes the packages and the scripts that make them.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/**"
+      - "crates/dbg-launcher/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # nfpm builds the .deb and .rpm. The matrix below holds each download's sha256, from
+  # the release's checksums.txt; change them with the version.
+  NFPM_VERSION: "2.49.2"
+  # WiX v5 is the newest release under the MS-RL license alone; later ones add a
+  # maintenance-fee EULA that has to be accepted.
+  WIX_VERSION: "5.0.2"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        name: Read the version, and check it against the tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::no version in Cargo.toml's [workspace.package]"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "Version $version"
+
+  app:
+    name: App front end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-dist
+          path: app/dist
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: [version, app]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+            nfpm_arch: x86_64
+            nfpm_sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            nfpm_arch: arm64
+            nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+    runs-on: ${{ matrix.runner }}
+    # A hung step otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-dist
+          path: app/dist
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p dbg-cli -p dbg-launcher --target ${{ matrix.target }}
+      - name: Install nfpm
+        run: |
+          file="nfpm_${NFPM_VERSION}_Linux_${{ matrix.nfpm_arch }}.tar.gz"
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$file"
+          echo "${{ matrix.nfpm_sha256 }}  $file" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/nfpm"
+          tar -xzf "$file" -C "$RUNNER_TEMP/nfpm" nfpm
+          echo "$RUNNER_TEMP/nfpm" >>"$GITHUB_PATH"
+      - name: Package
+        run: packaging/linux/package.sh "$VERSION" ${{ matrix.target }} dist
+      - name: Test the .deb, installed
+        timeout-minutes: 15
+        run: |
+          sudo apt-get install -y "./dist/dbg_${VERSION}_${{ matrix.deb_arch }}.deb" desktop-file-utils
+          test -f /usr/lib/udev/rules.d/60-dbg.rules
+          desktop-file-validate /usr/share/applications/dbg.desktop
+          python3 -I packaging/smoke_test.py /usr/bin/dbg
+          sudo apt-get remove -y dbg
+          test ! -e /usr/bin/dbg
+      - name: Test the .rpm, installed on Fedora
+        timeout-minutes: 15
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src fedora:latest sh -euc '
+            dnf install -y -q /usr/bin/udevadm /usr/bin/pkill python3 /src/dist/dbg-*.rpm
+            udevadm verify /usr/lib/udev/rules.d/60-dbg.rules
+            python3 -I packaging/smoke_test.py /usr/bin/dbg
+          '
+      - name: Test the archive's install.sh
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf "dist/dbg-$VERSION-${{ matrix.arch }}-linux.tar.gz" -C "$RUNNER_TEMP/archive"
+          HOME="$RUNNER_TEMP/home" sh "$RUNNER_TEMP/archive/dbg-$VERSION-${{ matrix.arch }}-linux/install.sh" --no-udev
+          "$RUNNER_TEMP/home/.local/bin/dbg" --version
+          test -f "$RUNNER_TEMP/home/.local/share/applications/dbg.desktop"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dbg-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    needs: [version, app]
+    runs-on: macos-latest
+    # A hung step otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-dist
+          path: app/dist
+      - name: Add the Intel target
+        run: rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+      - name: Build
+        run: |
+          cargo build --release --locked -p dbg-cli -p dbg-launcher --target aarch64-apple-darwin
+          cargo build --release --locked -p dbg-cli -p dbg-launcher --target x86_64-apple-darwin
+      - name: Package
+        run: packaging/macos/package.sh "$VERSION" dist
+      - name: Test the .pkg, installed
+        timeout-minutes: 15
+        run: |
+          sudo installer -pkg "dist/dbg-$VERSION-macos-universal.pkg" -target /
+          test "$(readlink /usr/local/bin/dbg)" = /Applications/dbg.app/Contents/MacOS/dbg
+          archs=$(lipo -archs /Applications/dbg.app/Contents/MacOS/dbg)
+          case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "dbg holds only $archs"; exit 1 ;; esac
+          codesign --verify --deep --strict /Applications/dbg.app
+          plutil -lint /Applications/dbg.app/Contents/Info.plist
+          python3 -I packaging/smoke_test.py /usr/local/bin/dbg
+      - name: Test the Intel half under Rosetta
+        timeout-minutes: 15
+        run: |
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 /usr/local/bin/dbg --version
+          else
+            echo "Rosetta is not installed on this runner; skipped."
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dbg-macos-universal
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    needs: [version, app]
+    runs-on: windows-latest
+    # A hung step otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # Link the C runtime statically, so dbg runs on machines without the Visual C++
+      # redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-dist
+          path: app/dist
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+      - name: Build
+        run: cargo build --release --locked -p dbg-cli -p dbg-launcher --target x86_64-pc-windows-msvc
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          wix extension add --global "WixToolset.UI.wixext/$env:WIX_VERSION"
+      - name: Package
+        run: packaging\windows\package.ps1 -Version $env:VERSION -Target x86_64-pc-windows-msvc -OutDir dist
+      - name: Test the .msi, installed and uninstalled
+        timeout-minutes: 15
+        run: |
+          $msi = (Resolve-Path "dist\dbg-$env:VERSION-x86_64-windows.msi").Path
+          $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /l*v install.log"
+          if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 80; throw "install failed: $($install.ExitCode)" }
+
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\dbg'
+          foreach ($exe in 'dbg.exe', 'dbg-app.exe') {
+            if (-not (Test-Path (Join-Path $dir $exe))) { throw "$exe is not installed in $dir" }
+          }
+          $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+          if ($userPath -notlike "*$dir*") { throw "the user's PATH does not hold $dir`: $userPath" }
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\dbg.lnk'
+          if (-not (Test-Path $shortcut)) { throw "no Start menu entry at $shortcut" }
+          python -I packaging\smoke_test.py (Join-Path $dir 'dbg.exe')
+          if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
+
+          $remove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log"
+          if ($remove.ExitCode -ne 0) { Get-Content uninstall.log -Tail 80; throw "uninstall failed: $($remove.ExitCode)" }
+          if (Test-Path (Join-Path $dir 'dbg.exe')) { throw "uninstalling left dbg.exe behind" }
+          if (Test-Path $shortcut) { throw "uninstalling left the Start menu entry behind" }
+          $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+          if ($userPath -like "*$dir*") { throw "uninstalling left $dir on the PATH" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dbg-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [version, linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dbg-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * | tee SHA256SUMS
+      - name: Draft the release
+        run: |
+          tag="$GITHUB_REF_NAME"
+          sed "s/@VERSION@/$VERSION/g" packaging/release-notes.md >"$RUNNER_TEMP/notes.md"
+          if gh release view "$tag" --json isDraft --jq .isDraft >"$RUNNER_TEMP/draft" 2>/dev/null; then
+            if [ "$(cat "$RUNNER_TEMP/draft")" != true ]; then
+              echo "::error::release $tag is already published; its files are left as they are"
+              exit 1
+            fi
+            gh release upload "$tag" dist/* --clobber
+          else
+            prerelease=
+            case "$VERSION" in *-*) prerelease=--prerelease ;; esac
+            gh release create "$tag" dist/* --draft --verify-tag $prerelease \
+              --title "dbg $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+          fi
+          echo "Draft release: $(gh release view "$tag" --json url --jq .url)" >>"$GITHUB_STEP_SUMMARY"

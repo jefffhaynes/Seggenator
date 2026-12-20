@@ -36,7 +36,10 @@ existing debug stacks or vendor libraries.
   placed, not routed), and the [target adapter](hardware/target-adapter/) (routed), which
   takes probe-hs's 20-pin header to five other common debug connectors.
 
-[Status](#status) says what has run on real hardware so far.
+[Status](#status) says what has run on real hardware so far. To try it,
+[docs/getting-started.md](docs/getting-started.md) goes from installing to flashing a board
+and adding the MCP server to Claude Code, and `dbg app --sim` runs everything on a
+simulated board, with no hardware.
 
 ## probe-hs
 
@@ -136,6 +139,7 @@ crates/
   dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
   dbg-web/     serves the app, and the API over a WebSocket, on localhost
   dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp`, `dbg gdb` and `dbg app`
+  dbg-launcher/  `dbg-app`, which opens the app from a desktop shortcut without a console window
 app/           the desktop app's front end (TypeScript, React)
 bench/         hardware bench runs on boards: stm32n6/ runs dbg on an STM32N6570-DK through
                its on-board ST-LINK
@@ -143,9 +147,21 @@ firmware/
   probe-hs/      probe-hs firmware: CMSIS-DAP v2, the native protocol, SWO, VCOM, target power
   probe-hs-boot/ its USB DFU bootloader
   pi-funprog/    programs a new board's first firmware from a Raspberry Pi's GPIO pins
-docs/          the support matrix in full, probe-hs bring-up, and the images in this README
+docs/          getting started, the support matrix in full, probe-hs bring-up, and the images
+               in this README
 hardware/      Waffle EDA projects: probe boards (probe-hs, probe-lite), target-adapter
+packaging/     installers and release archives for Windows, macOS and Linux, udev rules, icons
 ```
+
+## Installing
+
+Installers for Windows (.msi), macOS (.pkg) and Linux (.deb, .rpm and .tar.gz, for x86-64
+and 64-bit Arm) are on the [releases page](https://github.com/jefffhaynes/Seggenator/releases).
+Each one installs `dbg`, a desktop entry for the app, and on Linux the udev rules that let
+people use probes without root. [docs/getting-started.md](docs/getting-started.md) goes
+from installing to connecting a probe, flashing, RTT, GDB and VS Code, and adding the MCP
+server to Claude Code. [packaging/README.md](packaging/README.md) covers how releases are
+built.
 
 ## Building
 
@@ -214,10 +230,11 @@ confirmation request that only a person can grant, with `dbg confirm` at a termi
 an app. The journal (`--journal`, or `dbg call record.query`) shows who did what.
 
 `dbg mcp` serves the same API to an AI agent over MCP on stdin and stdout, as task-level
-tools (`--full` offers every method). To add it to Claude Code:
+tools (`--full` offers every method). With `dbg` installed (see [Installing](#installing),
+or `cargo install --path crates/dbg-cli` after building the app's front end as in
+[The app](#the-app)), add it to Claude Code:
 
 ```
-cargo install --path crates/dbg-cli
 claude mcp add dbg -- dbg mcp
 ```
 
@@ -358,7 +375,10 @@ division by zero after 12 seconds of run time and halts in its fault handler, an
 when resumed.
 
 The window is Chrome, Edge or Chromium in app mode, or a tab of the default browser when
-none is installed. [app/README.md](app/README.md) covers working on the front end.
+none is installed. The installers' Start menu, Applications and desktop entries open it
+through `dbg-app` ([`crates/dbg-launcher`](crates/dbg-launcher)), which runs
+`dbg app --exit-when-closed` without a console window and shows its errors in a dialog.
+[app/README.md](app/README.md) covers working on the front end.
 
 Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
 `crates/dbg-capi/examples/list_devices.c` shows the C API in use.

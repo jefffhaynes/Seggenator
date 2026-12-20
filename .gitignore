@@ -19,3 +19,7 @@ _autosave-*
 # Fabrication output is generated from the KiCad sources
 hardware/**/fab/
 hardware/**/gerbers/
+
+# Release packages built by packaging/*/package.*
+/dist/
+__pycache__/

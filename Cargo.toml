@@ -15,6 +15,7 @@ members = [
     "crates/dbg-server",
     "crates/dbg-web",
     "crates/dbg-gdb",
+    "crates/dbg-launcher",
 ]
 
 [workspace.package]
