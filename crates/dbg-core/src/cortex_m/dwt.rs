@@ -14,6 +14,11 @@ use crate::{Error, Result};
 
 /// DWT control register.
 pub const DWT_CTRL: u32 = 0xE000_1000;
+/// `DWT_DEVARCH`, present on ARMv8-M: `ARCHID` 0x1A02 (the ARMv8-M DWT) with `PRESENT` set
+/// reads as [`DEVARCH_V8M`] in its low 21 bits. Reserved (reads as zero) on ARMv7-M.
+pub const DWT_DEVARCH: u32 = 0xE000_1FBC;
+/// `DWT_DEVARCH` bits 20:0 on an ARMv8-M DWT: `PRESENT` and `ARCHID` 0x1A02.
+pub const DEVARCH_V8M: u32 = (1 << 20) | 0x1A02;
 /// First comparator's `COMP` register; comparator `n` starts at `DWT_COMP0 + 16 * n`.
 pub const DWT_COMP0: u32 = 0xE000_1020;
 

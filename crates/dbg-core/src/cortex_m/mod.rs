@@ -433,6 +433,21 @@ impl CpuId {
             None => Arch::V7M,
         }
     }
+
+    /// The architecture of a core whose part number may be unknown, such as one from an
+    /// implementer other than Arm (the Arm China Star-MC1 is ARMv8-M Mainline), given the
+    /// value of [`dwt::DWT_DEVARCH`]. An ARMv8-M DWT identifies itself there; the
+    /// `Architecture` field then tells Baseline (0xC, as for ARMv6-M) from Mainline (0xF).
+    pub fn arch_given_dwt_devarch(self, devarch: u32) -> Arch {
+        if self.core().is_some() || devarch & 0x1F_FFFF != dwt::DEVARCH_V8M {
+            return self.arch();
+        }
+        if (self.0 >> 16) & 0xF == 0xC {
+            Arch::V8MBase
+        } else {
+            Arch::V8MMain
+        }
+    }
 }
 
 /// Core state decoded from `DHCSR`.
@@ -795,6 +810,25 @@ mod tests {
             );
         }
         assert_eq!(dp.probe().resets, 1);
+    }
+
+    #[test]
+    fn unknown_parts_are_placed_by_their_dwt() {
+        // Arm China Star-MC1: implementer 0x63, part 0x132, Architecture 0xF.
+        let star = CpuId(0x631F_1320);
+        assert_eq!(star.core(), None);
+        assert_eq!(star.arch(), Arch::V7M);
+        assert_eq!(star.arch_given_dwt_devarch(0x4770_1A02), Arch::V8MMain);
+        assert_eq!(star.arch_given_dwt_devarch(0), Arch::V7M);
+        // An unknown Baseline part.
+        let baseline = CpuId(0x630C_0010);
+        assert_eq!(baseline.arch_given_dwt_devarch(0x4770_1A02), Arch::V8MBase);
+        assert_eq!(baseline.arch_given_dwt_devarch(0), Arch::V6M);
+        // A known part keeps its own architecture.
+        assert_eq!(
+            CpuId(SIM_CPUID).arch_given_dwt_devarch(0x4770_1A02),
+            CpuId(SIM_CPUID).arch()
+        );
     }
 
     #[test]

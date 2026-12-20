@@ -350,10 +350,14 @@ pub fn flash_driver(description: &TargetDescription) -> Option<Box<dyn FlashDriv
             .sum()
     };
     match description.family.as_deref()? {
-        "stm32f4" => Some(Box::new(stm32f4::Stm32F4Flash::new(
-            workspace,
-            flash_size(0x0800_0000, 0x0820_0000),
-        ))),
+        "stm32f4" => {
+            let size = flash_size(0x0800_0000, 0x0820_0000);
+            Some(Box::new(stm32f4::Stm32F4Flash::new(
+                workspace,
+                size,
+                stm32f4::Stm32F4Flash::is_dual_bank(&description.memory, size),
+            )))
+        }
         "nrf52" => Some(Box::new(nrf52::Nrf52Flash::new(
             workspace,
             flash_size(0, 0x1000_0000),
