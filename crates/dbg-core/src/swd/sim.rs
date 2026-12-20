@@ -92,6 +92,15 @@ enum State {
     TargetselData { value: u64, index: u8 },
 }
 
+/// When in each cycle a probe samples SWDIO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sampling {
+    /// Just before the rising edge, while SWCLK is low.
+    BeforeRisingEdge,
+    /// Just after the rising edge, once the target has moved on to its next bit.
+    AfterRisingEdge,
+}
+
 /// A wire-level SW-DP in front of a [`Probe`]. See the [module docs](self).
 #[derive(Debug)]
 pub struct SwdWire<P> {
@@ -183,14 +192,38 @@ impl<P: Probe> SwdWire<P> {
     }
 
     /// Clocks `cycles` and returns SWDIO as sampled in each, packed least significant bit
-    /// first.
+    /// first. Each cycle is sampled just before its rising edge, as CMSIS-DAP's reference
+    /// firmware samples: the acknowledge of a transfer shows up in the three cycles after
+    /// the turnaround that follows the request.
     pub fn clock(&mut self, cycles: &Cycles) -> Vec<u8> {
+        self.clock_sampled(cycles, Sampling::BeforeRisingEdge)
+    }
+
+    /// Clocks `cycles` and returns SWDIO as a probe that samples just after each rising
+    /// edge sees it, packed least significant bit first. A J-Link reports `HW_JTAG3`
+    /// samples this way: a bit the target drives shows up one cycle earlier than in
+    /// [`clock`](Self::clock), so the acknowledge starts in the turnaround cycle, and the
+    /// last cycle of a run already shows the bit the target drives in the cycle after it.
+    pub fn clock_after_rising_edge(&mut self, cycles: &Cycles) -> Vec<u8> {
+        self.clock_sampled(cycles, Sampling::AfterRisingEdge)
+    }
+
+    fn clock_sampled(&mut self, cycles: &Cycles, sampling: Sampling) -> Vec<u8> {
         if !self.probe_connected {
             self.probe_connected = self.probe.connect(Wire::Swd).is_ok();
         }
         let mut sampled = vec![0u8; cycles.len().div_ceil(8)];
         for i in 0..cycles.len() {
-            if self.cycle(cycles.get(i)) {
+            let host = cycles.get(i);
+            let before = self.cycle(host);
+            let level = match sampling {
+                Sampling::BeforeRisingEdge => before,
+                // After the rising edge the target already drives its next bit; a host
+                // that drives keeps its level until the next cycle, and a released line
+                // is pulled up.
+                Sampling::AfterRisingEdge => self.driving().or(host).unwrap_or(true),
+            };
+            if level {
                 sampled[i / 8] |= 1 << (i % 8);
             }
         }

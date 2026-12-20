@@ -164,8 +164,12 @@ pub trait SwdIo {
     /// [`MIN_IO_CYCLES`].
     fn max_cycles(&self) -> usize;
 
-    /// Clocks `cycles` and returns the level of SWDIO sampled in each, packed least
-    /// significant bit first (`cycles.len().div_ceil(8)` bytes).
+    /// Clocks `cycles` and returns the level of SWDIO in each, packed least significant
+    /// bit first (`cycles.len().div_ceil(8)` bytes). The level of a cycle is the one just
+    /// before its rising edge, the way CMSIS-DAP's reference firmware samples, so the
+    /// acknowledge of a transfer is in the three cycles after the turnaround that follows
+    /// the request. A probe that samples at another point in the cycle moves its samples
+    /// to match.
     fn swd_io(&mut self, cycles: &Cycles) -> Result<Vec<u8>>;
 }
 

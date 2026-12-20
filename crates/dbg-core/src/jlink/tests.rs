@@ -246,3 +246,52 @@ fn a_failed_io_command_is_an_error() {
     let err = link.swj_sequence(8, &[0]).unwrap_err();
     assert!(matches!(err, Error::Target(_)), "{err:?}");
 }
+
+/// A J-Link reports SWDIO as sampled just after each rising edge. On a J-Link V11 reading
+/// an nRF5340's `DPIDR`, the acknowledge came back in the turnaround cycle (sample 8 from
+/// the request's start bit), the data from sample 11 and the parity at sample 43, one
+/// cycle earlier than a probe sampling before the rising edge reports them.
+#[test]
+fn the_emulated_j_link_samples_after_the_rising_edge_like_a_real_one() {
+    let mut sim = JLinkSim::new(SimTarget::new());
+    sim.write(&[cmd::SELECT_IF, interface::SWD]).unwrap();
+    sim.read(&mut [0u8; 4]).unwrap();
+    let mut cycles = crate::swd::Cycles::new();
+    cycles.out_bits(u64::MAX, 56);
+    cycles.idle(2);
+    let start = cycles.len();
+    cycles.out_bits(
+        u64::from(crate::swd::request(dbg_proto::Port::Dp, true, 0)),
+        8,
+    );
+    cycles.release(38);
+    cycles.idle(8);
+    let bytes = cycles.len().div_ceil(8);
+    let mut command = vec![cmd::HW_JTAG3, 0];
+    command.extend_from_slice(&(cycles.len() as u16).to_le_bytes());
+    command.extend_from_slice(cycles.drive());
+    command.extend_from_slice(cycles.levels());
+    sim.write(&command).unwrap();
+    let mut reply = vec![0u8; bytes + 1];
+    sim.read(&mut reply).unwrap();
+    assert_eq!(reply[bytes], 0, "status");
+    let sample = |i: usize| crate::swd::bit(&reply, start + i);
+    // OK is 0b001, least significant bit first.
+    assert_eq!((sample(8), sample(9), sample(10)), (true, false, false));
+    let value = (0..32).fold(0u32, |v, i| v | (u32::from(sample(11 + i)) << i));
+    assert_eq!(value, SIM_DPIDR);
+    assert_eq!(sample(43), SIM_DPIDR.count_ones() % 2 == 1);
+}
+
+#[test]
+fn samples_move_one_cycle_later_across_commands() {
+    // Two runs of 10 cycles: samples after the rising edges, 0b11_0000_0101 and
+    // 0b00_0000_0010, least significant bit first.
+    let mut carry = true;
+    let first = super::sampled_before_rising_edges(&[0b0000_0101, 0b11], 10, &mut carry);
+    assert_eq!(first, [0b0000_1011, 0b10]);
+    assert!(carry);
+    let second = super::sampled_before_rising_edges(&[0b0000_0010, 0b00], 10, &mut carry);
+    assert_eq!(second, [0b0000_0101, 0b00]);
+    assert!(!carry);
+}

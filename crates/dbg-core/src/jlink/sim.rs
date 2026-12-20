@@ -5,7 +5,9 @@
 //! [`JLinkSim`] answers the commands [`JLink`](super::JLink) sends the way SEGGER's
 //! protocol manual describes them, and clocks `HW_JTAG3` cycles into a wire-level SW-DP
 //! ([`SwdWire`]), so every request, turnaround, acknowledge and data bit the host builds
-//! is checked the way a target would check it. Like a J-Link, it takes no new command
+//! is checked the way a target would check it. It reports SWDIO the way a J-Link does,
+//! sampled just after each rising edge, so a bit the target drives shows up one cycle
+//! earlier than a probe sampling before the edge would see it. Like a J-Link, it takes no new command
 //! until the reply to the last one has been read, and it fails a `HW_JTAG3` command larger
 //! than its buffer. Selecting an interface resets its clock, as on a J-Link.
 
@@ -151,7 +153,7 @@ impl<P: Probe> JLinkSim<P> {
             return Ok(());
         }
         let cycles = Cycles::from_packed(count, &command[4..4 + bytes], &command[4 + bytes..]);
-        let mut reply = self.wire.clock(&cycles);
+        let mut reply = self.wire.clock_after_rising_edge(&cycles);
         reply.push(0);
         self.reply(&reply);
         Ok(())

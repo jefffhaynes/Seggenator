@@ -238,6 +238,9 @@ pub struct JLink<T> {
     clock_khz: Option<u16>,
     connected: bool,
     swd: SwdHost,
+    /// SWDIO as the J-Link sampled it after the last rising edge of the last `HW_JTAG3`
+    /// command: the level of the cycle that follows. See [`Jtag3`].
+    swdio_after_last: bool,
     product: Option<String>,
     serial_number: Option<String>,
 }
@@ -265,6 +268,7 @@ impl<T: JLinkTransport> JLink<T> {
             clock_khz: None,
             connected: false,
             swd: SwdHost::new(),
+            swdio_after_last: true,
             product,
             serial_number,
         };
@@ -417,6 +421,7 @@ impl<T: JLinkTransport> JLink<T> {
             Jtag3 {
                 transport: &mut self.transport,
                 max_cycles,
+                swdio_after_last: &mut self.swdio_after_last,
             },
         )
     }
@@ -425,9 +430,18 @@ impl<T: JLinkTransport> JLink<T> {
 /// SWD cycles through `HW_JTAG3`: the command, a padding byte, the cycle count, the
 /// direction bits (1 drives SWDIO) and the levels to drive; the reply is SWDIO as sampled
 /// in every cycle, then a status byte, 0 on success.
+///
+/// A J-Link samples SWDIO just after each rising edge of SWCLK, once the target has
+/// already put out its next bit, so a target's bit shows up in the reply one cycle
+/// earlier than [`SwdIo`] counts it: the first acknowledge bit of a transfer arrives in
+/// the turnaround cycle, and the last sample of a command holds the level of the cycle
+/// after it. [`swd_io`](SwdIo::swd_io) moves every sample one cycle later and starts the
+/// run with the last sample of the command before, which is what the line held while
+/// the clock was stopped between the two.
 struct Jtag3<'a, T> {
     transport: &'a mut T,
     max_cycles: usize,
+    swdio_after_last: &'a mut bool,
 }
 
 impl<T: JLinkTransport> SwdIo for Jtag3<'_, T> {
@@ -454,8 +468,31 @@ impl<T: JLinkTransport> SwdIo for Jtag3<'_, T> {
                 cycles.len()
             )));
         }
-        Ok(reply)
+        Ok(sampled_before_rising_edges(
+            &reply,
+            cycles.len(),
+            self.swdio_after_last,
+        ))
     }
+}
+
+/// Turns `count` samples taken just after each rising edge (packed least significant bit
+/// first) into the levels just before each rising edge: sample `i` moves to cycle `i + 1`,
+/// and cycle 0 takes `carry`, the last sample of the run before. `carry` becomes the last
+/// sample of this run.
+fn sampled_before_rising_edges(after: &[u8], count: usize, carry: &mut bool) -> Vec<u8> {
+    let mut before = vec![0u8; count.div_ceil(8)];
+    let mut level = *carry;
+    for i in 0..count {
+        if level {
+            before[i / 8] |= 1 << (i % 8);
+        }
+        level = crate::swd::bit(after, i);
+    }
+    if count > 0 {
+        *carry = level;
+    }
+    before
 }
 
 impl<T: JLinkTransport> Probe for JLink<T> {
@@ -504,6 +541,8 @@ impl<T: JLinkTransport> Probe for JLink<T> {
         // Selecting an interface resets the clock.
         self.set_speed(self.clock_khz.unwrap_or(DEFAULT_KHZ))?;
         self.swd.reset();
+        // Nothing drives SWDIO yet, and it has a pull-up.
+        self.swdio_after_last = true;
         self.connected = true;
         Ok(())
     }
