@@ -676,6 +676,9 @@ impl Probe for SharedSim {
     fn target_voltage(&mut self) -> Result<u16> {
         self.lock().target_voltage()
     }
+    fn details(&mut self) -> crate::probe::ProbeDetails {
+        self.lock().details()
+    }
 }
 
 /// A [`Transport`] that serves each request frame with an inner [`Probe`], the way probe

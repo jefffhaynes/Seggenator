@@ -2,9 +2,11 @@
 
 use dbg_core::discovery::{self, UsbDevice};
 
+use dbg_core::usb_dap::UsbDap;
+
 use crate::error::{Error, Result};
 use crate::types::{ProbeDescriptor, ProbeId, ProbeKind};
-use crate::worker::BoxProbe;
+use crate::worker::BoxTransport;
 
 /// Short prefix for probe ids, by product.
 fn prefix(device: &UsbDevice) -> &'static str {
@@ -60,10 +62,11 @@ fn is_cmsis_dap(device: &UsbDevice) -> bool {
         || device.known.is_some_and(|k| k.name.contains("CMSIS-DAP"))
 }
 
-/// Opens a CMSIS-DAP probe.
-pub(crate) fn open(descriptor: &ProbeDescriptor) -> Result<BoxProbe> {
-    Err(Error::Unsupported(format!(
-        "opening USB probe `{}`: the CMSIS-DAP transport is not merged yet",
-        descriptor.id
-    )))
+/// Opens a CMSIS-DAP v2 probe's USB endpoints.
+pub(crate) fn open(descriptor: &ProbeDescriptor) -> Result<BoxTransport> {
+    let (Some(vid), Some(pid)) = (descriptor.vendor_id, descriptor.product_id) else {
+        return Err(Error::ProbeNotFound(descriptor.id.clone()));
+    };
+    let dap = UsbDap::open(vid, pid, descriptor.serial_number.as_deref())?;
+    Ok(Box::new(dap))
 }
