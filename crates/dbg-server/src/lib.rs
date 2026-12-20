@@ -76,6 +76,9 @@ pub struct ServerConfig {
     pub rtt: bool,
     /// Make flash programming wait for a person's confirmation, as irreversible calls do.
     pub confirm_writes: bool,
+    /// Firmware images to load when a session opens on one of these probes without an
+    /// image of its own, such as the ELF of a simulated board.
+    pub images: Vec<(dbg_engine::ProbeId, PathBuf)>,
 }
 
 impl Default for ServerConfig {
@@ -87,6 +90,7 @@ impl Default for ServerConfig {
             confirmation_ttl: Duration::from_secs(300),
             rtt: true,
             confirm_writes: false,
+            images: Vec::new(),
         }
     }
 }

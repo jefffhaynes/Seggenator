@@ -111,6 +111,7 @@ pub struct DemoFirmware {
     next: Vec<(Task, u64)>,
     pending: Vec<VecDeque<u8>>,
     shell: Vec<u8>,
+    fault_message: String,
     rpm_target: f64,
     rpm: f64,
     temp: f64,
@@ -150,6 +151,7 @@ impl DemoFirmware {
             next: Vec::new(),
             pending: vec![VecDeque::new(), VecDeque::new()],
             shell: Vec::new(),
+            fault_message: "UsageFault DIVBYZERO in pid_update (pid.c:88)".to_owned(),
             rpm_target: 1200.0,
             rpm: 0.0,
             temp: 31.0,
@@ -158,6 +160,14 @@ impl DemoFirmware {
             written: [0; 2],
             commands: Vec::new(),
         }
+    }
+
+    /// Changes what the hard fault message says after "HardFault: ", such as
+    /// "UsageFault DIVBYZERO in ratio (util.c:8)", to match the firmware a simulated
+    /// target pretends to run.
+    pub fn with_fault_message(mut self, message: &str) -> Self {
+        message.clone_into(&mut self.fault_message);
+        self
     }
 
     /// Times the firmware has booted.
@@ -362,10 +372,11 @@ impl DemoFirmware {
                 self.print(ram, &line);
             }
             Task::Fault => {
-                self.print(
-                    ram,
-                    "\x1b[1;31m*** HardFault: UsageFault DIVBYZERO in pid_update (pid.c:88) ***\x1b[0m\n",
+                let line = format!(
+                    "\x1b[1;31m*** HardFault: {} ***\x1b[0m\n",
+                    self.fault_message
                 );
+                self.print(ram, &line);
                 // The fault handler spins for 20 ms, then a watchdog resets the chip.
                 self.next = vec![(Task::ResetNow, self.uptime + 20_000)];
             }

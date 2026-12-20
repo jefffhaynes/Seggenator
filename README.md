@@ -114,17 +114,23 @@ into a CI step with an exit status. `dbg rtt --help` lists the rest.
 
 `dbg daemon` owns the probes and serves the API on a per-user socket (a named pipe on
 Windows). Every other command starts it when it is not running. `--sim` adds a simulated
-board whose firmware logs over RTT, faults and resets, for trying everything without
-hardware:
+STM32F407 running real firmware, with its ELF and sources loaded when a session opens: it
+logs over RTT, then hard-faults on a division by zero and is reset by its watchdog, every
+twelve seconds of run time. Everything works on it without hardware, source lines,
+backtraces and variables included:
 
 ```
-cargo run -p dbg-cli -- daemon --sim demo &
+cargo run -p dbg-cli -- daemon --sim &
 cargo run -p dbg-cli -- call session.open
 cargo run -p dbg-cli -- call core.run_until '{"until": [{"fault": true}], "timeout_ms": 20000}'
-cargo run -p dbg-cli -- call fault.diagnose --json
+cargo run -p dbg-cli -- call fault.diagnose            # cause, faulting line, call stack, last logs
+cargo run -p dbg-cli -- call core.backtrace '{"locals": true}'
+cargo run -p dbg-cli -- call var.inspect '{"expression": "g_motor"}'
 cargo run -p dbg-cli -- schema --list                   # every method, by tier
 cargo run -p dbg-cli -- schema --method core.run_until  # one method's schema
 ```
+
+`--sim demo` and `--sim steady` offer a generic Cortex-M4F instead, without symbols.
 
 Each answer starts with a one-line summary and ends with suggested next calls, written as
 `dbg call` commands. Calls that cannot be undone, such as writing option bytes, stop with a
@@ -145,7 +151,8 @@ or, for any MCP client that reads a JSON configuration:
 { "mcpServers": { "dbg": { "command": "dbg", "args": ["mcp"] } } }
 ```
 
-The agent and a person at `dbg call` share the target: one of them controls it at a time,
+`dbg mcp` uses the daemon that is running, so to try it without hardware start
+`dbg daemon --sim` first. The agent and a person at `dbg call` share the target: one of them controls it at a time,
 a person can always take control from an agent, and the agent is told who has it.
 
 ### The app

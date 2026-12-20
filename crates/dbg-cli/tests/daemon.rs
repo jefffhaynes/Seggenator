@@ -1,5 +1,5 @@
-//! End-to-end tests of the user-facing commands: a `dbg daemon` on a
-//! simulated target, driven by `dbg call`, `dbg schema` and `dbg mcp` as
+//! End-to-end tests of the user-facing commands: a `dbg daemon` on the
+//! simulated STM32F407 board, driven by `dbg call`, `dbg schema` and `dbg mcp` as
 //! separate processes, the way a person or an agent runs them.
 
 #![cfg(unix)]
@@ -64,8 +64,21 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // SIGTERM lets the daemon close its sessions and remove its files; kill it only
+        // if it does not exit.
+        // SAFETY: sending a signal to a child process this test started.
+        unsafe {
+            libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let started = Instant::now();
+        while self.child.try_wait().ok().flatten().is_none() {
+            if started.elapsed() > Duration::from_secs(10) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
