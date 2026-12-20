@@ -6,7 +6,7 @@
 //! WinUSB to that interface, which is what this transport opens; on Linux, the device
 //! needs a udev rule like any other probe.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
 use nusb::{Endpoint, Interface, MaybeFuture};
@@ -23,6 +23,17 @@ const INTERFACE: u8 = 0;
 
 /// The endpoint answers arrive on.
 const IN_ENDPOINT: u8 = 0x81;
+
+/// How long each read waits for leftover answer data when the probe is opened. A healthy
+/// ST-LINK has nothing to send, so one wait this long is what emptying costs on each open.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// The most leftover answer data read when the probe is opened, which is more than any
+/// one answer.
+const DRAIN_LIMIT: usize = 64 * 1024;
+
+/// How long a reset ST-LINK has to come back on the bus.
+const REENUMERATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// An ST-LINK's command endpoints.
 pub struct UsbStLink {
@@ -66,9 +77,67 @@ impl UsbStLink {
 
     /// Opens the ST-LINK with this product id and, if given, this serial number, and
     /// starts the protocol on it.
+    ///
+    /// A program that ends in the middle of a command can leave an ST-LINK waiting to
+    /// finish it, and it then ignores new commands. Opening reads and discards any answer
+    /// left behind; if the probe still does not answer, it is reset where the operating
+    /// system allows (not on Windows, where WinUSB cannot reset a device), its endpoints
+    /// are reset, and the protocol is started once more.
     pub fn open_probe(product_id: u16, serial_number: Option<&str>) -> Result<StLink<Self>> {
         let (link, (product, serial)) = Self::open_device(product_id, serial_number)?;
-        StLink::new(link, product, serial)
+        let first = match StLink::new(link, product.clone(), serial.clone()) {
+            Err(Error::Transport(e)) => e,
+            other => return other,
+        };
+        let serial_number = serial.as_deref().or(serial_number);
+        Self::reset_device(product_id, serial_number);
+        let (mut link, _) = Self::open_device(product_id, serial_number)?;
+        link.clear_halts();
+        link.drain()?;
+        StLink::new(link, product, serial).map_err(|e| match e {
+            Error::Transport(again) => Error::Transport(format!(
+                "the ST-LINK is not answering ({again}; before recovery: {first}). A \
+                 program may have stopped in the middle of a command: unplug the ST-LINK \
+                 and plug it back in"
+            )),
+            other => other,
+        })
+    }
+
+    /// Finds the ST-LINK with this product id and, if given, this serial number.
+    fn find(product_id: u16, serial_number: Option<&str>) -> Result<nusb::DeviceInfo> {
+        nusb::list_devices()
+            .wait()
+            .map_err(|e| usb("listing USB devices", e))?
+            .find(|d| {
+                d.vendor_id() == VENDOR_ID
+                    && d.product_id() == product_id
+                    && serial_number.is_none_or(|s| d.serial_number() == Some(s))
+            })
+            .ok_or_else(|| Error::Usb("the probe is no longer connected".into()))
+    }
+
+    /// Resets the ST-LINK through the operating system, which restarts its firmware, and
+    /// waits for it to come back on the bus. Does nothing where resetting is not
+    /// supported, such as on Windows.
+    fn reset_device(product_id: u16, serial_number: Option<&str>) {
+        let Ok(device) = Self::find(product_id, serial_number).and_then(|info| {
+            info.open()
+                .wait()
+                .map_err(|e| usb("opening the ST-LINK", e))
+        }) else {
+            return;
+        };
+        if device.reset().wait().is_err() {
+            return;
+        }
+        drop(device);
+        // The device leaves the bus and enumerates again, which takes most of a second.
+        std::thread::sleep(Duration::from_secs(1));
+        let deadline = Instant::now() + REENUMERATE_TIMEOUT;
+        while Self::find(product_id, serial_number).is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     #[allow(clippy::type_complexity)]
@@ -79,15 +148,7 @@ impl UsbStLink {
         if !is_stlink(VENDOR_ID, product_id) {
             return Err(Error::InvalidArgument("not an ST-LINK product id"));
         }
-        let info = nusb::list_devices()
-            .wait()
-            .map_err(|e| usb("listing USB devices", e))?
-            .find(|d| {
-                d.vendor_id() == VENDOR_ID
-                    && d.product_id() == product_id
-                    && serial_number.is_none_or(|s| d.serial_number() == Some(s))
-            })
-            .ok_or_else(|| Error::Usb("the probe is no longer connected".into()))?;
+        let info = Self::find(product_id, serial_number)?;
         let names = (
             info.product_string().map(str::to_owned),
             info.serial_number().map(str::to_owned),
@@ -114,15 +175,49 @@ impl UsbStLink {
             .endpoint::<Bulk, In>(IN_ENDPOINT)
             .map_err(|e| usb("opening the answer endpoint", e))?;
         let in_packet = input.max_packet_size().max(1);
-        Ok((
-            Self {
-                _interface: interface,
-                out,
-                input,
-                in_packet,
-            },
-            names,
-        ))
+        let mut link = Self {
+            _interface: interface,
+            out,
+            input,
+            in_packet,
+        };
+        link.drain()?;
+        Ok((link, names))
+    }
+
+    /// Reads and discards any answer the ST-LINK still holds for a command whose program
+    /// ended before reading it: until that answer is read, the ST-LINK takes no new
+    /// commands.
+    fn drain(&mut self) -> Result<()> {
+        let chunk = (8192 / self.in_packet).max(1) * self.in_packet;
+        let mut drained = 0;
+        while drained < DRAIN_LIMIT {
+            let completion = self
+                .input
+                .transfer_blocking(Buffer::new(chunk), DRAIN_TIMEOUT);
+            drained += completion.actual_len;
+            match completion.status {
+                // A zero-length packet ends an answer that filled whole packets.
+                Ok(()) if completion.actual_len == 0 => return Ok(()),
+                Ok(()) => {}
+                // Nothing more arrived in time: the endpoint is empty.
+                Err(TransferError::Cancelled) if completion.actual_len == 0 => return Ok(()),
+                Err(TransferError::Cancelled) => {}
+                Err(TransferError::Stall) => {
+                    let _ = self.input.clear_halt().wait();
+                    return Ok(());
+                }
+                Err(e) => return Err(transfer_error("emptying the answer endpoint", e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Clears a halt on both endpoints, which also resets their data toggles on the host
+    /// and on the probe, in case a transfer cut off in the middle left them out of step.
+    fn clear_halts(&mut self) {
+        let _ = self.out.clear_halt().wait();
+        let _ = self.input.clear_halt().wait();
     }
 
     fn send(&mut self, bytes: &[u8], context: &str) -> Result<()> {

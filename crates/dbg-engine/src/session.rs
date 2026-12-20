@@ -402,6 +402,32 @@ impl Session {
         Ok(())
     }
 
+    /// [`close_and_wait`](Self::close_and_wait) for code without an async runtime: blocks
+    /// the calling thread until the worker has let go of the probe.
+    ///
+    /// A program that exits right after [`close`](Self::close) can end the worker in the
+    /// middle of a probe command. Some probes, such as an ST-LINK, then stop answering
+    /// until they are unplugged, so a program should close with this or
+    /// `close_and_wait` before it exits.
+    pub fn close_blocking(&self, timeout: Duration) -> Result<()> {
+        self.close();
+        let Some(engine) = self.inner.engine.upgrade() else {
+            return Ok(());
+        };
+        let deadline = std::time::Instant::now() + timeout;
+        while engine.holds(self.inner.id, &self.inner.probe.id) {
+            if std::time::Instant::now() >= deadline {
+                return Err(Error::Timeout(format!(
+                    "session {} to let go of the probe after {} ms",
+                    self.inner.id,
+                    timeout.as_millis()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
     /// Whether the session is still open and its probe answering.
     pub fn is_open(&self) -> bool {
         self.inner
