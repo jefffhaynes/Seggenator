@@ -117,7 +117,8 @@ pub struct Outcome {
     pub sectors_erased: u32,
     /// Sectors left alone because they already held the right bytes.
     pub sectors_skipped: u32,
-    /// Whether the programmed sectors were read back and matched.
+    /// Whether every sector the image touches matched it when read back: the programmed
+    /// sectors after programming, and the skipped ones when they were compared.
     pub verified: bool,
 }
 
@@ -348,7 +349,7 @@ fn run(
     }
     outcome.bytes_programmed = total;
 
-    // Verify.
+    // Verify. The sectors left alone were read in the compare phase and matched then.
     if options.verify && !work.is_empty() {
         driver.prepare_read(mem)?;
         let total: u64 = work.iter().map(|a| u64::from(sectors[a].len())).sum();
@@ -377,8 +378,8 @@ fn run(
                 total,
             });
         }
-        outcome.verified = true;
     }
+    outcome.verified = options.verify;
     Ok(outcome)
 }
 
