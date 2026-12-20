@@ -398,13 +398,7 @@ impl RttLog {
 
 /// Runs a query over records and applies limits to the answer.
 pub fn run_query(q: &Query, records: &[Record], ctx: &Context, limits: Limits) -> QueryResult {
-    let unlimited = Query {
-        limit: None,
-        tail: None,
-        ..q.clone()
-    };
-    let all = unlimited.run(records, ctx);
-    let total = all.len();
+    let total = q.count(records, ctx);
     let mut matches = q.run(records, ctx);
     // Within a byte budget, an answer keeps the newest records when the query asks for the
     // tail, and the oldest otherwise.

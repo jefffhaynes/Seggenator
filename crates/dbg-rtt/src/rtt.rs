@@ -115,13 +115,18 @@ pub enum RttEvent {
         /// The offset found in target memory.
         found: u32,
     },
-    /// An up buffer was full when polled. In skip mode the firmware drops writes that do not
-    /// fit, so data may have been lost; in trim mode the ends of writes may be cut.
+    /// An up buffer was at least 90% full when polled. In skip mode the firmware drops
+    /// writes that do not fit, so data may have been lost; in trim mode the ends of writes
+    /// may have been cut; in block mode the firmware may have waited.
     Full {
         /// Index of the up channel.
         channel: usize,
         /// The channel's mode at the time.
         mode: Mode,
+        /// Bytes waiting.
+        used: u32,
+        /// Buffer size.
+        size: u32,
     },
 }
 
@@ -354,10 +359,12 @@ impl Rtt {
             if used == 0 {
                 continue;
             }
-            if used == d.size - 1 {
+            if u64::from(used) * 10 >= u64::from(d.size - 1) * 9 {
                 plan.events.push(RttEvent::Full {
                     channel: i,
                     mode: c.mode,
+                    used,
+                    size: d.size,
                 });
             }
             let base = u64::from(d.buffer);
@@ -705,7 +712,9 @@ mod tests {
             out.events,
             [RttEvent::Full {
                 channel: 0,
-                mode: Mode::NoBlockSkip
+                mode: Mode::NoBlockSkip,
+                used: 7,
+                size: 8
             }]
         );
     }

@@ -577,14 +577,18 @@ impl Query {
         out
     }
 
-    /// Number of matches before `limit` and `tail`.
-    pub fn count(&self, records: &[Record], ctx: &Context) -> usize {
-        let unlimited = Query {
+    /// The same query without `limit` and `tail`.
+    pub fn unlimited(&self) -> Query {
+        Query {
             limit: None,
             tail: None,
             ..self.clone()
-        };
-        unlimited.run(records, ctx).len()
+        }
+    }
+
+    /// Number of matches before `limit` and `tail`.
+    pub fn count(&self, records: &[Record], ctx: &Context) -> usize {
+        self.unlimited().run(records, ctx).len()
     }
 
     /// For each window term, the time ranges it covers.

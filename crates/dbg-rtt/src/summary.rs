@@ -126,12 +126,18 @@ pub struct MessageSummary {
 }
 
 static NUMBERS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"0[xX][0-9a-fA-F_]+|\b[0-9a-fA-F]{8,}\b|-?\d+(?:[.,_]\d+)*").expect("valid regex")
+    Regex::new(r"\b0[xX][0-9a-fA-F_]+|\b[0-9a-fA-F]{8,}\b|-?\b\d+(?:[.,_]\d+)*").expect("valid regex")
 });
 
-/// Masks numbers and hex in a message so repeats group together.
+static LEADING_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[?\s*[0-9][0-9:.,]*\s*\]?\s+").expect("valid regex")
+});
+
+/// Masks numbers and hex in a message so repeats group together, and drops a leading
+/// timestamp.
 pub fn template(text: &str) -> String {
-    NUMBERS.replace_all(text, "#").into_owned()
+    let body = LEADING_TIME.replace(text, "");
+    NUMBERS.replace_all(&body, "#").into_owned()
 }
 
 fn rate_word(r: f64) -> String {
@@ -467,10 +473,19 @@ mod tests {
     }
 
     #[test]
+    fn templates_drop_leading_timestamps() {
+        assert_eq!(
+            template("[00:00:08.025,000] <err> i2c1: timeout, retry 4"),
+            "<err> i2c1: timeout, retry #"
+        );
+        assert_eq!(template("12.5 boot"), "boot");
+    }
+
+    #[test]
     fn templates_mask_numbers() {
         assert_eq!(
             template("i2c1: timeout on 0x48 after 12.5 ms, retry 3"),
-            "i#: timeout on # after # ms, retry #"
+            "i2c1: timeout on # after # ms, retry #"
         );
     }
 
@@ -503,7 +518,7 @@ mod tests {
         assert!(c.sentence.starts_with("Error lines went from 0 to 40 per second at "), "{}", c.sentence);
         assert!(s.headline.contains("Error lines went from 0 to 40"), "{}", s.headline);
         assert_eq!(s.top_problems[0].count, 400);
-        assert_eq!(s.top_problems[0].template, "i#: timeout on #, retry #");
+        assert_eq!(s.top_problems[0].template, "i2c1: timeout on #, retry #");
         assert_eq!(s.channels[0].name.as_deref(), Some("Terminal"));
         assert_eq!(s.channels[0].by_level[&Level::Error], 400);
     }

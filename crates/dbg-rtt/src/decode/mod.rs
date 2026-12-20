@@ -19,7 +19,8 @@ use crate::elf::Firmware;
 use crate::record::{Kind, Level, Record};
 
 /// How to decode a channel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// Decide from the channel name, the firmware and the first bytes.
     #[default]
