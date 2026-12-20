@@ -124,11 +124,24 @@ function Test-Step([string]$Name, [scriptblock]$Body) {
     }
 }
 
+# Records each named check as skipped, for checks that could not run.
+function Add-Skipped([string[]]$Names, [string]$Why) {
+    foreach ($name in $Names) {
+        $results.Add([pscustomobject]@{ Check = $name; Result = 'SKIP'; Ms = 0; Detail = $Why })
+        Write-Host "   SKIP  $name ($Why)" -ForegroundColor Yellow
+        Write-Log "SKIP $name ($Why)"
+    }
+}
+
 # After a failed check, stops the core if GDB left it running, so that the next check
-# starts from a stopped core.
+# starts from a stopped core. Only a core GDB says is running is interrupted: for one that
+# is stopped, or after GDB detached, an interrupt would only wait for a stop that never
+# comes.
 function Stop-Core {
     if (-not $script:mi -or $script:mi.HasExited) { return }
     try {
+        $threads = Send-Mi '-thread-info' 5000 -AllowError
+        if ($threads.Record -notmatch 'state="running"|while the target is running') { return }
         $r = Send-Mi '-exec-interrupt' 5000 -AllowError
         if ($r.Class -eq 'done') { Wait-Stopped 5000 | Out-Null }
     } catch {
@@ -378,6 +391,13 @@ try {
     $entry = Get-MiNumber '(unsigned int)&reset'
     $stackTop = Get-MiNumber '(unsigned int)&_stack_top'
     $mainAddress = Get-MiNumber '(unsigned int)&main'
+    # The checks that start from the core stopped at main, skipped when it does not get there.
+    $mainChecks = @(
+        'Variables by symbol, and an agent shares the target',
+        'A watchpoint stops the core when the firmware writes BENCH_COUNTER',
+        'Instruction steps, then continue and interrupt',
+        'A fault stops with SIGSEGV, monitor fault explains it, and a restart recovers'
+    )
     Write-Log ("entry {0} stack {1} main {2}" -f (Hex $entry), (Hex $stackTop), (Hex $mainAddress))
 
     $connected = Test-Step 'GDB connects and reads the N6 memory map' {
@@ -423,20 +443,25 @@ try {
         } | Out-Null
 
         $atMain = Test-Step 'run with a breakpoint on main stops there' {
-            Send-Mi '-break-insert main' | Out-Null
+            $bkpt = Send-Mi '-break-insert main'
+            $mainAt = Get-StopField $bkpt.Record 'addr'
             $r = Send-Mi '-exec-run' 30000
             Assert ($r.Class -eq 'running') "run answered $($r.Record)"
             $stop = Wait-Stopped 15000
             $reason = Get-StopField $stop 'reason'
             $func = Get-StopField $stop 'func'
+            $addr = Get-StopField $stop 'addr'
             Assert ($reason -eq 'breakpoint-hit') "stopped for '$reason', not the breakpoint: $stop"
-            Assert ($func -eq 'main') "stopped in '$func', not main: $stop"
+            # The first line of a Rust main is often code inlined from another function, and
+            # GDB names the frame after that function (core::ptr::write_volatile, say), so
+            # the stop counts as main's when it is where GDB put main's breakpoint.
+            Assert ($func -eq 'main' -or ($mainAt -and $addr -eq $mainAt)) "stopped in '$func' at $addr, not at main's breakpoint ($mainAt): $stop"
             Send-Mi '-break-delete' | Out-Null
-            "stopped at main ($(Get-StopField $stop 'addr'))"
+            "stopped at main ($addr)"
         }
 
         if ($atMain) {
-            Test-Step 'Variables by symbol, and an agent shares the target' {
+            Test-Step $mainChecks[0] {
                 $magic = Get-MiNumber '*(unsigned int *)&BENCH_MAGIC'
                 Assert ($magic -eq 0x4E36B00F) "BENCH_MAGIC reads $(Hex $magic)"
                 # GDB holds control: an agent reads, but may not resume.
@@ -449,9 +474,9 @@ try {
                 "BENCH_MAGIC $(Hex $magic); the agent read $(([string]$agentRead.data) -replace '\s','') and its resume was refused: $refused"
             } | Out-Null
 
-            Test-Step 'A watchpoint stops the core when the firmware writes BENCH_COUNTER' {
+            Test-Step $mainChecks[1] {
                 $before = Get-MiNumber '*(unsigned int *)&BENCH_COUNTER'
-                Send-Mi '-break-watch *(unsigned int *)&BENCH_COUNTER' | Out-Null
+                Send-Mi '-break-watch "*(unsigned int *)&BENCH_COUNTER"' | Out-Null
                 Send-Mi '-exec-continue' | Out-Null
                 $stop = Wait-Stopped 10000
                 $reason = Get-StopField $stop 'reason'
@@ -462,7 +487,7 @@ try {
                 "stopped by the watchpoint as BENCH_COUNTER went from $before to $after"
             } | Out-Null
 
-            Test-Step 'Instruction steps, then continue and interrupt' {
+            Test-Step $mainChecks[2] {
                 $pc0 = Get-MiNumber '$pc'
                 Send-Mi '-exec-step-instruction' | Out-Null
                 Wait-Stopped 5000 | Out-Null
@@ -482,7 +507,7 @@ try {
                 "stepped $(Hex $pc0) to $(Hex $pc1); ran 1 s and paused with SIGINT, BENCH_COUNTER $count0 to $count1"
             } | Out-Null
 
-            Test-Step 'A fault stops with SIGSEGV, monitor fault explains it, and a restart recovers' {
+            Test-Step $mainChecks[3] {
                 # UDF #0 in scratch SRAM: an undefined instruction, with no bus access.
                 Send-Mi "-data-write-memory-bytes $(Hex $scratch) 00de00de" | Out-Null
                 Send-Mi "-data-evaluate-expression `"`$pc = $(Hex $scratch)`"" | Out-Null
@@ -504,6 +529,8 @@ try {
                 $first = ($why -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1).Trim()
                 "SIGSEGV; monitor fault: '$first'; restarted and running again"
             } | Out-Null
+        } else {
+            Add-Skipped $mainChecks 'run did not stop at main'
         }
 
         Test-Step 'SRAM throughput through GDB (64 KiB written and read back)' {
@@ -521,9 +548,7 @@ try {
             '{0:n0} KiB/s written ({1} ms), {2:n0} KiB/s read ({3} ms)' -f (65536 / 1.024 / [Math]::Max(1, $writeMs)), $writeMs, (65536 / 1.024 / [Math]::Max(1, $readMs)), $readMs
         } | Out-Null
     } else {
-        foreach ($name in @('monitor reset halt starts the program again without a reset', 'run with a breakpoint on main stops there', 'SRAM throughput through GDB (64 KiB written and read back)')) {
-            $results.Add([pscustomobject]@{ Check = $name; Result = 'SKIP'; Ms = 0; Detail = 'load failed' })
-        }
+        Add-Skipped (@('monitor reset halt starts the program again without a reset', 'run with a breakpoint on main stops there') + $mainChecks + @('SRAM throughput through GDB (64 KiB written and read back)')) 'load failed'
     }
 
     Test-Step 'GDB detaches and the firmware keeps running' {
@@ -535,10 +560,18 @@ try {
         Start-Sleep -Milliseconds 300
         $second = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
         Assert ($second -ne $first) "BENCH_COUNTER stayed at $first after the detach"
-        $lines = Invoke-Dbg 'rtt.read' @{ cursor = $cursor; wait_ms = 6000; max_lines = 20 }
-        $tick = @($lines.lines | Where-Object { [string]$_.text -match 'tick=' } | Select-Object -First 1)
-        Assert ($tick.Count -eq 1) 'no RTT tick line within 6 s of the detach'
-        "running: BENCH_COUNTER $first then $second; RTT '$($tick[0].text)'"
+        # rtt.read answers as soon as any line arrives, and the first may be the firmware's
+        # start-up line rather than a tick, so read until a tick comes or 6 s pass.
+        $waited = [Diagnostics.Stopwatch]::StartNew()
+        $tick = $null
+        while (-not $tick -and $waited.ElapsedMilliseconds -lt 6000) {
+            $left = [Math]::Max(1, 6000 - [int]$waited.ElapsedMilliseconds)
+            $read = Invoke-Dbg 'rtt.read' @{ cursor = $cursor; wait_ms = $left; max_lines = 20 }
+            $tick = $read.lines | Where-Object { [string]$_.text -match 'tick=' } | Select-Object -First 1
+            $cursor = $read.next_cursor
+        }
+        Assert ([bool]$tick) 'no RTT tick line within 6 s of the detach'
+        "running: BENCH_COUNTER $first then $second; RTT '$($tick.text)'"
     } | Out-Null
 } catch {
     Write-Host "Stopped early: $($_.Exception.Message)" -ForegroundColor Red

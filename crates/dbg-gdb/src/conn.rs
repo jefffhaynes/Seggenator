@@ -193,6 +193,10 @@ struct Conn<W> {
     /// program in RAM, one of which starts with its vector table. Resets look for the
     /// table there, for chips that cannot be reset and start the program again from it.
     ram_loads: BTreeSet<u64>,
+    /// The last few values GDB wrote to PC, oldest first. `load` writes the program's
+    /// entry point there, which tells its vector table apart from other blocks in
+    /// [`ram_loads`](Self::ram_loads).
+    pc_writes: VecDeque<u32>,
 }
 
 /// The smallest Cortex-M vector table: the stack pointer and 15 exception vectors. Smaller
@@ -204,6 +208,16 @@ const VECTOR_TABLE_ALIGN: u64 = 128;
 
 /// The most places [`Conn::ram_loads`] remembers; a program has a few sections.
 const RAM_LOADS_MAX: usize = 32;
+
+/// The most values [`Conn::pc_writes`] remembers.
+const PC_WRITES_MAX: usize = 8;
+
+/// The register GDB numbers with `number`, in hex.
+fn register<'a>(inner: &'a Inner, number: &[u8]) -> ApiResult<&'a Reg> {
+    packet::number(number)
+        .and_then(|n| inner.target.regs.get(n as usize))
+        .ok_or_else(|| ApiError::invalid_params("no such register"))
+}
 
 /// Serves one connection until GDB leaves or the server shuts down.
 pub(crate) async fn serve<S>(inner: Arc<Inner>, stream: S) -> std::io::Result<()>
@@ -243,6 +257,7 @@ where
         watchpoints: BTreeMap::new(),
         load: FlashLoad::default(),
         ram_loads: BTreeSet::new(),
+        pc_writes: VecDeque::new(),
     };
     let result = conn.run().await;
     conn.clean_up().await;
@@ -631,10 +646,14 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
             .map(|_| ())
     }
 
-    /// The vector table of the program GDB loaded into RAM, if it did: the lowest place
-    /// in [`ram_loads`](Self::ram_loads) whose first two words could be a stack pointer and
-    /// a Thumb reset vector. The debug server checks it further before using it.
+    /// The vector table of the program GDB loaded into RAM, if it did: a place in
+    /// [`ram_loads`](Self::ram_loads) whose first two words could be a stack pointer and a
+    /// Thumb reset vector. Other blocks written there (a `restore` of data, say) can look
+    /// like that by chance, so a table whose reset vector GDB wrote to PC, as `load` does
+    /// with the entry point, comes first, the latest such write winning; without one, the
+    /// lowest. The debug server checks it further before using it.
     async fn loaded_vector_table(&self) -> Option<Addr> {
+        let mut tables = Vec::new();
         for &address in &self.ram_loads {
             let Ok(reply) = self
                 .inner
@@ -663,10 +682,15 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                 && reset & 1 == 1
                 && reset != u32::MAX
             {
-                return Some(Addr(address));
+                tables.push((Addr(address), reset & !1));
             }
         }
-        None
+        self.pc_writes
+            .iter()
+            .rev()
+            .find_map(|&pc| tables.iter().find(|&&(_, entry)| entry == pc & !1))
+            .or(tables.first())
+            .map(|&(address, _)| address)
     }
 
     async fn reset_halt(&self) -> ApiResult<()> {
@@ -754,23 +778,38 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
         Ok(Flow::text(hex(&bytes)))
     }
 
-    async fn write_g(&self, data: &[u8]) -> ApiResult<Flow> {
+    async fn write_g(&mut self, data: &[u8]) -> ApiResult<Flow> {
         let bytes = unhex(data).ok_or_else(|| ApiError::invalid_params("G needs hex"))?;
+        let inner = self.inner.clone();
         let mut at = 0;
-        for reg in self.inner.target.g_regs() {
+        for reg in inner.target.g_regs() {
             let Some(value) = bytes.get(at..at + reg.bytes()) else {
                 break;
             };
             self.write_register(reg, value).await?;
+            self.note_pc(reg, value);
             at += reg.bytes();
         }
         Ok(Flow::ok())
     }
 
+    /// Remembers a value GDB wrote to PC, which may be the entry point of a program it
+    /// loaded.
+    fn note_pc(&mut self, reg: &Reg, value: &[u8]) {
+        if reg.name == "pc"
+            && let Ok(word) = <[u8; 4]>::try_from(value)
+        {
+            let pc = u32::from_le_bytes(word);
+            self.pc_writes.retain(|&p| p != pc);
+            if self.pc_writes.len() == PC_WRITES_MAX {
+                self.pc_writes.pop_front();
+            }
+            self.pc_writes.push_back(pc);
+        }
+    }
+
     fn reg(&self, number: &[u8]) -> ApiResult<&Reg> {
-        packet::number(number)
-            .and_then(|n| self.inner.target.regs.get(n as usize))
-            .ok_or_else(|| ApiError::invalid_params("no such register"))
+        register(&self.inner, number)
     }
 
     async fn read_p(&self, args: &[u8]) -> ApiResult<Flow> {
@@ -779,15 +818,17 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
         Ok(Flow::text(hex(&bytes)))
     }
 
-    async fn write_p(&self, args: &[u8]) -> ApiResult<Flow> {
+    async fn write_p(&mut self, args: &[u8]) -> ApiResult<Flow> {
         let eq = args
             .iter()
             .position(|&b| b == b'=')
             .ok_or_else(|| ApiError::invalid_params("P needs n=value"))?;
-        let reg = self.reg(&args[..eq])?;
+        let inner = self.inner.clone();
+        let reg = register(&inner, &args[..eq])?;
         let bytes =
             unhex(&args[eq + 1..]).ok_or_else(|| ApiError::invalid_params("P needs hex"))?;
         self.write_register(reg, &bytes).await?;
+        self.note_pc(reg, &bytes);
         Ok(Flow::ok())
     }
 

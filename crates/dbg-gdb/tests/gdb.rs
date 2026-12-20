@@ -599,9 +599,12 @@ async fn gdb_loads_into_ram_and_restarts_without_a_reset_on_the_stm32n6() {
     let said = gdb.monitor("reset halt").await;
     assert!(said.contains("Load a program into RAM"), "{said}");
 
-    // `load` of a program in two sections: data in DTCM, which is not a vector table,
-    // then the vector table and code in AXISRAM2. GDB then points PC at the entry.
-    let data = [0x11u8; 128];
+    // `load` of a program in two sections: data in DTCM, whose first words could pass for
+    // a vector table (a RAM address, then an odd RAM address), then the real vector table
+    // and code in AXISRAM2. GDB then points PC at the entry, which picks the real table.
+    let mut data = [0x11u8; 128];
+    data[..4].copy_from_slice(&0x3000_1000u32.to_le_bytes());
+    data[4..8].copy_from_slice(&0x3000_0041u32.to_le_bytes());
     let mut write = b"X30000000,80:".to_vec();
     write.extend_from_slice(&escape(&data));
     gdb.send(&write).await;
@@ -617,6 +620,8 @@ async fn gdb_loads_into_ram_and_restarts_without_a_reset_on_the_stm32n6() {
     gdb.send(&write).await;
     assert_eq!(gdb.reply().await, "OK");
     assert_eq!(gdb.request("Pf=40041834").await, "OK");
+    // A PC set by hand afterwards does not hide the entry point `load` wrote.
+    assert_eq!(gdb.request("Pf=00000030").await, "OK");
 
     // `run`: the program starts again from its table, halted at its entry.
     let stop = gdb.request(&format!("vRun;{}", hex(b"firmware.elf"))).await;

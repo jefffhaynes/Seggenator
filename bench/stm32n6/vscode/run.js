@@ -102,10 +102,33 @@ exports.run = async function run() {
   let thread = 1;
 
   // The top frame: its id, function name and line.
-  async function topFrame() {
+  async function stackFrames() {
     const trace = await session.customRequest('stackTrace', { threadId: thread, startFrame: 0, levels: 5 });
     assert(trace.stackFrames.length > 0, 'the call stack is empty');
-    return trace.stackFrames[0];
+    return trace.stackFrames;
+  }
+
+  async function topFrame() {
+    return (await stackFrames())[0];
+  }
+
+  // The address a frame is at: its instruction pointer reference, or the address
+  // Cortex-Debug puts in its name ("main@0x34180532").
+  function frameAddress(frame) {
+    const named = /@(0x[0-9a-f]+)/i.exec(frame.name || '');
+    return frame.instructionPointerReference || (named && named[1]);
+  }
+
+  // Whether the core is stopped in main. The first line of a Rust main is often code
+  // inlined from another function, which the debugger shows as a frame of its own (named
+  // core::ptr::write_volatile, say) on top of main, at the same address.
+  function inMain(frames) {
+    const isMain = (f) => /\bmain\b/.test(f.name || '');
+    if (isMain(frames[0])) {
+      return true;
+    }
+    const pc = frameAddress(frames[0]);
+    return frames.length > 1 && isMain(frames[1]) && !!pc && frameAddress(frames[1]) === pc;
   }
 
   async function evaluate(expression, frameId) {
@@ -145,18 +168,19 @@ exports.run = async function run() {
       const stop = await waitEvent(from, stopped, 60000, 'stop at main');
       thread = stop.body.threadId || 1;
       // Cortex-Debug answers with placeholder frames while it starts; ask until it is done.
-      let frame;
+      let frames;
       for (let i = 0; i < 20; i++) {
-        frame = await topFrame();
-        if (/main/.test(frame.name)) {
+        frames = await stackFrames();
+        if (inMain(frames)) {
           break;
         }
         await sleep(250);
       }
-      assert(/main/.test(frame.name), `stopped in '${frame.name}', not main`);
+      const where = frames.slice(0, 2).map((f) => `${f.name} line ${f.line}`).join(', called from ');
+      assert(inMain(frames), `stopped in ${where}, not main`);
       const said = consoleSince(from);
       const restarted = /without a reset/.test(said) ? '; monitor reset halt restarted it without a reset' : '';
-      return `stopped in ${frame.name} at line ${frame.line} after ${Date.now() - started} ms${restarted}`;
+      return `stopped in ${where} after ${Date.now() - started} ms${restarted}`;
     });
 
     if (!launched) {
