@@ -23,9 +23,15 @@ pub struct SessionOpen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<ProbeHandle>,
     /// Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected
-    /// from its debug registers.
+    /// from its debug registers. Chips outside the built-in families (STM32F4, STM32N6,
+    /// nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chip: Option<String>,
+    /// A CMSIS-Pack describing the chip: a .pack or .pdsc file, an unpacked pack, or a
+    /// directory of packs, on the server's machine. Searched before the server's own packs
+    /// and those installed in the CMSIS pack root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
     /// Path of the firmware ELF, for symbols and source lines. Can also be set later with
     /// session.load_image.
     #[serde(default, skip_serializing_if = "Option::is_none")]

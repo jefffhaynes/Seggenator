@@ -43,8 +43,17 @@ impl Default for EngineConfig {
 /// Options for [`Engine::open`].
 #[derive(Clone, Debug)]
 pub struct SessionOptions {
-    /// Chip name to use instead of detection, such as `nRF52840`.
+    /// Chip name to use instead of detection, such as `nRF52840` or `STM32L476RG`.
+    ///
+    /// Names of the built-in families (STM32F4, STM32N6, nRF52, RP2040) use their
+    /// hand-written support. Any other name is looked up in CMSIS-Packs: first those in
+    /// [`packs`](Self::packs), then those installed in the CMSIS pack root
+    /// ([`dbg_pack::pack_root`]). A device found in a pack listed in `packs` wins over a
+    /// built-in family, so a pack can stand in for the built-in support.
     pub chip: Option<String>,
+    /// CMSIS-Packs to look the chip up in before the installed ones: `.pack` files,
+    /// unpacked packs, `.pdsc` files, or directories of packs.
+    pub packs: Vec<PathBuf>,
     /// SWD clock in Hz; `None` uses the probe's default.
     pub clock_hz: Option<u32>,
     /// Hold reset while connecting, for firmware that disables the debug pins.
@@ -73,6 +82,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             chip: None,
+            packs: Vec::new(),
             clock_hz: None,
             connect_under_reset: false,
             halt: false,
@@ -492,6 +502,7 @@ fn attach(
     let attach_options = AttachOptions {
         clock_hz: options.clock_hz,
         chip: options.chip.clone(),
+        definition: chip_definition(options.chip.as_deref(), &options.packs)?.map(Arc::new),
         connect_under_reset: options.connect_under_reset,
     };
     let target = Target::attach(probe, &attach_options)?;
@@ -517,6 +528,65 @@ fn attach(
     }
     let info = target_info(&description);
     Ok((target, probe_info, info))
+}
+
+/// The CMSIS-Pack description of the chip named `chip`, unless a built-in family covers
+/// it; see [`SessionOptions::chip`].
+/// The chip families the engine knows itself, as their names are written. Their chips need
+/// no CMSIS-Pack; every other chip named in [`SessionOptions::chip`] is looked up in packs.
+pub const BUILT_IN_FAMILIES: &[&str] = &["STM32F4", "STM32N6", "nRF52", "RP2040"];
+
+/// The built-in family that the chip named `chip` belongs to, if any.
+pub fn built_in_family(chip: &str) -> Option<&'static str> {
+    let lower = chip.trim().to_ascii_lowercase();
+    BUILT_IN_FAMILIES
+        .iter()
+        .copied()
+        .find(|family| lower.starts_with(&family.to_ascii_lowercase()))
+}
+
+fn chip_definition(
+    chip: Option<&str>,
+    packs: &[PathBuf],
+) -> Result<Option<dbg_core::chips::ChipDefinition>> {
+    let Some(name) = chip.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower == "generic" || lower == "cortex-m" {
+        return Ok(None);
+    }
+    if !packs.is_empty() {
+        let mut library = dbg_pack::Library::new();
+        for pack in packs {
+            library.add(pack);
+        }
+        match library.find(name) {
+            Ok(definition) => return Ok(Some(definition)),
+            Err(dbg_pack::Error::NotFound(_)) => {}
+            Err(e) => return Err(pack_error(e)),
+        }
+    }
+    if built_in_family(name).is_some() {
+        return Ok(None);
+    }
+    dbg_pack::Library::installed()
+        .find(name)
+        .map(Some)
+        .map_err(|e| match e {
+            dbg_pack::Error::NotFound(message) => Error::Unsupported(format!(
+                "chip {name}: it is not one of the built-in families ({}) and {message}",
+                BUILT_IN_FAMILIES.join(", ")
+            )),
+            other => pack_error(other),
+        })
+}
+
+fn pack_error(e: dbg_pack::Error) -> Error {
+    match e {
+        dbg_pack::Error::Ambiguous { .. } => Error::InvalidArgument(e.to_string()),
+        other => Error::Unsupported(format!("CMSIS-Pack: {other}")),
+    }
 }
 
 fn target_info(d: &target::TargetDescription) -> TargetInfo {
@@ -570,5 +640,6 @@ fn target_info(d: &target::TargetDescription) -> TargetInfo {
                 consequence: g.consequence.clone(),
             })
             .collect(),
+        source: d.source.clone(),
     }
 }

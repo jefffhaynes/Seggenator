@@ -79,6 +79,10 @@ pub struct ServerConfig {
     /// Firmware images to load when a session opens on one of these probes without an
     /// image of its own, such as the ELF of a simulated board.
     pub images: Vec<(dbg_engine::ProbeId, PathBuf)>,
+    /// CMSIS-Packs describing chips outside the built-in families: `.pack` or `.pdsc`
+    /// files, unpacked packs, or directories of packs. Searched after a session.open
+    /// call's own pack and before the packs installed in the CMSIS pack root.
+    pub packs: Vec<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -91,6 +95,7 @@ impl Default for ServerConfig {
             rtt: true,
             confirm_writes: false,
             images: Vec::new(),
+            packs: Vec::new(),
         }
     }
 }

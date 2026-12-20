@@ -452,6 +452,13 @@
           },
           "type": "array"
         },
+        "source": {
+          "description": "Where the chip's description came from when it is not one the server knows itself, such as \"CMSIS-Pack Keil.STM32L4xx_DFP 2.7.0\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "anyOf": [
             {
@@ -500,6 +507,138 @@
           "description": "The session. May be left out when exactly one session is open."
         }
       },
+      "type": "object"
+    },
+    "ChipMatch": {
+      "description": "A chip a CMSIS-Pack describes.",
+      "properties": {
+        "cores": {
+          "description": "Cores, such as \"Cortex-M4\". A multi-core chip lists each as \"Pname: core\"; open one with a chip of \"name:Pname\".",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "family": {
+          "description": "Family, such as \"STM32L4 Series\".",
+          "type": "string"
+        },
+        "flash": {
+          "description": "Bytes of flash the pack's flash algorithms program.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The name to pass as session.open's chip.",
+          "type": "string"
+        },
+        "pack": {
+          "description": "The pack, as \"Vendor.Name version\".",
+          "type": "string"
+        },
+        "ram": {
+          "description": "Bytes of RAM.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vendor": {
+          "description": "Silicon vendor.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "vendor",
+        "family",
+        "cores",
+        "flash",
+        "ram",
+        "pack"
+      ],
+      "type": "object"
+    },
+    "ChipMatchesReply": {
+      "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
+      "properties": {
+        "chips": {
+          "description": "The chips, by name.",
+          "items": {
+            "$ref": "#/$defs/ChipMatch"
+          },
+          "type": "array"
+        },
+        "next": {
+          "description": "Calls that would likely help next, most useful first. Callers may ignore them.",
+          "items": {
+            "$ref": "#/$defs/Next"
+          },
+          "type": "array"
+        },
+        "searched": {
+          "description": "Where packs were looked for, in order: this call's pack, the server's packs, then the CMSIS pack root.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking."
+        },
+        "summary": {
+          "description": "One or two plain sentences saying what happened, for people and agents alike.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "Whether more chips matched than were listed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "summary",
+        "chips",
+        "truncated",
+        "searched"
+      ],
+      "type": "object"
+    },
+    "ChipSearch": {
+      "additionalProperties": false,
+      "description": "Find chips by name in the CMSIS-Packs on the server's machine, for session.open's chip. Chips of the built-in families (STM32F4, STM32N6, nRF52 and RP2040) need no pack; any other Cortex-M chip needs its vendor's device family pack, installed in the CMSIS pack root or given as pack.",
+      "properties": {
+        "limit": {
+          "description": "The most chips to list. Defaults to 20.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pack": {
+          "description": "A CMSIS-Pack to search first: a .pack or .pdsc file, an unpacked pack, or a directory of packs, on the server's machine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Part of a chip name, such as \"STM32L476\" or \"nrf5340\". Case does not matter.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
       "type": "object"
     },
     "ChipSummary": {
@@ -5054,7 +5193,7 @@
       "description": "Attach to the target behind a probe and open a session on it. Returns the session handle that every other call takes, plus the chip and the target's state. Opening is non-invasive by default: the core keeps running. If a session is already open on the probe, this returns it instead of opening a second one, so several clients share it.",
       "properties": {
         "chip": {
-          "description": "Chip name, such as \"STM32F407VG\" or \"nRF52840\". Left out, the chip is detected from its debug registers.",
+          "description": "Chip name, such as \"STM32F407VG\" or \"nRF52840\". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names.",
           "type": [
             "string",
             "null"
@@ -5067,6 +5206,13 @@
         },
         "image": {
           "description": "Path of the firmware ELF, for symbols and source lines. Can also be set later with session.load_image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pack": {
+          "description": "A CMSIS-Pack describing the chip: a .pack or .pdsc file, an unpacked pack, or a directory of packs, on the server's machine. Searched before the server's own packs and those installed in the CMSIS pack root.",
           "type": [
             "string",
             "null"
@@ -6390,6 +6536,19 @@
         "$ref": "#/$defs/ChipDetailReply"
       },
       "summary": "Cores, memory map, flash and debug features.",
+      "tier": "observe"
+    },
+    {
+      "description": "Find chips by name in the CMSIS-Packs on the server's machine, for session.open's chip. Chips of the built-in families (STM32F4, STM32N6, nRF52 and RP2040) need no pack; any other Cortex-M chip needs its vendor's device family pack, installed in the CMSIS pack root or given as pack.",
+      "idempotent": true,
+      "name": "chip.search",
+      "params": {
+        "$ref": "#/$defs/ChipSearch"
+      },
+      "result": {
+        "$ref": "#/$defs/ChipMatchesReply"
+      },
+      "summary": "Find chip names in CMSIS-Packs for session.open.",
       "tier": "observe"
     },
     {

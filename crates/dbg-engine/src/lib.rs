@@ -64,7 +64,11 @@ mod worker;
 
 pub use blocking::BlockingMemory;
 pub use dbg_core::recording::Recording;
-pub use engine::{Engine, EngineConfig, SessionOptions, Simulator};
+/// CMSIS-Pack reading, for looking chips up the way [`SessionOptions::packs`] does.
+pub use dbg_pack as packs;
+pub use engine::{
+    BUILT_IN_FAMILIES, Engine, EngineConfig, SessionOptions, Simulator, built_in_family,
+};
 pub use error::{Error, Result};
 pub use image::FlashImage;
 pub use session::Session;

@@ -74,6 +74,11 @@ pub struct DaemonArgs {
     /// Seconds a client may hold control of a session without using it.
     #[arg(long, default_value_t = 120)]
     lease_idle: u64,
+    /// A CMSIS-Pack describing chips outside the built-in families: a .pack file, an
+    /// unpacked pack, a .pdsc file, or a directory of packs (repeatable). Searched before
+    /// the packs installed in the CMSIS pack root.
+    #[arg(long, value_name = "PATH")]
+    pack: Vec<PathBuf>,
 }
 
 /// Who a call is attributed to.
@@ -181,6 +186,7 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
                 confirm_writes: args.confirm_writes,
                 lease_idle: Duration::from_secs(args.lease_idle),
                 images,
+                packs: args.pack,
                 ..Default::default()
             },
         );

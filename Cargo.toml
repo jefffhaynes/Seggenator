@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/dbg-proto",
     "crates/dbg-core",
+    "crates/dbg-pack",
     "crates/dbg-engine",
     "crates/dbg-bench",
     "crates/dbg-capi",
@@ -25,6 +26,7 @@ publish = false
 [workspace.dependencies]
 dbg-proto = { path = "crates/dbg-proto", version = "0.1.0" }
 dbg-core = { path = "crates/dbg-core", version = "0.1.0" }
+dbg-pack = { path = "crates/dbg-pack", version = "0.1.0" }
 dbg-api = { path = "crates/dbg-api", version = "0.1.0" }
 dbg-engine = { path = "crates/dbg-engine", version = "0.1.0" }
 dbg-mcp = { path = "crates/dbg-mcp", version = "0.1.0" }
