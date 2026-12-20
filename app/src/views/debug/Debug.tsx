@@ -143,7 +143,11 @@ function Source({ loc, isPc }: { loc?: Location; isPc: boolean }) {
     return set;
   }, [bps.data, file]);
   const current = useRef<HTMLDivElement>(null);
-  useEffect(() => current.current?.scrollIntoView({ block: "center" }), [data, line]);
+  // A block body: scrollIntoView returns a promise in newer browsers, and an effect may
+  // return only a cleanup function.
+  useEffect(() => {
+    void current.current?.scrollIntoView({ block: "center" });
+  }, [data, line]);
 
   if (!loc) return <Empty title="The core is running">Halt it, or stop at a breakpoint, to see where it is.</Empty>;
 

@@ -3,6 +3,7 @@
 
 import {
   Children,
+  Component,
   cloneElement,
   isValidElement,
   useCallback,
@@ -408,4 +409,41 @@ export function useHotkey(key: string, fn: (e: globalThis.KeyboardEvent) => void
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+}
+
+/**
+ * Keeps a failure in one view from blanking the whole window: shows what went wrong and
+ * a button to draw the view again. `resetKey` changing (such as switching views) also
+ * clears the error.
+ */
+export class ViewBoundary extends Component<{ children: ReactNode; resetKey?: unknown }, { error?: Error }> {
+  state: { error?: Error } = {};
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error("view failed", error);
+  }
+
+  componentDidUpdate(prev: { resetKey?: unknown }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: undefined });
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <Empty
+        title="This view hit a problem"
+        action={
+          <button type="button" className="btn" onClick={() => this.setState({ error: undefined })}>
+            Show it again
+          </button>
+        }
+      >
+        {this.state.error.message}
+      </Empty>
+    );
+  }
 }

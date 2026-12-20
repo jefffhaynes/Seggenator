@@ -14,9 +14,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use dbg_api::rpc::Endpoint;
 use dbg_server::sim::{Demo, Scenario};
+
+use crate::server::SimScenario;
 use dbg_server::{Server, ServerConfig};
 use dbg_web::{Backend, Connector, OnDisconnect, ServerStream, WebOptions};
 
@@ -28,6 +30,7 @@ const EXAMPLES: &str = "\
 Examples:
   dbg app                       the probes on this computer, shared with agents
   dbg app --sim                 try it with a simulated board, no hardware needed
+  dbg app --sim demo            a simpler simulated board, without firmware symbols
   dbg app --no-open             print the address and open it yourself
   dbg app --sim --no-open --dev-origin http://localhost:5173
                                 serve the API to the front end's development server
@@ -46,13 +49,16 @@ running for other clients.";
 #[derive(Debug, Args)]
 #[command(after_help = EXAMPLES)]
 pub struct AppArgs {
-    /// Run a simulated board with demo firmware in a debug server of the app's own, instead
-    /// of using the shared debug server.
-    #[arg(long, conflicts_with_all = ["endpoint", "no_start"])]
-    sim: bool,
-    /// What the simulated board's firmware does.
-    #[arg(long, value_enum, default_value_t = ScenarioArg::Demo, requires = "sim")]
-    scenario: ScenarioArg,
+    /// Run a simulated board in a debug server of the app's own, instead of using the shared
+    /// debug server. The default board is an STM32F407 with real firmware and symbols.
+    #[arg(
+        long,
+        value_name = "BOARD",
+        num_args = 0..=1,
+        default_missing_value = "stm32f4",
+        conflicts_with_all = ["endpoint", "no_start"]
+    )]
+    sim: Option<SimScenario>,
     /// The debug server's socket path (a pipe name on Windows). Defaults to $DBG_ENDPOINT,
     /// or the per-user socket.
     #[arg(long)]
@@ -76,14 +82,6 @@ pub struct AppArgs {
     /// Serve the app from this folder instead of the copy built into dbg.
     #[arg(long, value_name = "DIR")]
     assets_dir: Option<PathBuf>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-enum ScenarioArg {
-    /// Telemetry, a shell, then I2C errors, a hard fault and a reset, every 12 seconds.
-    Demo,
-    /// Telemetry and a shell, nothing going wrong.
-    Steady,
 }
 
 /// Runs `dbg app` until the window closes or Ctrl+C.
@@ -111,15 +109,37 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
         );
     }
 
-    let (backend, private) = if args.sim {
-        let demo = Demo::start(match args.scenario {
-            ScenarioArg::Demo => Scenario::Demo,
-            ScenarioArg::Steady => Scenario::Steady,
-        });
+    let (backend, private) = if let Some(board) = args.sim {
+        let demo = match board {
+            SimScenario::Stm32f4 => {
+                // The board writes its firmware's ELF and sources here, and removes them
+                // when it is dropped.
+                let dir = std::env::temp_dir().join(format!("dbg-app-demo-{}", std::process::id()));
+                let engine = dbg_engine::Engine::new(dbg_engine::EngineConfig {
+                    usb: false,
+                    ..Default::default()
+                });
+                Demo::stm32f4(engine, Scenario::Demo, &dir).map_err(|e| {
+                    format!(
+                        "cannot write the simulated board's firmware to {}: {e}",
+                        dir.display()
+                    )
+                })?
+            }
+            SimScenario::Demo => Demo::start(Scenario::Demo),
+            SimScenario::Steady => Demo::start(Scenario::Steady),
+        };
+        let images = demo
+            .image
+            .clone()
+            .map(|elf| (demo.simulator.id.clone(), elf))
+            .into_iter()
+            .collect();
         let server = Server::new(
             demo.engine.clone(),
             ServerConfig {
                 name: format!("dbg app {}", env!("CARGO_PKG_VERSION")),
+                images,
                 ..ServerConfig::default()
             },
         );
@@ -181,7 +201,7 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
             web.token()
         );
     }
-    if args.sim {
+    if args.sim.is_some() {
         eprintln!("dbg app: simulated board running demo firmware, seen only by this app");
     }
 

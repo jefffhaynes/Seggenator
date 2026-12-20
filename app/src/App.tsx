@@ -4,6 +4,7 @@ import { Debug } from "./views/debug/Debug";
 import { Probes } from "./views/Probes";
 import { ConfirmDialog, NavRail, StatusBar, Toasts, TopBar } from "./shell";
 import { useApp } from "./store/app";
+import { ViewBoundary } from "./ui";
 
 export function App() {
   const view = useApp((s) => s.view);
@@ -13,10 +14,12 @@ export function App() {
       <div className="body">
         <NavRail />
         <main>
-          {view === "console" && <Console />}
-          {view === "debug" && <Debug />}
-          {view === "probes" && <Probes />}
-          {view === "activity" && <Activity />}
+          <ViewBoundary resetKey={view}>
+            {view === "console" && <Console />}
+            {view === "debug" && <Debug />}
+            {view === "probes" && <Probes />}
+            {view === "activity" && <Activity />}
+          </ViewBoundary>
         </main>
       </div>
       <StatusBar />

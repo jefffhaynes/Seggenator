@@ -164,7 +164,7 @@ and agents made.
 
 ```
 (cd app && npm ci && npm run build)   # once, and after changing the front end
-cargo run -p dbg-cli -- app --sim     # a simulated board that only this app sees
+cargo run -p dbg-cli -- app --sim     # a simulated STM32F407 that only this app sees
 cargo run -p dbg-cli -- app           # the debug server's probes, shared with agents
 ```
 
@@ -174,6 +174,11 @@ target: the app shows the agent's calls and their effects as they happen, and on
 person takes control of a core, the agent's run-control calls are refused until the
 person releases it or leaves it idle for two minutes. To try that without hardware, run
 `dbg daemon --sim` first.
+
+The simulated STM32F407 runs real firmware whose ELF and sources load by themselves, so
+source lines, the call stack, locals and watches all work. It logs over RTT, then hits a
+division by zero after 12 seconds of run time and halts in its fault handler, and resets
+when resumed.
 
 The window is Chrome, Edge or Chromium in app mode, or a tab of the default browser when
 none is installed. [app/README.md](app/README.md) covers working on the front end.
