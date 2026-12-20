@@ -10,7 +10,7 @@ use dbg_api::error::{ApiError, ApiResult, ErrorKind};
 use dbg_api::handle::{BreakpointHandle, ProbeHandle, SessionHandle};
 use dbg_api::methods::breakpoint::BreakpointInfo;
 use dbg_api::methods::lease::LeaseInfo;
-use dbg_api::methods::session::{ChipSummary, RttStatus};
+use dbg_api::methods::session::{ChipSummary, RttChannel, RttStatus};
 use dbg_api::reply::Next;
 use dbg_api::state::{CoreState, ImageStatus, Location, RunState, State};
 use dbg_engine as engine;
@@ -339,6 +339,11 @@ impl Ses {
         false
     }
 
+    /// The id of the client holding the lease, if any.
+    pub fn lease_holder(&self) -> Option<u64> {
+        lock(&self.lease).as_ref().map(|l| l.holder.id)
+    }
+
     pub fn lease_info(&self, client: &ClientInfo) -> LeaseInfo {
         let lease = lock(&self.lease);
         LeaseInfo {
@@ -394,21 +399,25 @@ impl Ses {
 
     pub fn rtt_status(&self) -> Option<RttStatus> {
         let status = self.with_rtt(RttService::status)?;
-        let name = |c: &dbg_rtt::session::ChannelStatus| match &c.name {
-            Some(n) if !n.is_empty() => format!("{} ({n})", c.index),
-            _ => c.index.to_string(),
+        let channel = |c: &dbg_rtt::session::ChannelStatus| RttChannel {
+            index: u8::try_from(c.index).unwrap_or(u8::MAX),
+            name: c.name.clone().filter(|n| !n.is_empty()),
+            format: c.format.map(|f| f.to_string()),
+            size: c.size,
+            bytes: c.bytes,
+            full: c.full,
         };
         let up = status
             .channels
             .iter()
             .filter(|c| c.direction == dbg_rtt::layout::Direction::Up)
-            .map(name)
+            .map(channel)
             .collect();
         let down = status
             .channels
             .iter()
             .filter(|c| c.direction == dbg_rtt::layout::Direction::Down)
-            .map(name)
+            .map(channel)
             .collect();
         let next = self.rtt_log.next_seq();
         Some(RttStatus {

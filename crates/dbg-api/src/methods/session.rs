@@ -181,14 +181,35 @@ pub struct RttStatus {
     /// While not attached, what RTT is waiting for, such as the firmware initializing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
-    /// Up (target to host) channel names, by number.
-    pub up_channels: Vec<String>,
-    /// Down (host to target) channel names, by number.
-    pub down_channels: Vec<String>,
+    /// Up (target to host) channels, by number.
+    pub up_channels: Vec<RttChannel>,
+    /// Down (host to target) channels, by number.
+    pub down_channels: Vec<RttChannel>,
     /// Records in the server's log.
     pub records: u64,
     /// Cursor of the newest record, for rtt.read.
     pub cursor: u64,
+}
+
+/// One RTT channel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RttChannel {
+    /// Channel number within its direction, as rtt.read's `ch:N` and rtt.send's `channel`
+    /// take it.
+    pub index: u8,
+    /// The firmware's name for it, such as "Terminal".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// How its bytes are decoded, for up channels: "text", "defmt", "cbor", "cobs" or
+    /// "hex".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Size of its ring buffer in bytes.
+    pub size: u32,
+    /// Bytes moved through it so far.
+    pub bytes: u64,
+    /// Times the buffer was found full, so the firmware may have dropped or waited.
+    pub full: u64,
 }
 
 method!(SessionStatus => "session.status", Observe, Reply<StatusDetail>, "Run state, PC, halt reason, image, breakpoints, RTT.", idempotent = true);

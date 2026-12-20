@@ -251,7 +251,11 @@ fn mcp_serves_tools_that_reach_the_daemon() {
     let outcome: Value = serde_json::from_str(text).unwrap();
     assert_eq!(outcome["stopped_by"], "rtt", "{outcome}");
     assert_eq!(outcome["state"]["run"], "halted");
-    assert_eq!(outcome["state"]["controlled_by"], "test-agent (agent)");
+    // The agent holds the lease now, and is not told about itself.
+    assert!(outcome["state"].get("controlled_by").is_none(), "{outcome}");
+    let (ok, status) = daemon.call("lease.status", json!({}));
+    assert!(ok, "{status}");
+    assert_eq!(status["holder"], "test-agent (agent)");
 
     drop(stdin);
     let _ = child.wait();

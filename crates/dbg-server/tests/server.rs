@@ -114,7 +114,15 @@ async fn demo_target_sessions_leases_confirmations_rtt_and_breakpoints() {
     let halted = call(&server, &agent, "core.halt", json!({})).await.unwrap();
     assert_eq!(halted["was_running"], true);
     assert_eq!(halted["state"]["run"], "halted");
-    assert_eq!(halted["state"]["controlled_by"], "test-agent (agent)");
+    // The state block names the controller only to the others.
+    assert!(halted["state"].get("controlled_by").is_none(), "{halted}");
+    let seen = call(&server, &person, "session.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(seen["state"]["controlled_by"], "test-agent (agent)");
+    assert_eq!(seen["rtt"]["up_channels"][0]["index"], 0);
+    assert_eq!(seen["rtt"]["up_channels"][0]["name"], "Terminal");
+    assert_eq!(seen["rtt"]["up_channels"][1]["format"], "cbor");
     let regs = call(
         &server,
         &agent,
