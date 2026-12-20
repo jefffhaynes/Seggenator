@@ -153,10 +153,16 @@ fn description(regs: &[Reg]) -> String {
 /// bytes, so GDB's erase requests are not passed on and the size only has to be valid.
 const FLASH_BLOCK: u64 = 0x400;
 
-/// The memory map: the chip's regions as `chip.info` lists them, and nothing else. Flash
+/// The address-space windows every Cortex-M has for peripherals (0x4000_0000 to
+/// 0x5FFF_FFFF) and for the system (0xE000_0000 up: the SCB, NVIC and debug registers),
+/// whether or not a chip's description lists them. CMSIS-Pack descriptions often list only
+/// flash and RAM.
+const ARCHITECTURE_WINDOWS: [(u64, u64); 2] = [(0x4000_0000, 0x6000_0000), (0xE000_0000, 1 << 32)];
+
+/// The memory map: the chip's regions as `chip.info` lists them, plus the architecture's
+/// peripheral and system windows where the chip lists nothing, and nothing else. Flash
 /// and ROM are listed as such, so that GDB loads flash with vFlash packets and uses
-/// hardware breakpoints there; RAM and peripherals (the system region with the SCB and
-/// debug registers included) are RAM to GDB.
+/// hardware breakpoints there; RAM and peripherals are RAM to GDB.
 ///
 /// GDB refuses to touch addresses outside the map, so its stack unwinder's stray reads of
 /// garbage addresses never reach the target. That matters on chips whose model leaves out
@@ -178,6 +184,15 @@ fn memory_map(chip: &ChipDetail) -> String {
         })
         .filter(|(_, start, end)| end > start)
         .collect();
+    let mut windows = Vec::new();
+    for (start, end) in ARCHITECTURE_WINDOWS {
+        windows.extend(
+            uncovered(start, end, &regions)
+                .into_iter()
+                .map(|(s, e)| ("peripheral", s, e)),
+        );
+    }
+    regions.extend(windows);
     regions.sort_by_key(|&(_, start, _)| start);
     let mut xml = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE memory-map PUBLIC \"+//IDN gnu.org//DTD GDB Memory Map V1.0//EN\" \"http://sourceware.org/gdb/gdb-memory-map.dtd\">\n<memory-map>\n",
@@ -206,6 +221,28 @@ fn memory_map(chip: &ChipDetail) -> String {
     }
     xml.push_str("</memory-map>\n");
     xml
+}
+
+/// The parts of `[start, end)` that none of `regions` covers.
+fn uncovered(start: u64, end: u64, regions: &[(&str, u64, u64)]) -> Vec<(u64, u64)> {
+    let mut covered: Vec<(u64, u64)> = regions
+        .iter()
+        .filter(|&&(_, s, e)| s < end && e > start)
+        .map(|&(_, s, e)| (s.max(start), e.min(end)))
+        .collect();
+    covered.sort_unstable();
+    let mut gaps = Vec::new();
+    let mut cursor = start;
+    for (s, e) in covered {
+        if s > cursor {
+            gaps.push((cursor, s));
+        }
+        cursor = cursor.max(e);
+    }
+    if cursor < end {
+        gaps.push((cursor, end));
+    }
+    gaps
 }
 
 #[cfg(test)]
@@ -293,10 +330,32 @@ mod tests {
         assert!(map.contains("<memory type=\"ram\" start=\"0x20000000\" length=\"0x20000\"/>"));
         // Peripherals and the system region are readable, as RAM.
         assert!(map.contains("<memory type=\"ram\" start=\"0xe0000000\" length=\"0x20000000\"/>"));
-        // Nothing the chip does not list: no region at 0, none after the SRAM.
+        assert!(map.contains("<memory type=\"ram\" start=\"0x40000000\" length=\"0x20000000\"/>"));
+        // Nothing else: no region at 0, none after the SRAM.
         assert!(!map.contains("start=\"0x0\""));
         assert!(!map.contains("start=\"0x20020000\""));
-        assert_eq!(map.matches("<memory ").count(), 4, "{map}");
+        assert_eq!(map.matches("<memory ").count(), 5, "{map}");
+    }
+
+    #[test]
+    fn the_architecture_windows_fill_in_around_listed_regions() {
+        let mut c = chip("armv7e-m", true);
+        c.memory.retain(|m| m.kind != "peripheral");
+        c.memory.push(MemoryRegion {
+            name: "Some peripheral RAM".into(),
+            kind: "ram".into(),
+            start: Addr(0x4800_0000),
+            size: 0x1000,
+        });
+        let map = Target::new(&c, 0).unwrap().memory_map;
+        for region in [
+            "<memory type=\"ram\" start=\"0x40000000\" length=\"0x8000000\"/>",
+            "<memory type=\"ram\" start=\"0x48000000\" length=\"0x1000\"/>",
+            "<memory type=\"ram\" start=\"0x48001000\" length=\"0x17fff000\"/>",
+            "<memory type=\"ram\" start=\"0xe0000000\" length=\"0x20000000\"/>",
+        ] {
+            assert!(map.contains(region), "{region} not in {map}");
+        }
     }
 
     #[test]
