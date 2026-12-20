@@ -121,6 +121,12 @@ pub struct SwdWire<P> {
     waits_pending: u32,
     wait_period: Option<u32>,
     wait_counter: u32,
+    /// Cycles clocked so far.
+    now: u64,
+    /// How long each access-port access keeps the access port busy, in cycles.
+    ap_busy: u64,
+    /// The cycle from which the access port takes a new access.
+    ap_free_at: u64,
     /// Cycles in which the host and the target drove SWDIO at once.
     pub contention: usize,
     /// Line resets seen.
@@ -153,6 +159,9 @@ impl<P: Probe> SwdWire<P> {
             waits_pending: 0,
             wait_period: None,
             wait_counter: 0,
+            now: 0,
+            ap_busy: 0,
+            ap_free_at: 0,
             contention: 0,
             line_resets: 0,
             protocol_errors: 0,
@@ -177,6 +186,15 @@ impl<P: Probe> SwdWire<P> {
     pub fn wait_every(&mut self, period: Option<u32>) {
         self.wait_period = period.filter(|&p| p > 0);
         self.wait_counter = 0;
+    }
+
+    /// Makes every access-port access keep the access port busy for `cycles` clock
+    /// cycles, counted from the end of its request for a read and from the end of its data
+    /// for a write, the way a slow bus behind a MEM-AP does. An access-port transfer or
+    /// `RDBUFF` read that arrives while it is busy is answered WAIT. 0 (the default) makes
+    /// the access port take every access at once.
+    pub fn slow_access_port(&mut self, cycles: u64) {
+        self.ap_busy = cycles;
     }
 
     /// Stops the WAIT answers asked for with [`inject_waits`](Self::inject_waits) and
@@ -233,6 +251,7 @@ impl<P: Probe> SwdWire<P> {
     /// One clock cycle with the host driving `host` (or releasing SWDIO for `None`).
     /// Returns the line's level.
     fn cycle(&mut self, host: Option<bool>) -> bool {
+        self.now += 1;
         let target = self.driving();
         if target.is_some() && host.is_some() {
             self.contention += 1;
@@ -430,7 +449,7 @@ impl<P: Probe> SwdWire<P> {
         }
         let waitable =
             req.port == Port::Ap || (req.port == Port::Dp && req.read && req.address == 0xC);
-        if waitable && self.take_wait() {
+        if waitable && (self.now < self.ap_free_at || self.take_wait()) {
             self.waits += 1;
             if self.orundetect {
                 self.sticky_orun = true;
@@ -439,6 +458,9 @@ impl<P: Probe> SwdWire<P> {
         }
         if !req.read {
             return (Some(OK), 0);
+        }
+        if req.port == Port::Ap {
+            self.ap_free_at = self.now + self.ap_busy;
         }
         let value = match (req.port, req.address) {
             (Port::Dp, 0xC) => self.posted,
@@ -552,6 +574,7 @@ impl<P: Probe> SwdWire<P> {
                 let _ = self.run(TransferOp::dp_write(address, value));
             }
             (Port::Ap, address) => {
+                self.ap_free_at = self.now + self.ap_busy;
                 if let Err(Ack::Fault) = self.run(TransferOp::ap_write(address, value)) {
                     self.sticky_err = true;
                 }

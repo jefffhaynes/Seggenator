@@ -222,6 +222,39 @@ fn waits_are_retried_with_overrun_detection() {
 }
 
 #[test]
+fn idle_cycles_after_access_port_transfers_keep_a_slow_bus_from_waiting() {
+    let mut dp = connected(Bitbang::new(SimTarget::new()));
+    let data = words(512, 0x1234);
+    assert_eq!(round_trip(&mut dp, 0x2000_0000, &data), data);
+    let read = |dp: &mut DebugPort<Bitbang>| {
+        let mut mem = MemAp::new(dp, ApAddress::V1(0));
+        let mut back = vec![0; data.len()];
+        mem.read_block_u32(0x2000_0000, &mut back).unwrap();
+        assert_eq!(back, data);
+    };
+    // A read keeps the bus busy for 60 cycles from its request; back-to-back reads
+    // come every 46.
+    dp.probe().wire.slow_access_port(60);
+    read(&mut dp);
+    let waits = dp.probe().wire.waits;
+    assert!(waits > 10, "{waits}");
+    assert_eq!(dp.probe().host.wait_retries(), waits);
+
+    dp.probe().host.set_ap_idle_cycles(16);
+    read(&mut dp);
+    let probe = dp.probe();
+    // Only the reads right after the access-port writes that set up the block (CSW and
+    // TAR, whose bus time starts after their data phase) still wait.
+    assert!(
+        probe.wire.waits - waits <= 4,
+        "{} more",
+        probe.wire.waits - waits
+    );
+    assert_eq!(probe.host.ap_idle_cycles(), 16);
+    assert_eq!(probe.wire.contention, 0);
+}
+
+#[test]
 fn waits_without_overrun_detection_are_retried_one_transfer_at_a_time() {
     let mut bitbang = Bitbang::new(SimTarget::new());
     bitbang.host.set_overrun_detection(false);

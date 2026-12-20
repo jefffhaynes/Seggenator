@@ -341,6 +341,8 @@ pub struct SwdHost {
     select: Option<u32>,
     /// Transfers sent again after a WAIT.
     wait_retries: usize,
+    /// Idle cycles after every access-port transfer in a batch.
+    ap_idle: usize,
 }
 
 impl Default for SwdHost {
@@ -361,6 +363,7 @@ impl SwdHost {
             idr_needed: true,
             select: None,
             wait_retries: 0,
+            ap_idle: 0,
         }
     }
 
@@ -372,6 +375,21 @@ impl SwdHost {
         if !enabled {
             self.overrun_detect = false;
         }
+    }
+
+    /// Sets how many idle cycles follow every access-port transfer when transfers go many
+    /// to a call (none by default). An access port still busy with one access answers the
+    /// next with WAIT, and with overrun detection on, everything after a WAIT in the same
+    /// run of cycles is ignored and sent again, so a target whose bus is slow for the
+    /// clock can be faster with a few idle cycles after each access.
+    pub fn set_ap_idle_cycles(&mut self, cycles: usize) {
+        self.ap_idle = cycles;
+    }
+
+    /// Idle cycles after every access-port transfer; see
+    /// [`set_ap_idle_cycles`](Self::set_ap_idle_cycles).
+    pub fn ap_idle_cycles(&self) -> usize {
+        self.ap_idle
     }
 
     /// Whether transfers currently go many to a call, with overrun detection.
@@ -389,6 +407,7 @@ impl SwdHost {
         *self = Self {
             use_overrun_detect: self.use_overrun_detect,
             wait_retries: self.wait_retries,
+            ap_idle: self.ap_idle,
             ..Self::new()
         };
     }
@@ -572,15 +591,18 @@ impl SwdHost {
         cycles.idle(idle);
         let mut offsets = Vec::new();
         for w in wire {
-            let needed = TRANSFER_CYCLES + if w.op.is_read() { 0 } else { IDLE_AFTER_WRITE };
-            if !offsets.is_empty() && cycles.len() + needed + IDLE_AT_END > max {
+            let after = if w.op.is_read() { 0 } else { IDLE_AFTER_WRITE }
+                + if w.op.port == Port::Ap {
+                    self.ap_idle
+                } else {
+                    0
+                };
+            if !offsets.is_empty() && cycles.len() + TRANSFER_CYCLES + after + IDLE_AT_END > max {
                 break;
             }
             offsets.push((cycles.len(), w.op.is_read()));
             push_transfer(&mut cycles, w.op);
-            if !w.op.is_read() {
-                cycles.idle(IDLE_AFTER_WRITE);
-            }
+            cycles.idle(after);
             // A write that may turn overrun detection off ends the batch: what follows
             // must wait for its acknowledge.
             if w.overrun_detect_after == Some(false) {
