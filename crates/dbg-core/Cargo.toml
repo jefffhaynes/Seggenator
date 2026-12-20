@@ -19,3 +19,9 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+# Bring-up checks for a probe-hs board over CMSIS-DAP (see the file's documentation).
+[[example]]
+name = "probe-hs-check"
+path = "examples/probe_hs_check.rs"
+required-features = ["usb"]

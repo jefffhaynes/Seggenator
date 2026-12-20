@@ -27,8 +27,10 @@ From the repository root, in PowerShell:
 It builds `dbg` and the firmware, starts a private `dbg daemon`, runs the checks, and
 prints a table of results. The firmware needs the `thumbv8m.main-none-eabihf` target,
 which `rust-toolchain.toml` installs. `-SkipBuild` reuses earlier builds, `-SpeedKhz`
-sets the SWD clock (8000 by default), `-Probe` picks an ST-LINK when several are plugged
-in, and `-Simulate` runs against a simulated STM32N6 to try the script without a board.
+sets the SWD clock (8000 by default), `-Probe` picks the probe (an ST-LINK when several
+are plugged in, or any other probe by its id or serial, such as probe-hs; see
+[docs/probe-hs-bring-up.md](../../docs/probe-hs-bring-up.md)), and `-Simulate` runs
+against a simulated STM32N6 to try the script without a board.
 
 Each run writes `logs/bench-<time>.log` (every call and answer), `logs/bench-<time>.json`
 (the results table) and the daemon's journal.
