@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::query::{Context, Query};
+use crate::query::{Context, Keep, Query};
 use crate::record::Record;
 use crate::summary::{Summary, SummaryOptions, summarize};
 
@@ -70,6 +70,9 @@ pub struct QueryResult {
     pub total: usize,
     /// Whether the limits cut the answer short.
     pub truncated: bool,
+    /// Whether matches newer than the last returned record were left out; continue from
+    /// the last record's `seq + 1` with [`run_query_from`] to read them.
+    pub more_after: bool,
 }
 
 /// First line of a recording file.
@@ -348,13 +351,19 @@ impl RttLog {
 
     /// Runs a query over the records held in memory. Relative times count back from now.
     pub fn query(&self, q: &Query, limits: Limits) -> QueryResult {
+        self.query_from(q, limits, None)
+    }
+
+    /// Runs a query, keeping only matches at or after `cursor` when one is given; see
+    /// [`run_query_from`].
+    pub fn query_from(&self, q: &Query, limits: Limits, cursor: Option<u64>) -> QueryResult {
         let mut s = self.lock();
         let records = s.records.make_contiguous();
         let ctx = Context {
             now_us: crate::clock::unix_micros(),
             start_us: records.first().map_or(0, |r| r.host_time_us),
         };
-        run_query(q, records, &ctx, limits)
+        run_query_from(q, records, &ctx, limits, cursor)
     }
 
     /// Waits until a record at or after `cursor` matches `filter`, and returns it; `None`
@@ -403,31 +412,72 @@ impl RttLog {
 
 /// Runs a query over records and applies limits to the answer.
 pub fn run_query(q: &Query, records: &[Record], ctx: &Context, limits: Limits) -> QueryResult {
+    run_query_from(q, records, ctx, limits, None)
+}
+
+/// Runs a query like [`run_query`], keeping only matches at or after sequence number
+/// `cursor` when one is given, so a long answer can be read page by page: pass the last
+/// returned record's `seq + 1` as the next cursor. With a cursor the oldest matches are
+/// kept; without one, [`Query::keep`] decides which fit: the oldest, the newest, or those
+/// around an `around:` anchor.
+pub fn run_query_from(
+    q: &Query,
+    records: &[Record],
+    ctx: &Context,
+    limits: Limits,
+    cursor: Option<u64>,
+) -> QueryResult {
     let total = q.count(records, ctx);
     let mut matches = q.run(records, ctx);
-    // Within a byte budget, an answer keeps the newest records when the query asks for the
-    // tail, and the oldest otherwise.
-    let from_end = q.tail.is_some();
-    if from_end {
-        matches.reverse();
-    }
-    let mut out = Vec::new();
+    let keep = match cursor {
+        Some(c) => {
+            matches.retain(|r| r.seq >= c);
+            Keep::Oldest
+        }
+        None => q.keep(records),
+    };
+    let available = matches.len();
+    let cost = |r: &Record| r.approx_json_len();
+    let fits = |count: usize, bytes: usize, len: usize| {
+        count < limits.max_records && (bytes + len <= limits.max_bytes || count == 0)
+    };
+    // The kept matches are matches[start..end], grown from a starting point within the
+    // limits.
+    let (mut start, mut end) = match keep {
+        Keep::Oldest => (0, 0),
+        Keep::Newest => (available, available),
+        Keep::Around(seq) => {
+            let at = matches.partition_point(|r| r.seq < seq);
+            (at, at)
+        }
+    };
     let mut bytes = 0;
-    for r in matches {
-        let len = r.approx_json_len();
-        if out.len() >= limits.max_records || (bytes + len > limits.max_bytes && !out.is_empty()) {
+    loop {
+        let count = end - start;
+        let grow_end = end < available && fits(count, bytes, cost(matches[end]));
+        let grow_start = start > 0 && fits(count, bytes, cost(matches[start - 1]));
+        let take_end = match keep {
+            Keep::Oldest => grow_end,
+            Keep::Newest => !grow_start && grow_end,
+            // Alternate, starting with the anchor itself, so it stays in the middle.
+            Keep::Around(_) => grow_end && (!grow_start || count.is_multiple_of(2)),
+        };
+        if take_end {
+            bytes += cost(matches[end]);
+            end += 1;
+        } else if grow_start && keep != Keep::Oldest {
+            start -= 1;
+            bytes += cost(matches[start]);
+        } else {
             break;
         }
-        bytes += len;
-        out.push(r.clone());
     }
-    if from_end {
-        out.reverse();
-    }
+    let records: Vec<Record> = matches[start..end].iter().map(|r| (*r).clone()).collect();
     QueryResult {
-        truncated: out.len() < total,
+        truncated: records.len() < total,
+        more_after: end < available,
         total,
-        records: out,
+        records,
     }
 }
 
@@ -507,6 +557,47 @@ mod tests {
 
     fn line(ch: u8, t: u64, text: &str) -> Record {
         Record::new(Kind::Text, t, text).on_channel(ch)
+    }
+
+    #[test]
+    fn long_answers_center_on_their_anchor_and_page_forward() {
+        let log = RttLog::new();
+        // One line every 10 ms for ten seconds.
+        log.push_all(
+            (0..1000)
+                .map(|i| line(0, i * 10_000, &format!("line {i:04}")))
+                .collect(),
+        );
+        let small = Limits {
+            max_records: 9,
+            max_bytes: usize::MAX,
+        };
+        let seqs = |r: &QueryResult| r.records.iter().map(|r| r.seq).collect::<Vec<_>>();
+
+        // 2 s either side of line 700 is 401 lines; the answer keeps those nearest it.
+        let around = log.query(&Query::parse("around:seq=700,2s").unwrap(), small);
+        assert_eq!(seqs(&around), (696..=704).collect::<Vec<_>>());
+        assert_eq!(around.total, 401);
+        assert!(around.truncated && around.more_after);
+
+        // before: keeps the newest, the lines just before the anchor.
+        let before = log.query(&Query::parse("before:seq=700,1s").unwrap(), small);
+        assert_eq!(seqs(&before), (692..=700).collect::<Vec<_>>());
+
+        // A cursor pages forward through every match, oldest first.
+        let q = Query::parse("/line 0[0-2]/").unwrap();
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        loop {
+            let page = log.query_from(&q, small, cursor);
+            assert_eq!(page.total, 300);
+            seen.extend(seqs(&page));
+            if !page.more_after {
+                break;
+            }
+            cursor = Some(page.records.last().unwrap().seq + 1);
+        }
+        assert_eq!(seen, (0..300).collect::<Vec<_>>());
     }
 
     #[test]

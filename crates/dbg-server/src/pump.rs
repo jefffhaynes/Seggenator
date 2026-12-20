@@ -117,8 +117,10 @@ async fn handle(shared: &Shared, event: engine::Event) {
                 return;
             }
             let at = location(pc);
-            let reason_api =
-                halt_reason(&reason, |a| ses.as_ref().and_then(|s| s.breakpoint_at(a)));
+            let noted = ses.as_ref().and_then(|s| s.halted_for(core, &reason));
+            let reason_api = noted.unwrap_or_else(|| {
+                halt_reason(&reason, |a| ses.as_ref().and_then(|s| s.breakpoint_at(a)))
+            });
             let place = at.as_ref().map_or(String::new(), |l| {
                 format!(" {}", crate::symbolic::whereabouts(l))
             });
@@ -159,6 +161,9 @@ async fn handle(shared: &Shared, event: engine::Event) {
             }
         }
         engine::EventKind::Resumed { core } => {
+            if let Some(ses) = &ses {
+                ses.resumed(Some(core));
+            }
             shared.events.push(
                 Some(handle),
                 EventKind::Resume,
@@ -167,6 +172,9 @@ async fn handle(shared: &Shared, event: engine::Event) {
             );
         }
         engine::EventKind::Reset { kind } => {
+            if let Some(ses) = &ses {
+                ses.resumed(None);
+            }
             let summary = match kind {
                 Some(engine::ResetKind::Run) => "the target was reset and runs".to_owned(),
                 Some(engine::ResetKind::Halt) => {

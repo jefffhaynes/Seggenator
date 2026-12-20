@@ -60,6 +60,7 @@ pub(crate) fn router(shared: Shared) -> Router<Shared> {
         .route::<m_sym::SymLookup, _, _>(sym::lookup)
         .route::<m_sym::SymSource, _, _>(sym::source)
         .route::<m_flash::FlashProgram, _, _>(flash::program)
+        .route::<m_flash::FlashErase, _, _>(flash::erase)
         .route::<m_rtt::RttRead, _, _>(rtt::read)
         .route::<m_rtt::RttQuery, _, _>(rtt::query)
         .route::<m_rtt::RttSend, _, _>(rtt::send)

@@ -119,6 +119,23 @@ pub enum HaltReason {
     },
     /// An external debug request, such as another core's cross trigger.
     External,
+    /// core.run_until halted it because an RTT line matched one of its conditions.
+    RttMatch {
+        /// Index of the condition in `until`.
+        condition: u32,
+        /// The matching line's sequence number, for rtt.read or rtt.query.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+    },
+    /// core.run_until halted it because a variable met one of its conditions.
+    Condition {
+        /// Index of the condition in `until`.
+        condition: u32,
+        /// The variable or expression that met it.
+        expression: String,
+    },
+    /// core.run_until halted it when its timeout passed with no condition met.
+    Timeout,
     /// It halted for a reason the core does not report.
     Unknown,
 }
@@ -138,6 +155,14 @@ impl fmt::Display for HaltReason {
             HaltReason::ResetCatch => f.write_str("reset catch"),
             HaltReason::Watchpoint { .. } => f.write_str("watchpoint"),
             HaltReason::External => f.write_str("external debug request"),
+            HaltReason::RttMatch { condition, .. } => {
+                write!(f, "RTT line matched (until[{condition}])")
+            }
+            HaltReason::Condition {
+                condition,
+                expression,
+            } => write!(f, "{expression} met until[{condition}]"),
+            HaltReason::Timeout => f.write_str("run_until timeout"),
             HaltReason::Unknown => f.write_str("unknown reason"),
         }
     }

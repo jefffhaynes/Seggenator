@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dbg_api::HaltReason;
 use dbg_api::api::Ctx;
 use dbg_api::error::{ApiError, ApiResult};
 use dbg_api::handle::BreakpointHandle;
@@ -469,7 +470,8 @@ async fn run(
         }
         let now = Instant::now();
         if now >= deadline {
-            if p.on_timeout == OnTimeout::Halt {
+            if p.on_timeout == OnTimeout::Halt && !ses.is_halted(core) {
+                ses.expect_halt(core, HaltReason::Timeout);
                 ses.engine.halt(core).await.map_err(engine_error)?;
             }
             return Ok((Stop::new(StopKind::Timeout, None), started.elapsed()));
@@ -500,6 +502,19 @@ async fn run(
             && let Some((stop, halt)) = check_running(ses, core, &watches, &mut rtt_cursor).await?
         {
             if halt && !ses.is_halted(core) {
+                let condition = stop.condition.unwrap_or(0);
+                let reason = match (&stop.rtt_match, &stop.variable) {
+                    (Some(line), _) => HaltReason::RttMatch {
+                        condition,
+                        seq: Some(line.seq),
+                    },
+                    (None, Some(v)) => HaltReason::Condition {
+                        condition,
+                        expression: v.name.clone(),
+                    },
+                    (None, None) => HaltReason::Request,
+                };
+                ses.expect_halt(core, reason);
                 ses.engine.halt(core).await.map_err(engine_error)?;
             }
             return Ok((stop, started.elapsed()));
