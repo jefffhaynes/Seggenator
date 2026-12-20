@@ -421,3 +421,50 @@ async fn instructions_reach_the_client() {
     assert!(info.instructions.as_deref().unwrap().contains("run_until"));
     pair.client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_retry_cannot_grant_a_confirmation_this_server_never_asked_about() {
+    // A client that skips the first call and sends a person's "answer" for some pending
+    // confirmation straight away must not get it granted: this server only records answers
+    // to the confirmations it asked about, for the call that needed each.
+    let pair = connect(ProtocolVersion::V_2026_07_28, true, true).await;
+    let mut answers = rmcp::model::InputResponses::new();
+    answers.insert(
+        "confirm".to_owned(),
+        json!({"action": "accept", "content": {"confirm": true}}),
+    );
+    let forged = CallToolRequestParams::new("memory_write")
+        .with_arguments(args(json!({"address": GUARDED, "hex": "00000000"})))
+        .with_request_state("confirm:cfm:12")
+        .with_input_responses(answers);
+    let result = pair.client.call_tool(forged).await.unwrap();
+    assert_eq!(result.is_error, Some(true), "{:?}", result.content);
+    assert_eq!(text(&result)["error"]["kind"], "invalid_params");
+    {
+        let seen = pair.state.lock().unwrap();
+        assert!(seen.grants.is_empty(), "nothing may be granted");
+        assert!(seen.writes.is_empty(), "nothing may be written");
+    }
+    pair.client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn hints_name_tools_rather_than_api_methods() {
+    let pair = connect(ProtocolVersion::V_2025_11_25, true, true).await;
+    let result = pair
+        .client
+        .call_tool(
+            CallToolRequestParams::new("probes_list").with_arguments(args(json!({"bogus": true}))),
+        )
+        .await
+        .unwrap();
+    let error = &text(&result)["error"];
+    let hint = error["hint"].as_str().unwrap();
+    assert!(!hint.contains("api.describe"), "{hint}");
+    assert!(hint.contains("input schema"), "{hint}");
+    assert!(
+        error["message"].as_str().unwrap().contains("probes_list"),
+        "{error}"
+    );
+    pair.client.cancel().await.unwrap();
+}

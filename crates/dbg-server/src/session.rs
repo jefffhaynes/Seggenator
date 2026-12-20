@@ -53,7 +53,32 @@ impl Bp {
 
 struct Lease {
     holder: Arc<ClientInfo>,
+    /// When the holder's last control call started or ended.
     last_used: Instant,
+    /// Control calls by the holder still running. A holder blocked in a long call, such as
+    /// a ten-minute core.run_until, is busy rather than idle.
+    active: u32,
+}
+
+/// After this long, a lease whose calls never reported back (a handler that panicked)
+/// counts as idle again. Longer than any call may run.
+const CALL_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+impl Lease {
+    /// How long the holder has been idle, or `None` while one of its calls is running.
+    fn idle_for(&self) -> Option<Duration> {
+        let since = self.last_used.elapsed();
+        (self.active == 0 || since >= CALL_LIMIT).then_some(since)
+    }
+
+    /// "active 3 s ago", or "busy with a call for 40 s".
+    fn activity(&self) -> String {
+        let since = self.last_used.elapsed().as_secs();
+        match self.idle_for() {
+            Some(_) => format!("active {since} s ago"),
+            None => format!("busy with a call for {since} s"),
+        }
+    }
 }
 
 /// One open session.
@@ -270,12 +295,22 @@ impl Ses {
 
     /// Gives the lease to `client` if it may have it, renewing it if it already does.
     /// Returns a sentence when control changed hands.
-    pub fn claim(&self, client: &Arc<ClientInfo>, idle: Duration) -> ApiResult<Option<String>> {
+    ///
+    /// `call` says the claim is for a control call that is about to run: the lease then
+    /// counts the call as running until [`Ses::end_call`], so the holder is not idle
+    /// while it waits in a long one.
+    pub fn claim(
+        &self,
+        client: &Arc<ClientInfo>,
+        idle: Duration,
+        call: bool,
+    ) -> ApiResult<Option<String>> {
         let mut lease = lock(&self.lease);
         let take = |lease: &mut Option<Lease>| {
             *lease = Some(Lease {
                 holder: client.clone(),
                 last_used: Instant::now(),
+                active: u32::from(call),
             });
         };
         match lease.as_mut() {
@@ -285,9 +320,10 @@ impl Ses {
             }
             Some(l) if l.holder.id == client.id => {
                 l.last_used = Instant::now();
+                l.active += u32::from(call);
                 Ok(None)
             }
-            Some(l) if l.last_used.elapsed() >= idle => {
+            Some(l) if l.idle_for().is_some_and(|d| d >= idle) => {
                 let before = format!(
                     "{} took control of {} from {}, idle for {} s",
                     client.label(),
@@ -311,14 +347,14 @@ impl Ses {
             Some(l) => Err(ApiError::new(
                 ErrorKind::LeaseHeld,
                 format!(
-                    "{} is controlled by {}, active {} s ago",
+                    "{} is controlled by {}, {}",
                     self.handle,
                     l.holder.label(),
-                    l.last_used.elapsed().as_secs()
+                    l.activity()
                 ),
             )
             .hint(format!(
-                "Reading still works. Control passes to the next caller once the holder has been idle for {} s; a person can take it at any time.",
+                "Reading still works. Control passes to the next caller once the holder has been idle for {} s after its last call; a person can take it at any time.",
                 idle.as_secs()
             ))
             .next(Next::new(
@@ -326,6 +362,17 @@ impl Ses {
                 json!({"session": self.handle}),
                 "See who holds it and how long it has been idle.",
             ))),
+        }
+    }
+
+    /// Notes that a control call `client` made (and [`Ses::claim`]ed for) has finished.
+    /// The holder's idle time counts from now.
+    pub fn end_call(&self, client: u64) {
+        if let Some(l) = lock(&self.lease).as_mut()
+            && l.holder.id == client
+        {
+            l.active = l.active.saturating_sub(1);
+            l.last_used = Instant::now();
         }
     }
 
@@ -353,7 +400,8 @@ impl Ses {
             yours: lease.as_ref().is_some_and(|l| l.holder.id == client.id),
             idle_s: lease
                 .as_ref()
-                .map(|l| (l.last_used.elapsed().as_secs_f64() * 10.0).round() / 10.0),
+                .and_then(Lease::idle_for)
+                .map(|d| (d.as_secs_f64() * 10.0).round() / 10.0),
         }
     }
 

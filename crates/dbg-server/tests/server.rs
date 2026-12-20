@@ -864,3 +864,47 @@ async fn stm32f4_demo_board_runs_real_firmware_symbols() {
     drop(demo);
     assert!(!dir.exists());
 }
+
+/// A client whose connection closes while one of its long polls waits (as an app window's
+/// rtt.read does) must not be listed on the session again when that poll finishes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_client_is_not_listed_again_when_its_long_poll_ends() {
+    let demo = Demo::start(Scenario::Steady);
+    let server = Server::new(demo.engine.clone(), ServerConfig::default());
+    let (agent, window) = (agent(), person());
+    call(&server, &agent, "session.open", json!({}))
+        .await
+        .unwrap();
+    wait_for_rtt(&server, &agent).await;
+    // A call notes its client on the session once it has answered.
+    call(&server, &window, "session.status", json!({}))
+        .await
+        .unwrap();
+    let status = call(&server, &agent, "session.status", json!({}))
+        .await
+        .unwrap();
+    assert!(status["clients"].to_string().contains("jeff"), "{status}");
+
+    // A read for lines that never come waits its full wait_ms.
+    let poll = {
+        let (server, window) = (server.clone(), window.clone());
+        let cursor = status["rtt"]["cursor"].as_u64().unwrap();
+        tokio::spawn(async move {
+            call(
+                &server,
+                &window,
+                "rtt.read",
+                json!({"cursor": cursor, "filter": "/no line says this/", "wait_ms": 400}),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    server.client_gone(window.id);
+    poll.await.unwrap().unwrap();
+
+    let status = call(&server, &agent, "session.status", json!({}))
+        .await
+        .unwrap();
+    assert!(!status["clients"].to_string().contains("jeff"), "{status}");
+}

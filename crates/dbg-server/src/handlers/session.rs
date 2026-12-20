@@ -178,6 +178,7 @@ pub(crate) async fn open(
     ctx: Ctx,
     p: SessionOpen,
 ) -> ApiResult<Reply<SessionOpened>> {
+    let _opening = shared.opening.lock().await;
     let probe = pick_probe(&shared, p.probe).await?;
     // Joining: a session on this probe is already open.
     if let Some(existing) = shared
@@ -191,7 +192,7 @@ pub(crate) async fn open(
         {
             image = Some(attach_image(&shared, &existing, path).await?);
         }
-        let summary = format!(
+        let mut summary = format!(
             "{} was already open on {}: {}, {}. You share it{}.",
             existing.handle,
             existing.probe,
@@ -202,6 +203,18 @@ pub(crate) async fn open(
                 .controlled_by
                 .map_or(String::new(), |c| format!("; {c} controls it"))
         );
+        // Joining never halts or resets a session others are using; say so, so that a
+        // caller who asked for it does not assume it happened.
+        let asked = match p.connect {
+            ConnectMode::Attach => None,
+            ConnectMode::Halt => Some(("halted", "core.halt")),
+            ConnectMode::ResetHalt => Some(("reset", "core.reset")),
+        };
+        if let Some((done, method)) = asked {
+            summary.push_str(&format!(
+                " It was not {done} on joining; call {method} for that."
+            ));
+        }
         return Ok(Reply::new(
             summary,
             SessionOpened {
@@ -231,7 +244,7 @@ pub(crate) async fn open(
     ses.touch_client(&ctx.client);
     if p.connect != ConnectMode::Attach {
         // Halting is a control action: the opener takes the lease.
-        let _ = ses.claim(&ctx.client, shared.config.lease_idle);
+        let _ = ses.claim(&ctx.client, shared.config.lease_idle, false);
     }
     let path = p.image.or_else(|| {
         shared

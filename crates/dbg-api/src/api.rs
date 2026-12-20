@@ -26,7 +26,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallMeta {
     /// Set on mutating calls so that a client which lost an answer can resend the call
-    /// without it running twice. The server keeps answers by client and key for ten minutes.
+    /// without it running twice, on the same connection or a new one. The server keeps
+    /// answers for ten minutes by the client's name and kind (from `client.hello`) and the
+    /// key, so keys must be unique, such as UUIDs. Reusing a key for a different call is
+    /// an error.
     pub idempotency_key: Option<String>,
     /// A confirmation a person granted for this call, from a confirmation_required error.
     pub confirmation: Option<ConfirmationHandle>,

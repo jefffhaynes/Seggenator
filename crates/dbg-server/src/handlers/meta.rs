@@ -280,12 +280,10 @@ fn lease_summary(info: &LeaseInfo) -> String {
     match (&info.holder, info.yours) {
         (None, _) => format!("Nobody controls {}.", info.session),
         (Some(_), true) => format!("You control {}.", info.session),
-        (Some(h), false) => format!(
-            "{} controls {}, idle for {:.0} s.",
-            h,
-            info.session,
-            info.idle_s.unwrap_or(0.0)
-        ),
+        (Some(h), false) => match info.idle_s {
+            Some(idle) => format!("{} controls {}, idle for {idle:.0} s.", h, info.session),
+            None => format!("{} controls {} and is busy with a call.", h, info.session),
+        },
     }
 }
 
@@ -323,7 +321,7 @@ pub(crate) async fn lease_take(
     p: LeaseTake,
 ) -> ApiResult<Reply<LeaseInfo>> {
     let ses = shared.session(p.session)?;
-    if let Some(change) = ses.claim(&ctx.client, shared.config.lease_idle)? {
+    if let Some(change) = ses.claim(&ctx.client, shared.config.lease_idle, false)? {
         shared.events.push(
             Some(ses.handle),
             dbg_api::methods::events::EventKind::Lease,

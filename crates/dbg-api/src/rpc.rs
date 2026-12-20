@@ -53,6 +53,25 @@ where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    serve_connection_with(api, reader, writer, client, || {}).await
+}
+
+/// Like [`serve_connection`], calling `closed` as soon as the peer closes its end, before
+/// waiting for calls still running on the connection to finish. A server uses it to
+/// release what the client held (such as control of a session) at once, rather than
+/// after a long call the client will never see the answer to, such as a ten-minute
+/// `core.run_until`.
+pub async fn serve_connection_with<R, W>(
+    api: Arc<dyn Api>,
+    reader: R,
+    writer: W,
+    client: ClientInfo,
+    closed: impl FnOnce() + Send,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let client = Arc::new(RwLock::new(Arc::new(client)));
     let (tx, mut rx) = mpsc::channel::<String>(64);
     let writer_task = tokio::spawn(async move {
@@ -67,9 +86,18 @@ where
 
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
+    let mut closed = Some(closed);
     loop {
         buf.clear();
-        let n = reader.read_until(b'\n', &mut buf).await?;
+        let n = match reader.read_until(b'\n', &mut buf).await {
+            Ok(n) => n,
+            Err(e) => {
+                if let Some(closed) = closed.take() {
+                    closed();
+                }
+                return Err(e);
+            }
+        };
         if n == 0 {
             break;
         }
@@ -118,6 +146,9 @@ where
             }
         });
     }
+    if let Some(closed) = closed.take() {
+        closed();
+    }
     drop(tx);
     match writer_task.await {
         Ok(result) => result,
@@ -159,8 +190,8 @@ async fn handle_message(
         hello(client, params).await
     } else {
         let current = client.read().await.clone();
-        match Call::json(current, method, params) {
-            Ok(call) => api.call(call).await,
+        match Call::json(current, method.clone(), params) {
+            Ok(call) => call_catching_panics(api.clone(), call).await,
             Err(e) => Err(e),
         }
     };
@@ -171,6 +202,31 @@ async fn handle_message(
         Ok(result) => response_ok(id, result),
         Err(e) => response_err(id, &e),
     })
+}
+
+/// Runs one call on a task of its own, so that a panic in its handler becomes an
+/// `internal` error answer instead of a request that is never answered.
+async fn call_catching_panics(api: Arc<dyn Api>, call: Call) -> ApiResult<Value> {
+    let method = call.method.clone();
+    match tokio::spawn(async move { api.call(call).await }).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            let why = if e.is_panic() {
+                let payload = e.into_panic();
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a panic".to_owned())
+            } else {
+                "it was cancelled".to_owned()
+            };
+            tracing::error!("{method} failed inside the server: {why}");
+            Err(ApiError::internal(format!(
+                "the server failed while handling {method}: {why}"
+            )))
+        }
+    }
 }
 
 async fn hello(client: &Arc<RwLock<Arc<ClientInfo>>>, params: Value) -> ApiResult<Value> {
@@ -428,8 +484,9 @@ impl Endpoint {
         self.serve_with(api, |_| {}).await
     }
 
-    /// Like [`serve`](Self::serve), calling `gone` with a connection's client id when the
-    /// connection ends, so that the server can release what that client held.
+    /// Like [`serve`](Self::serve), calling `gone` with a connection's client id so that
+    /// the server can release what that client held: as soon as the peer disconnects, and
+    /// again once the last call it made has finished. `gone` must tolerate repeats.
     pub async fn serve_with(
         &self,
         api: Arc<dyn Api>,
@@ -440,7 +497,13 @@ impl Endpoint {
             #[cfg(unix)]
             Endpoint::Unix(path) => {
                 use std::os::unix::fs::PermissionsExt;
-                if let Some(dir) = path.parent() {
+                // A directory made here holds only this user's socket, so it is made
+                // private. One that already exists, such as /tmp or a project folder
+                // named with --endpoint, belongs to someone else and keeps its permissions.
+                if let Some(dir) = path.parent()
+                    && !dir.as_os_str().is_empty()
+                    && !dir.exists()
+                {
                     std::fs::create_dir_all(dir)?;
                     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
                 }
@@ -462,9 +525,15 @@ impl Endpoint {
                         let (r, w) = stream.into_split();
                         let id = next_client_id();
                         let client = ClientInfo::new(id, format!("client-{id}"), ClientKind::Agent);
-                        if let Err(e) = serve_connection(api, r, w, client).await {
+                        let closed = {
+                            let gone = gone.clone();
+                            move || gone(id)
+                        };
+                        if let Err(e) = serve_connection_with(api, r, w, client, closed).await {
                             tracing::debug!("connection {id} ended: {e}");
                         }
+                        // Again once its last call has finished, in case that call
+                        // registered the client again after it disconnected.
                         gone(id);
                     });
                 }
@@ -498,9 +567,15 @@ impl Endpoint {
                         let (r, w) = tokio::io::split(connected);
                         let id = next_client_id();
                         let client = ClientInfo::new(id, format!("client-{id}"), ClientKind::Agent);
-                        if let Err(e) = serve_connection(api, r, w, client).await {
+                        let closed = {
+                            let gone = gone.clone();
+                            move || gone(id)
+                        };
+                        if let Err(e) = serve_connection_with(api, r, w, client, closed).await {
                             tracing::debug!("connection {id} ended: {e}");
                         }
+                        // Again once its last call has finished, in case that call
+                        // registered the client again after it disconnected.
                         gone(id);
                     });
                 }
@@ -615,6 +690,112 @@ mod tests {
         );
         let parse_error = seen.iter().find(|v| v.is_object()).unwrap();
         assert_eq!(parse_error["error"]["code"], -32700);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_still_gets_an_answer() {
+        let api: Arc<dyn Api> = Arc::new(Router::new(()).route(
+            |_: (), _: crate::Ctx, _: ProbeList| async move {
+                if std::hint::black_box(true) {
+                    panic!("arithmetic overflow");
+                }
+                Ok(Reply::new("unreachable", Probes { probes: Vec::new() }))
+            },
+        ));
+        let (client_end, server_end) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server_end);
+        tokio::spawn(serve_connection(
+            api,
+            sr,
+            sw,
+            ClientInfo::new(1, "c", ClientKind::Agent),
+        ));
+        let (cr, cw) = tokio::io::split(client_end);
+        let client = RpcClient::new(cr, cw);
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.request("probe.list", json!({})),
+        )
+        .await
+        .expect("the call must be answered, not left waiting");
+        let e = answer.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Internal);
+        assert!(e.message.contains("arithmetic overflow"), "{}", e.message);
+    }
+
+    #[tokio::test]
+    async fn closing_is_reported_before_running_calls_finish() {
+        let api: Arc<dyn Api> = Arc::new(Router::new(()).route(
+            |_: (), _: crate::Ctx, _: ProbeList| async move {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok(Reply::new("late", Probes { probes: Vec::new() }))
+            },
+        ));
+        let (mut client_end, server_end) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server_end);
+        let (closed_tx, closed_rx) = oneshot::channel();
+        tokio::spawn(serve_connection_with(
+            api,
+            sr,
+            sw,
+            ClientInfo::new(1, "c", ClientKind::Agent),
+            move || {
+                let _ = closed_tx.send(());
+            },
+        ));
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "probe.list"});
+        client_end
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(client_end);
+        tokio::time::timeout(std::time::Duration::from_secs(5), closed_rx)
+            .await
+            .expect("the close is reported while the slow call still runs")
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serving_leaves_an_existing_directory_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dbg-rpc-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let endpoint = Endpoint::Unix(dir.join("d.sock"));
+        let server = tokio::spawn({
+            let endpoint = endpoint.clone();
+            async move { endpoint.serve(api()).await }
+        });
+        let client = loop {
+            if let Ok(c) = endpoint.connect().await {
+                break c;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        client.request("probe.list", json!({})).await.unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "a directory the server did not make keeps its mode"
+        );
+        server.abort();
+
+        // One it makes is private to the user.
+        let fresh = dir.join("made");
+        let endpoint = Endpoint::Unix(fresh.join("d.sock"));
+        let server = tokio::spawn({
+            let endpoint = endpoint.clone();
+            async move { endpoint.serve(api()).await }
+        });
+        while endpoint.connect().await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
