@@ -1871,6 +1871,56 @@
       },
       "type": "object"
     },
+    "FlashErase": {
+      "additionalProperties": false,
+      "description": "Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program. The cores stay halted afterwards, since the firmware may be gone.",
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Addr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Start of the range to erase, such as \"0x08004000\"."
+        },
+        "all": {
+          "default": false,
+          "description": "Erase all of the chip's main flash. Give this, or `address` and `length`.",
+          "type": "boolean"
+        },
+        "length": {
+          "description": "Bytes to erase from `address`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionHandle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session. May be left out when exactly one session is open."
+        },
+        "wait_ms": {
+          "default": 120000,
+          "description": "How long to wait for the job before answering, in milliseconds, up to 600000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "FlashOutcomeReply": {
       "description": "A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.\n\nOn the wire the method's fields sit beside `summary`, `state` and `next` in one object.",
       "properties": {
@@ -1892,6 +1942,20 @@
             "null"
           ]
         },
+        "erased": {
+          "description": "What flash.erase erased: \"all\" or a range such as \"0x08004000..0x08008000\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "The file programmed, when it was an Intel HEX file or a raw binary.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "image": {
           "anyOf": [
             {
@@ -1901,7 +1965,7 @@
               "type": "null"
             }
           ],
-          "description": "The image programmed."
+          "description": "The image programmed, when it was an ELF."
         },
         "job": {
           "$ref": "#/$defs/JobHandle",
@@ -1970,10 +2034,21 @@
     },
     "FlashProgram": {
       "additionalProperties": false,
-      "description": "Program a firmware ELF into flash, verify it, and start it. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. The image also becomes the session's image for symbols.",
+      "description": "Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is.",
       "properties": {
+        "base_address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Addr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where a raw binary goes, such as \"0x08000000\". Only for raw binaries: ELF and Intel HEX files carry their own addresses."
+        },
         "image": {
-          "description": "Path of the ELF. Left out, the session's image from session.open or session.load_image.",
+          "description": "Path of the file to flash: an ELF, an Intel HEX file, or a raw binary. Left out, the session's image from session.open or session.load_image.",
           "type": [
             "string",
             "null"
@@ -2182,6 +2257,73 @@
           "properties": {
             "kind": {
               "const": "external",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "core.run_until halted it because an RTT line matched one of its conditions.",
+          "properties": {
+            "condition": {
+              "description": "Index of the condition in `until`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "rtt_match",
+              "type": "string"
+            },
+            "seq": {
+              "description": "The matching line's sequence number, for rtt.read or rtt.query.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "condition"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "core.run_until halted it because a variable met one of its conditions.",
+          "properties": {
+            "condition": {
+              "description": "Index of the condition in `until`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "expression": {
+              "description": "The variable or expression that met it.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "condition",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "condition",
+            "expression"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "core.run_until halted it when its timeout passed with no condition met.",
+          "properties": {
+            "kind": {
+              "const": "timeout",
               "type": "string"
             }
           },
@@ -4237,7 +4379,11 @@
           "type": "integer"
         },
         "more": {
-          "description": "Whether more lines matched than were returned.",
+          "description": "Whether more lines matched than were returned. For rtt.query, `more_after` says whether some of them come after the last line returned.",
+          "type": "boolean"
+        },
+        "more_after": {
+          "description": "For rtt.query: whether lines after the last one returned also matched; read them by repeating the query with `cursor` set to `next_cursor`.",
           "type": "boolean"
         },
         "next": {
@@ -4248,7 +4394,7 @@
           "type": "array"
         },
         "next_cursor": {
-          "description": "Pass as `cursor` to continue after the last line returned.",
+          "description": "Pass as `cursor` to continue after the last line returned. For rtt.query, when no later line matched, the cursor of the newest line in the log, so rtt.read can follow new output from there.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -4332,11 +4478,27 @@
     },
     "RttQuery": {
       "additionalProperties": false,
-      "description": "Search the RTT recording. A query is terms separated by spaces, all of which must match; \"or\" between two terms matches either, and a leading \"-\" negates a term. Terms: \"level>=warn\" or \"level:error\"; \"module:motor\" (with * wildcards); \"ch:1\"; \"kind:gap\"; \"/timeout|nack/i\" for a regular expression; a plain word or \"a phrase\"; \"since:-10s\", \"until:-2s\" or \"last:30s\" for time; \"seq>=1200\"; \"before:fault,2s\", \"after:reset,500ms\" or \"around:/panic/,1s\" for lines near an anchor (fault, reset, gap, marker, trigger, error, or a /regex/; \"last-fault\" for only the last one); \"tail:20\" for the last 20.",
+      "description": "Search the RTT recording. A query is terms separated by spaces, all of which must match; \"or\" between two terms matches either, and a leading \"-\" negates a term. Terms: \"level>=warn\" or \"level:error\"; \"module:motor\" (with * wildcards); \"ch:1\"; \"kind:gap\"; \"/timeout|nack/i\" for a regular expression; a plain word or \"a phrase\"; \"since:-10s\", \"until:-2s\" or \"last:30s\" for time; \"seq>=1200\"; \"before:fault,2s\", \"after:reset,500ms\" or \"around:/panic/,1s\" for lines near an anchor (fault, reset, gap, marker, trigger, error, \"seq=700\", or a /regex/; \"last-fault\" for only the last one); \"tail:20\" for the last 20. When not every match fits, the answer keeps the lines around an around: anchor, the newest for tail: and before:, and otherwise the oldest; pass `cursor` to page forward through the rest.",
       "properties": {
+        "cursor": {
+          "description": "Only matches at or after this sequence number: the `next_cursor` of the previous page. Pages run oldest first.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "limit": {
           "default": 50,
           "description": "Most lines to return, 1 to 500.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 4096,
+          "description": "Most bytes of text to return, 256 to 65536.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -6465,7 +6627,7 @@
       "tier": "observe"
     },
     {
-      "description": "Program a firmware ELF into flash, verify it, and start it. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. The image also becomes the session's image for symbols.",
+      "description": "Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and returns the result if it finished, or the job handle and its progress if not (then call job.wait). Calling again with the same idempotency key returns the same job instead of flashing twice. An ELF also becomes the session's image for symbols; other formats leave the session's image as it is.",
       "idempotent": false,
       "name": "flash.program",
       "params": {
@@ -6474,7 +6636,20 @@
       "result": {
         "$ref": "#/$defs/FlashOutcomeReply"
       },
-      "summary": "Program, verify and start a firmware ELF.",
+      "summary": "Program, verify and start firmware: ELF, Intel HEX or raw binary.",
+      "tier": "write"
+    },
+    {
+      "description": "Erase flash without programming anything: the chip's whole main flash, or a range of bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like flash.program. The cores stay halted afterwards, since the firmware may be gone.",
+      "idempotent": false,
+      "name": "flash.erase",
+      "params": {
+        "$ref": "#/$defs/FlashErase"
+      },
+      "result": {
+        "$ref": "#/$defs/FlashOutcomeReply"
+      },
+      "summary": "Erase the whole flash, or a range of it, without programming.",
       "tier": "write"
     },
     {
@@ -6491,7 +6666,7 @@
       "tier": "observe"
     },
     {
-      "description": "Search the RTT recording. A query is terms separated by spaces, all of which must match; \"or\" between two terms matches either, and a leading \"-\" negates a term. Terms: \"level>=warn\" or \"level:error\"; \"module:motor\" (with * wildcards); \"ch:1\"; \"kind:gap\"; \"/timeout|nack/i\" for a regular expression; a plain word or \"a phrase\"; \"since:-10s\", \"until:-2s\" or \"last:30s\" for time; \"seq>=1200\"; \"before:fault,2s\", \"after:reset,500ms\" or \"around:/panic/,1s\" for lines near an anchor (fault, reset, gap, marker, trigger, error, or a /regex/; \"last-fault\" for only the last one); \"tail:20\" for the last 20.",
+      "description": "Search the RTT recording. A query is terms separated by spaces, all of which must match; \"or\" between two terms matches either, and a leading \"-\" negates a term. Terms: \"level>=warn\" or \"level:error\"; \"module:motor\" (with * wildcards); \"ch:1\"; \"kind:gap\"; \"/timeout|nack/i\" for a regular expression; a plain word or \"a phrase\"; \"since:-10s\", \"until:-2s\" or \"last:30s\" for time; \"seq>=1200\"; \"before:fault,2s\", \"after:reset,500ms\" or \"around:/panic/,1s\" for lines near an anchor (fault, reset, gap, marker, trigger, error, \"seq=700\", or a /regex/; \"last-fault\" for only the last one); \"tail:20\" for the last 20. When not every match fits, the answer keeps the lines around an around: anchor, the newest for tail: and before:, and otherwise the oldest; pass `cursor` to page forward through the rest.",
       "idempotent": true,
       "name": "rtt.query",
       "params": {

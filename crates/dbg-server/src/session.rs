@@ -12,7 +12,7 @@ use dbg_api::methods::breakpoint::BreakpointInfo;
 use dbg_api::methods::lease::LeaseInfo;
 use dbg_api::methods::session::{ChipSummary, RttChannel, RttStatus};
 use dbg_api::reply::Next;
-use dbg_api::state::{CoreState, ImageStatus, Location, RunState, State};
+use dbg_api::state::{CoreState, HaltReason, ImageStatus, Location, RunState, State};
 use dbg_engine as engine;
 use dbg_rtt::RttLog;
 use dbg_rtt::service::RttService;
@@ -97,7 +97,21 @@ pub(crate) struct Ses {
     /// Held across multi-step run control (source steps, run_until) so that two of them
     /// never interleave on one core.
     pub control: tokio::sync::Mutex<()>,
+    /// Why the server itself halted a core, by core: run_until stopping on an RTT line, a
+    /// variable or its timeout. The engine reports those halts as plain requests.
+    halt_notes: Mutex<BTreeMap<u8, HaltNote>>,
 }
+
+/// Why the server halted a core; see [`Ses::expect_halt`].
+struct HaltNote {
+    reason: HaltReason,
+    at: Instant,
+    /// Whether the event pump has seen the halt it explains.
+    seen: bool,
+}
+
+/// How long a halt note waits for its halt event before it no longer applies.
+const HALT_NOTE_WAIT: Duration = Duration::from_secs(2);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -117,7 +131,64 @@ impl Ses {
             lease: Mutex::new(None),
             clients: Mutex::new(BTreeMap::new()),
             control: tokio::sync::Mutex::new(()),
+            halt_notes: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    // Why the server halted a core.
+
+    /// Records why the server is about to halt `core`, so that the state block and the
+    /// halt event give that reason instead of a plain halt request. Call it just before
+    /// halting.
+    pub fn expect_halt(&self, core: engine::CoreId, reason: HaltReason) {
+        lock(&self.halt_notes).insert(
+            core.0,
+            HaltNote {
+                reason,
+                at: Instant::now(),
+                seen: false,
+            },
+        );
+    }
+
+    /// The event pump saw `core` halt for `reason`: a request takes the waiting note's
+    /// reason, which is returned; any other halt drops the note.
+    pub fn halted_for(
+        &self,
+        core: engine::CoreId,
+        reason: &engine::HaltReason,
+    ) -> Option<HaltReason> {
+        let mut notes = lock(&self.halt_notes);
+        match notes.get_mut(&core.0) {
+            Some(note)
+                if matches!(reason, engine::HaltReason::Request)
+                    && !note.seen
+                    && note.at.elapsed() < HALT_NOTE_WAIT =>
+            {
+                note.seen = true;
+                Some(note.reason.clone())
+            }
+            Some(_) => {
+                notes.remove(&core.0);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// The event pump saw `core` resume or reset: a note whose halt has passed no longer
+    /// applies. A note still waiting for its halt stays, since that halt follows.
+    pub fn resumed(&self, core: Option<engine::CoreId>) {
+        lock(&self.halt_notes)
+            .retain(|c, note| !(note.seen && core.is_none_or(|core| core.0 == *c)));
+    }
+
+    /// The reason the server halted `core`, if it did and the core has not run since.
+    fn halt_note(&self, core: engine::CoreId) -> Option<HaltReason> {
+        lock(&self.halt_notes)
+            .get(&core.0)
+            .filter(|n| n.seen || n.at.elapsed() < HALT_NOTE_WAIT)
+            .map(|n| n.reason.clone())
     }
 
     // The firmware image.
@@ -244,6 +315,11 @@ impl Ses {
                     .halt_reason
                     .as_ref()
                     .map(|r| halt_reason(r, |a| self.breakpoint_at(a)));
+                if state.halt_reason == Some(HaltReason::Request)
+                    && let Some(note) = self.halt_note(c.id)
+                {
+                    state.halt_reason = Some(note);
+                }
             }
         }
         state.vtref_v = s.target_voltage_mv.map(|mv| f32::from(mv) / 1000.0);

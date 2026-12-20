@@ -35,7 +35,7 @@ impl std::fmt::Debug for Image {
 }
 
 /// FNV-1a, 64 bits: a cheap fingerprint to tell images apart.
-fn fnv1a(bytes: &[u8]) -> String {
+pub(crate) fn fnv1a(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
         h ^= u64::from(*b);

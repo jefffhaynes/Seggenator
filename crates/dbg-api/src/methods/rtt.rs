@@ -117,10 +117,17 @@ impl Default for RttRead {
 pub struct RttLines {
     /// Lines, oldest first.
     pub lines: Vec<RttLine>,
-    /// Pass as `cursor` to continue after the last line returned.
+    /// Pass as `cursor` to continue after the last line returned. For rtt.query, when
+    /// no later line matched, the cursor of the newest line in the log, so rtt.read can
+    /// follow new output from there.
     pub next_cursor: u64,
-    /// Whether more lines matched than were returned.
+    /// Whether more lines matched than were returned. For rtt.query, `more_after` says
+    /// whether some of them come after the last line returned.
     pub more: bool,
+    /// For rtt.query: whether lines after the last one returned also matched; read them
+    /// by repeating the query with `cursor` set to `next_cursor`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_after: bool,
     /// For rtt.query: how many lines matched in all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
@@ -138,7 +145,10 @@ method!(RttRead => "rtt.read", Observe, Reply<RttLines>, "Read decoded RTT lines
 /// "/timeout|nack/i" for a regular expression; a plain word or "a phrase"; "since:-10s",
 /// "until:-2s" or "last:30s" for time; "seq>=1200"; "before:fault,2s", "after:reset,500ms"
 /// or "around:/panic/,1s" for lines near an anchor (fault, reset, gap, marker, trigger,
-/// error, or a /regex/; "last-fault" for only the last one); "tail:20" for the last 20.
+/// error, "seq=700", or a /regex/; "last-fault" for only the last one); "tail:20" for the
+/// last 20. When not every match fits, the answer keeps the lines around an around:
+/// anchor, the newest for tail: and before:, and otherwise the oldest; pass `cursor` to
+/// page forward through the rest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RttQuery {
@@ -147,9 +157,16 @@ pub struct RttQuery {
     pub session: Option<SessionHandle>,
     /// The query.
     pub query: String,
+    /// Only matches at or after this sequence number: the `next_cursor` of the previous
+    /// page. Pages run oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u64>,
     /// Most lines to return, 1 to 500.
     #[serde(default = "fifty")]
     pub limit: u32,
+    /// Most bytes of text to return, 256 to 65536.
+    #[serde(default = "four_kb")]
+    pub max_bytes: u32,
 }
 
 method!(RttQuery => "rtt.query", Observe, Reply<RttLines>, "Search RTT logs by level, module, regex, time or event.", idempotent = true);

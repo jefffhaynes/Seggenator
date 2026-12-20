@@ -6,25 +6,31 @@ use serde::{Deserialize, Serialize};
 use crate::handle::{JobHandle, SessionHandle};
 use crate::method::method;
 use crate::reply::Reply;
+use crate::values::Addr;
 
 use super::job::{JobState, Progress};
 use super::session::ImageInfo;
 
-/// Program a firmware ELF into flash, verify it, and start it. Runs as a job: the call
-/// waits up to `wait_ms` and returns the result if it finished, or the job handle and its
-/// progress if not (then call job.wait). Calling again with the same idempotency key
-/// returns the same job instead of flashing twice. The image also becomes the session's
-/// image for symbols.
+/// Program firmware into flash, verify it, and start it: an ELF, an Intel HEX file, or a
+/// raw binary with `base_address`. Runs as a job: the call waits up to `wait_ms` and
+/// returns the result if it finished, or the job handle and its progress if not (then call
+/// job.wait). Calling again with the same idempotency key returns the same job instead of
+/// flashing twice. An ELF also becomes the session's image for symbols; other formats
+/// leave the session's image as it is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlashProgram {
     /// The session. May be left out when exactly one session is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionHandle>,
-    /// Path of the ELF. Left out, the session's image from session.open or
-    /// session.load_image.
+    /// Path of the file to flash: an ELF, an Intel HEX file, or a raw binary. Left out,
+    /// the session's image from session.open or session.load_image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Where a raw binary goes, such as "0x08000000". Only for raw binaries: ELF and
+    /// Intel HEX files carry their own addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_address: Option<Addr>,
     /// Read flash back and compare.
     #[serde(default = "super::yes")]
     pub verify: bool,
@@ -45,6 +51,7 @@ impl Default for FlashProgram {
         FlashProgram {
             session: None,
             image: None,
+            base_address: None,
             verify: true,
             then: AfterFlash::default(),
             wait_ms: two_minutes(),
@@ -77,9 +84,15 @@ pub struct FlashOutcome {
     /// Progress, while running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
-    /// The image programmed.
+    /// The image programmed, when it was an ELF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageInfo>,
+    /// The file programmed, when it was an Intel HEX file or a raw binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// What flash.erase erased: "all" or a range such as "0x08004000..0x08008000".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erased: Option<String>,
     /// Bytes programmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
@@ -94,4 +107,41 @@ pub struct FlashOutcome {
     pub duration_ms: Option<u64>,
 }
 
-method!(FlashProgram => "flash.program", Write, Reply<FlashOutcome>, "Program, verify and start a firmware ELF.");
+method!(FlashProgram => "flash.program", Write, Reply<FlashOutcome>, "Program, verify and start firmware: ELF, Intel HEX or raw binary.");
+
+/// Erase flash without programming anything: the chip's whole main flash, or a range of
+/// bytes. In the sectors a range touches, bytes outside it are kept. Runs as a job, like
+/// flash.program. The cores stay halted afterwards, since the firmware may be gone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlashErase {
+    /// The session. May be left out when exactly one session is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionHandle>,
+    /// Erase all of the chip's main flash. Give this, or `address` and `length`.
+    #[serde(default)]
+    pub all: bool,
+    /// Start of the range to erase, such as "0x08004000".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Addr>,
+    /// Bytes to erase from `address`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u32>,
+    /// How long to wait for the job before answering, in milliseconds, up to 600000.
+    #[serde(default = "two_minutes")]
+    pub wait_ms: u32,
+}
+
+impl Default for FlashErase {
+    fn default() -> Self {
+        FlashErase {
+            session: None,
+            all: false,
+            address: None,
+            length: None,
+            wait_ms: two_minutes(),
+        }
+    }
+}
+
+method!(FlashErase => "flash.erase", Write, Reply<FlashOutcome>, "Erase the whole flash, or a range of it, without programming.");
