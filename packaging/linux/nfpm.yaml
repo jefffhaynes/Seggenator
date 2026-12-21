@@ -17,8 +17,8 @@ homepage: https://github.com/jefffhaynes/Seggenator
 license: MIT OR Apache-2.0
 description: |-
   Open debug probe tools for microcontrollers
-  dbg flashes and debugs Arm Cortex-M chips through CMSIS-DAP and ST-LINK probes,
-  and shows their RTT logs. A debug server shares each target between a desktop
+  dbg flashes and debugs Arm Cortex-M chips through CMSIS-DAP, ST-LINK and J-Link
+  probes, and shows their RTT logs. A debug server shares each target between a desktop
   app, the command line, GDB and IDEs, and AI agents over MCP.
 
 contents:

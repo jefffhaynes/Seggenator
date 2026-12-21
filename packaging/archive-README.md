@@ -1,7 +1,7 @@
 # dbg
 
 Open debug probe tools for microcontrollers: flash and debug Arm Cortex-M chips through
-CMSIS-DAP and ST-LINK probes, and read their RTT logs. One program, `dbg`, carries the
+CMSIS-DAP, ST-LINK and J-Link probes, and read their RTT logs. One program, `dbg`, carries the
 command line, the debug server (`dbg daemon`), the MCP server for AI agents (`dbg mcp`),
 the GDB server (`dbg gdb`) and the desktop app (`dbg app`). `dbg-app` opens the desktop
 app without a terminal, for shortcuts.

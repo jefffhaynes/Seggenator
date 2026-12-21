@@ -1,6 +1,6 @@
 # Builds pi-funprog and a minichlink that can talk to it; see README.md.
 #
-#   make            pi-funprog and minichlink (fetches ch32fun the first time)
+#   make            pi-funprog, minichlink and LICENSE-ch32fun (fetches ch32fun the first time)
 #   make test       end-to-end test against a simulated target, no hardware needed
 #   make images     probe-hs-boot.bin and probe-hs.bin from the firmware crates (needs Rust)
 
@@ -18,7 +18,7 @@ CFLAGS += -Wno-unused-label -Wno-unused-but-set-variable
 CPPFLAGS += -I. -I$(CH32FUN)/minichlink/funprog
 HEADERS := funprog_config.h funprog_port.h bitbang_rvswdio.h rvswd_pins.h
 
-all: pi-funprog minichlink
+all: pi-funprog minichlink LICENSE-ch32fun
 
 # A shallow, sparse clone into a new directory: minichlink needs its own directory and
 # ch32fun/ch32fun.h. To fetch again (for example after changing CH32FUN_REV), delete the directory.
@@ -45,6 +45,11 @@ minichlink: $(READY)
 	$(MAKE) -C "$(CH32FUN)/minichlink" minichlink
 	cp "$(CH32FUN)/minichlink/minichlink" $@
 
+# ch32fun's MIT license. pi-funprog and minichlink are built from ch32fun's code, so copies
+# of them carry this file.
+LICENSE-ch32fun: $(READY)
+	cp "$(CH32FUN)/LICENSE" $@
+
 test: pi-funprog-sim minichlink
 	./test/run.sh
 
@@ -60,6 +65,6 @@ images:
 	ls -l probe-hs-boot.bin probe-hs.bin
 
 clean:
-	rm -f pi-funprog pi-funprog-sim minichlink probe-hs-boot.bin probe-hs.bin
+	rm -f pi-funprog pi-funprog-sim minichlink LICENSE-ch32fun probe-hs-boot.bin probe-hs.bin
 
 .PHONY: all test images clean

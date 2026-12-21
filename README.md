@@ -9,8 +9,11 @@ agents can drive as easily as people can.
 *Seggenator is a working title.* Code, crates, binaries and C symbols use the neutral
 `dbg` prefix so that the project can be renamed without touching them.
 
-Everything here is written from scratch. The host core does not wrap or depend on
-existing debug stacks or vendor libraries.
+The host tools and the probe firmware are written from scratch: the host core does not
+wrap or depend on existing debug stacks or vendor libraries. The exception is
+[`pi-funprog`](firmware/pi-funprog/), the Raspberry Pi programmer for a new board's first
+firmware, which builds on [ch32fun](https://github.com/cnlohr/ch32fun)'s MIT-licensed
+programmer code, fetched at build time.
 
 ## What's here
 

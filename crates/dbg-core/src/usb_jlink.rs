@@ -6,7 +6,8 @@
 //! alone. On Windows, J-Links SEGGER ships now use WinUSB ("driverless mode"), which is
 //! what this transport opens; older ones that still use SEGGER's own driver are switched
 //! with `WinUSBEnable` in J-Link Commander. On Linux, the device needs a udev rule, which
-//! SEGGER's software package installs.
+//! dbg's packages and `install.sh` install (`packaging/linux/60-dbg.rules`), and so does
+//! SEGGER's software package.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -78,7 +79,8 @@ fn transfer_error(context: &str, e: TransferError) -> Error {
 /// What to do when the operating system will not open the J-Link.
 const OPEN_HELP: &str = "on Windows, the J-Link must use the WinUSB driver: current J-Links do \
     out of the box, and older ones switch with the WinUSBEnable command in SEGGER's J-Link \
-    Commander; on Linux, install the udev rules from SEGGER's J-Link software";
+    Commander; on Linux, install dbg's udev rules (its .deb, .rpm and install.sh do) or \
+    SEGGER's";
 
 impl UsbJLink {
     /// Opens the J-Link with this product id and, if given, this serial number, and starts

@@ -139,17 +139,17 @@ dbg works with these probes today:
   project's own probe. CMSIS-DAP v1 probes, which only speak USB HID, aren't supported.
 - **ST-LINK/V2, V2-1 and V3**, including the ST-LINK on ST's Nucleo and Discovery
   boards.
-
-J-Link support is in progress.
+- **SEGGER J-Links**, over SWD (JTAG and SWO through a J-Link aren't supported yet). dbg
+  drives the probe over USB itself, without SEGGER's software.
 
 Wire the probe to the target's SWD pins: SWDIO, SWCLK, GND and the target's supply as
 VTref, and nRESET if you have it. Then set up your computer for the probe:
 
-| | CMSIS-DAP v2 | ST-LINK |
-|---|---|---|
-| **Windows** | Nothing to install: Windows binds its own WinUSB driver. | Install ST's ST-LINK USB driver, [STSW-LINK009](https://www.st.com/en/development-tools/stsw-link009.html). STM32CubeProgrammer and STM32CubeIDE install it too. |
-| **macOS** | Nothing to install. | Nothing to install. |
-| **Linux** | The udev rules (below). | The udev rules (below). |
+| | CMSIS-DAP v2 | ST-LINK | J-Link |
+|---|---|---|---|
+| **Windows** | Nothing to install: Windows binds its own WinUSB driver. | Install ST's ST-LINK USB driver, [STSW-LINK009](https://www.st.com/en/development-tools/stsw-link009.html). STM32CubeProgrammer and STM32CubeIDE install it too. | Nothing to install for J-Links that use WinUSB, as current ones do out of the box. An older one that still uses SEGGER's own driver switches with the `WinUSBEnable` command in SEGGER's J-Link Commander. |
+| **macOS** | Nothing to install. | Nothing to install. | Nothing to install. |
+| **Linux** | The udev rules (below). | The udev rules (below). | The udev rules (below). |
 
 On Linux, the .deb, .rpm and `install.sh` add the udev rules for you. Installed some other
 way, add them by hand:
