@@ -1,7 +1,7 @@
 # dbg
 
 Open debug probe tools for microcontrollers: flash and debug Arm Cortex-M chips through
-CMSIS-DAP and ST-LINK probes, and read their RTT logs. One program, `dbg`, carries the
+CMSIS-DAP, ST-LINK and J-Link probes, and read their RTT logs. One program, `dbg`, carries the
 command line, the debug server (`dbg daemon`), the MCP server for AI agents (`dbg mcp`),
 the GDB server (`dbg gdb`) and the desktop app (`dbg app`). `dbg-app` opens the desktop
 app without a terminal, for shortcuts.
@@ -33,4 +33,5 @@ The getting-started guide covers connecting a probe, flashing, RTT, GDB and VS C
 adding dbg to Claude Code: https://github.com/jefffhaynes/Seggenator/blob/main/docs/getting-started.md
 
 dbg is licensed under the MIT license or the Apache License 2.0, at your option
-(LICENSE-MIT, LICENSE-APACHE).
+(LICENSE-MIT, LICENSE-APACHE). THIRD-PARTY-NOTICES.txt holds the licences of the
+open-source software it is built from.

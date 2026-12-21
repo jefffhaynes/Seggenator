@@ -44,7 +44,9 @@ make
 ```
 
 `make` fetches ch32fun at the commit this was tested with (a shallow, sparse clone into `ch32fun/`), applies
-[`minichlink-pty.patch`](minichlink-pty.patch), and builds `pi-funprog` and `minichlink` here. The patch is four lines:
+[`minichlink-pty.patch`](minichlink-pty.patch), and builds `pi-funprog` and `minichlink` here. Both are built from
+ch32fun's code, under its MIT license, which `make` copies here as `LICENSE-ch32fun`: pass it on with any copy of
+either program. The patch is four lines:
 `minichlink` pulses DTR to reset Arduino-style programmers, and a pseudo-terminal has no DTR line, so the patched
 `minichlink` skips that step instead of giving up. Use the `minichlink` built here, not a system one.
 

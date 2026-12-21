@@ -41,6 +41,8 @@ env:
   # WiX v5 is the newest release under the MS-RL license alone; later ones add a
   # maintenance-fee EULA that has to be accepted.
   WIX_VERSION: "5.0.2"
+  # cargo-about writes the Rust half of THIRD-PARTY-NOTICES.txt.
+  CARGO_ABOUT_VERSION: "0.9.3"
 
 jobs:
   version:
@@ -86,9 +88,33 @@ jobs:
           path: app/dist
           if-no-files-found: error
 
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install the app's packages
+        working-directory: app
+        run: npm ci
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version "$CARGO_ABOUT_VERSION"
+      - name: Write THIRD-PARTY-NOTICES.txt
+        run: packaging/notices/generate.sh target/notices/THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notices
+          path: target/notices/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+
   linux:
     name: Linux ${{ matrix.arch }}
-    needs: [version, app]
+    needs: [version, app, notices]
     strategy:
       fail-fast: false
       matrix:
@@ -116,9 +142,16 @@ jobs:
         with:
           name: app-dist
           path: app/dist
-      - uses: Swatinem/rust-cache@v2
+      # Third-party actions are pinned to a commit, so that a moved tag cannot change
+      # what builds the release.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
+      # After the cache is restored into target/, so that nothing there replaces it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target/notices
       - name: Build
         run: cargo build --release --locked -p dbg-cli -p dbg-launcher --target ${{ matrix.target }}
       - name: Install nfpm
@@ -136,6 +169,7 @@ jobs:
         run: |
           sudo apt-get install -y "./dist/dbg_${VERSION}_${{ matrix.deb_arch }}.deb" desktop-file-utils
           test -f /usr/lib/udev/rules.d/60-dbg.rules
+          test -s /usr/share/doc/dbg/THIRD-PARTY-NOTICES.txt
           desktop-file-validate /usr/share/applications/dbg.desktop
           python3 -I packaging/smoke_test.py /usr/bin/dbg
           sudo apt-get remove -y dbg
@@ -146,6 +180,7 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -w /src fedora:latest sh -euc '
             dnf install -y -q /usr/bin/udevadm /usr/bin/pkill python3 /src/dist/dbg-*.rpm
             udevadm verify /usr/lib/udev/rules.d/60-dbg.rules
+            test -s /usr/share/licenses/dbg/THIRD-PARTY-NOTICES.txt
             python3 -I packaging/smoke_test.py /usr/bin/dbg
           '
       - name: Test the archive's install.sh
@@ -155,6 +190,7 @@ jobs:
           tar -xzf "dist/dbg-$VERSION-${{ matrix.arch }}-linux.tar.gz" -C "$RUNNER_TEMP/archive"
           HOME="$RUNNER_TEMP/home" sh "$RUNNER_TEMP/archive/dbg-$VERSION-${{ matrix.arch }}-linux/install.sh" --no-udev
           "$RUNNER_TEMP/home/.local/bin/dbg" --version
+          test -s "$RUNNER_TEMP/archive/dbg-$VERSION-${{ matrix.arch }}-linux/THIRD-PARTY-NOTICES.txt"
           test -f "$RUNNER_TEMP/home/.local/share/applications/dbg.desktop"
       - uses: actions/upload-artifact@v7
         with:
@@ -164,7 +200,7 @@ jobs:
 
   macos:
     name: macOS universal
-    needs: [version, app]
+    needs: [version, app, notices]
     runs-on: macos-latest
     # A hung step otherwise holds the runner for the 6-hour default.
     timeout-minutes: 60
@@ -178,9 +214,16 @@ jobs:
           path: app/dist
       - name: Add the Intel target
         run: rustup target add x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      # Third-party actions are pinned to a commit, so that a moved tag cannot change
+      # what builds the release.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos-universal
+      # After the cache is restored into target/, so that nothing there replaces it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target/notices
       - name: Build
         run: |
           cargo build --release --locked -p dbg-cli -p dbg-launcher --target aarch64-apple-darwin
@@ -196,6 +239,7 @@ jobs:
           case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "dbg holds only $archs"; exit 1 ;; esac
           codesign --verify --deep --strict /Applications/dbg.app
           plutil -lint /Applications/dbg.app/Contents/Info.plist
+          test -s /Applications/dbg.app/Contents/Resources/THIRD-PARTY-NOTICES.txt
           python3 -I packaging/smoke_test.py /usr/local/bin/dbg
       - name: Test the Intel half under Rosetta
         timeout-minutes: 15
@@ -213,7 +257,7 @@ jobs:
 
   windows:
     name: Windows x86_64
-    needs: [version, app]
+    needs: [version, app, notices]
     runs-on: windows-latest
     # A hung step otherwise holds the runner for the 6-hour default.
     timeout-minutes: 60
@@ -228,9 +272,16 @@ jobs:
         with:
           name: app-dist
           path: app/dist
-      - uses: Swatinem/rust-cache@v2
+      # Third-party actions are pinned to a commit, so that a moved tag cannot change
+      # what builds the release.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: x86_64-pc-windows-msvc
+      # After the cache is restored into target/, so that nothing there replaces it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target/notices
       - name: Build
         run: cargo build --release --locked -p dbg-cli -p dbg-launcher --target x86_64-pc-windows-msvc
       - name: Install WiX
@@ -247,8 +298,8 @@ jobs:
           if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 80; throw "install failed: $($install.ExitCode)" }
 
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\dbg'
-          foreach ($exe in 'dbg.exe', 'dbg-app.exe') {
-            if (-not (Test-Path (Join-Path $dir $exe))) { throw "$exe is not installed in $dir" }
+          foreach ($file in 'dbg.exe', 'dbg-app.exe', 'THIRD-PARTY-NOTICES.txt') {
+            if (-not (Test-Path (Join-Path $dir $file))) { throw "$file is not installed in $dir" }
           }
           $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
           if ($userPath -notlike "*$dir*") { throw "the user's PATH does not hold $dir`: $userPath" }

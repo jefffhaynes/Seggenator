@@ -6,7 +6,8 @@
 # VERSION is the release version (0.1.0), TARGET the Rust target the binaries were built
 # for (x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu), with dbg and dbg-app in
 # target/TARGET/release, and OUT_DIR where the packages go. Run it from the repository
-# root, with nfpm on the PATH.
+# root, with nfpm on the PATH and the third-party notices written by
+# packaging/notices/generate.sh to target/notices/THIRD-PARTY-NOTICES.txt.
 
 set -eu
 
@@ -24,6 +25,11 @@ bin_dir="target/$target/release"
 for f in dbg dbg-app; do
     [ -x "$bin_dir/$f" ] || { echo "package.sh: $bin_dir/$f is not built" >&2; exit 1; }
 done
+notices=target/notices/THIRD-PARTY-NOTICES.txt
+[ -f "$notices" ] || {
+    echo "package.sh: $notices is missing; run packaging/notices/generate.sh $notices" >&2
+    exit 1
+}
 mkdir -p "$out"
 
 # The newest glibc symbol version the binaries link against: the oldest glibc they run on.
@@ -42,7 +48,7 @@ cp "$bin_dir/dbg" "$bin_dir/dbg-app" "$stage/$name/"
 cp packaging/install.sh packaging/linux/60-dbg.rules packaging/linux/dbg.desktop "$stage/$name/"
 cp app/public/icon.svg "$stage/$name/dbg.svg"
 cp packaging/archive-README.md "$stage/$name/README.md"
-cp LICENSE-MIT LICENSE-APACHE "$stage/$name/"
+cp LICENSE-MIT LICENSE-APACHE "$notices" "$stage/$name/"
 chmod 755 "$stage/$name/dbg" "$stage/$name/dbg-app" "$stage/$name/install.sh"
 tar -C "$stage" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
 rm -rf "$stage"

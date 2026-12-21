@@ -9,3 +9,6 @@ License: MIT or Apache-2.0
  your option. The texts are in the source repository, as LICENSE-MIT and
  LICENSE-APACHE, and the Apache License 2.0 is in
  /usr/share/common-licenses/Apache-2.0 on Debian systems.
+ .
+ dbg is built from third-party open-source software under licences of its own,
+ listed with their texts in /usr/share/doc/dbg/THIRD-PARTY-NOTICES.txt.

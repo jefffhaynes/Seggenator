@@ -21,6 +21,9 @@ the scripts also run by hand.
 | `release-notes.md` | The text at the top of each release; `@VERSION@` is filled in |
 | `smoke_test.py` | Runs an installed dbg's app, debug server, MCP server and GDB server against a simulated board |
 | `icons/` | The app icon as `.ico`, `.icns` and `.png`, made from `app/public/icon.svg` by `make-icons.mjs` |
+| `notices/generate.sh` | Writes `THIRD-PARTY-NOTICES.txt`, the licences of the crates and npm packages built into `dbg`, which every package carries beside dbg's own licences |
+| `notices/about.toml`, `about.hbs` | [cargo-about](https://github.com/EmbarkStudios/cargo-about)'s configuration and template for the crates: the licences accepted and the platforms covered |
+| `notices/npm-notices.mjs` | The same for the npm packages bundled into the app's front end |
 
 Every package carries both programs: `dbg`, and `dbg-app`
 ([`crates/dbg-launcher`](../crates/dbg-launcher)), which the desktop entries run to open
@@ -52,10 +55,14 @@ page; the packages are then the run's artifacts.
 
 ## Building packages by hand
 
-Build the front end first, so that it is built into `dbg`:
+Build the front end first, so that it is built into `dbg`, and write the third-party
+notices, which every package script copies in from `target/notices/` (on Windows, take
+`THIRD-PARTY-NOTICES.txt` from a release run's `notices` artifact, or write it under WSL):
 
 ```
 (cd app && npm ci && npm run build)
+cargo install cargo-about --locked --features cli --version 0.9.3
+packaging/notices/generate.sh target/notices/THIRD-PARTY-NOTICES.txt
 ```
 
 Linux, with [nfpm](https://github.com/goreleaser/nfpm/releases) on the PATH:
@@ -99,6 +106,11 @@ Then `python3 packaging/smoke_test.py <path to dbg>` checks a build or an instal
   packages' dependencies.
 - nfpm and WiX are pinned in the workflow. WiX stays on v5, the newest release under the
   MS-RL license alone: v6 and later need the Open Source Maintenance Fee EULA accepted.
+- Third-party actions in the workflow are pinned to a commit, with the release they
+  came from in a comment; move the pin and the comment together.
+- A new dependency under a licence that `notices/about.toml` does not accept fails the
+  release's notices job. Check that the licence lets dbg ship it (and what it asks of
+  the packages) before adding it there.
 
 ## Not done yet
 
