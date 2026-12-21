@@ -39,6 +39,26 @@ const CSW_DEFAULT_PROT: u32 = 0x2300_0000;
 /// Auto-increment is only guaranteed to carry within a 1 KiB block of `TAR`.
 const AUTOINC_BLOCK: u64 = 0x400;
 
+/// Most `DRW` accesses in one transfer batch: 64 KiB of words.
+///
+/// A block access goes to the probe as few batches as possible, each holding many
+/// auto-increment runs (a `TAR` write and the `DRW` accesses up to the next 1 KiB
+/// boundary), so that a probe can carry several runs in one command instead of one run
+/// per command: a J-Link clocks about 5 KiB of reads in one `HW_JTAG3` command, a
+/// CMSIS-DAP probe keeps its packet queue full from one run to the next, an ST-LINK moves
+/// up to 6 KiB in one memory command, and the native protocol fills its 2 KiB frames.
+/// The limit only bounds how much host memory one batch takes.
+const MAX_BATCH_ACCESSES: usize = 16 * 1024;
+
+/// One auto-increment run of a block access: the `TAR` value and the range of the
+/// access's units it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    tar: u32,
+    first: usize,
+    count: usize,
+}
+
 /// Memory access through one MEM-AP of a [`DebugPort`].
 #[derive(Debug)]
 pub struct MemAp<'dp, P> {
@@ -93,71 +113,54 @@ impl<'dp, P: Probe> MemAp<'dp, P> {
         self.dp.read_ap(self.ap, self.regs + BASE)
     }
 
-    /// Splits `count` accesses of `unit` bytes starting at `address` into runs that stay
-    /// within one auto-increment block, calling `run(ap, address, first_index, count)` for
-    /// each.
-    fn for_each_run(
+    /// Moves `count` units of `size` (a `CSW.Size` value) starting at `address`, in as few
+    /// transfer batches as [`MAX_BATCH_ACCESSES`] allows. Each batch writes `CSW` if it
+    /// changed, then, for each auto-increment run in it, `TAR` and the run's `DRW`
+    /// accesses, which `access(i)` gives for unit `i`. Values read are appended to
+    /// `reads`.
+    fn transfer_units(
         &mut self,
         address: u64,
         count: usize,
-        unit: u32,
-        mut run: impl FnMut(&mut Self, u32, usize, usize) -> Result<()>,
+        size: u32,
+        access: impl Fn(usize) -> ApOp,
+        reads: &mut Vec<u32>,
     ) -> Result<()> {
-        if !address.is_multiple_of(u64::from(unit)) {
-            return Err(Error::Unaligned {
-                address,
-                align: unit,
-            });
-        }
-        if count == 0 {
-            return Ok(());
-        }
-        let last = (count as u64 - 1)
-            .checked_mul(u64::from(unit))
-            .and_then(|offset| address.checked_add(offset))
-            .ok_or(Error::AddressOutOfRange(address))?;
-        if last > u64::from(u32::MAX) {
-            return Err(Error::AddressOutOfRange(last));
-        }
-        let mut index = 0;
-        while index < count {
-            let at = address + u64::from(unit) * index as u64;
-            let room = ((AUTOINC_BLOCK - at % AUTOINC_BLOCK) / u64::from(unit)) as usize;
-            let n = room.min(count - index);
-            run(self, at as u32, index, n)?;
-            index += n;
-        }
-        Ok(())
-    }
-
-    /// Builds the batch for one run: `CSW` if it changed, `TAR`, then the data operations.
-    fn batch(&self, size: u32, tar: u32, data: impl Iterator<Item = ApOp>) -> (Vec<ApOp>, u32) {
+        let runs = runs(address, count, 1 << size)?;
         let csw = self.csw_prot | CSW_ADDRINC_SINGLE | size;
-        let mut ops = Vec::with_capacity(2 + data.size_hint().0);
-        if self.csw != Some(csw) {
-            ops.push(ApOp::write(self.regs + CSW, csw));
+        let mut rest = runs.as_slice();
+        while !rest.is_empty() {
+            let mut take = 0;
+            let mut accesses = 0;
+            for run in rest {
+                if take > 0 && accesses + run.count > MAX_BATCH_ACCESSES {
+                    break;
+                }
+                take += 1;
+                accesses += run.count;
+            }
+            let (batch, later) = rest.split_at(take);
+            let mut ops = Vec::with_capacity(1 + batch.len() + accesses);
+            if self.csw != Some(csw) {
+                ops.push(ApOp::write(self.regs + CSW, csw));
+            }
+            for run in batch {
+                ops.push(ApOp::write(self.regs + TAR, run.tar));
+                ops.extend((run.first..run.first + run.count).map(&access));
+            }
+            self.csw = None;
+            self.dp.transfer_ap(self.ap, &ops, reads)?;
+            self.csw = Some(csw);
+            rest = later;
         }
-        ops.push(ApOp::write(self.regs + TAR, tar));
-        ops.extend(data);
-        (ops, csw)
-    }
-
-    fn run_batch(&mut self, ops: &[ApOp], csw: u32, reads: &mut Vec<u32>) -> Result<()> {
-        self.csw = None;
-        self.dp.transfer_ap(self.ap, ops, reads)?;
-        self.csw = Some(csw);
         Ok(())
     }
 
     /// Reads `count` units of `size` (a `CSW.Size` value) and returns the raw `DRW` values.
     fn read_units(&mut self, address: u64, count: usize, size: u32) -> Result<Vec<u32>> {
-        let unit = 1u32 << size;
         let mut reads = Vec::with_capacity(count);
-        let drw = self.regs + DRW;
-        self.for_each_run(address, count, unit, |ap, tar, _, n| {
-            let (ops, csw) = ap.batch(size, tar, std::iter::repeat_n(ApOp::read(drw), n));
-            ap.run_batch(&ops, csw, &mut reads)
-        })?;
+        let drw = ApOp::read(self.regs + DRW);
+        self.transfer_units(address, count, size, |_| drw, &mut reads)?;
         if reads.len() != count {
             return Err(Error::UnexpectedResponse {
                 what: "a block read with the wrong length",
@@ -175,14 +178,50 @@ impl<'dp, P: Probe> MemAp<'dp, P> {
         size: u32,
         value: impl Fn(usize) -> u32,
     ) -> Result<()> {
-        let unit = 1u32 << size;
         let drw = self.regs + DRW;
-        self.for_each_run(address, count, unit, |ap, tar, index, n| {
-            let data = (index..index + n).map(|i| ApOp::write(drw, value(i)));
-            let (ops, csw) = ap.batch(size, tar, data);
-            ap.run_batch(&ops, csw, &mut Vec::new())
-        })
+        self.transfer_units(
+            address,
+            count,
+            size,
+            |i| ApOp::write(drw, value(i)),
+            &mut Vec::new(),
+        )
     }
+}
+
+/// Splits `count` accesses of `unit` bytes starting at `address` into runs that stay
+/// within one auto-increment block.
+fn runs(address: u64, count: usize, unit: u32) -> Result<Vec<Run>> {
+    if !address.is_multiple_of(u64::from(unit)) {
+        return Err(Error::Unaligned {
+            address,
+            align: unit,
+        });
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let last = (count as u64 - 1)
+        .checked_mul(u64::from(unit))
+        .and_then(|offset| address.checked_add(offset))
+        .ok_or(Error::AddressOutOfRange(address))?;
+    if last > u64::from(u32::MAX) {
+        return Err(Error::AddressOutOfRange(last));
+    }
+    let mut runs = Vec::new();
+    let mut first = 0;
+    while first < count {
+        let at = address + u64::from(unit) * first as u64;
+        let room = ((AUTOINC_BLOCK - at % AUTOINC_BLOCK) / u64::from(unit)) as usize;
+        let n = room.min(count - first);
+        runs.push(Run {
+            tar: at as u32,
+            first,
+            count: n,
+        });
+        first += n;
+    }
+    Ok(runs)
 }
 
 /// Bit offset of the byte lane that carries `address` in a 32-bit `DRW` value.
@@ -238,6 +277,8 @@ impl<P: Probe> MemoryAccess for MemAp<'_, P> {
 mod tests {
     use std::time::Duration;
 
+    use dbg_proto::{Access, Port, ProbeInfo, TransferOp, Wire};
+
     use super::*;
     use crate::sim::{SIM_AP_IDR, SimTarget};
 
@@ -246,6 +287,141 @@ mod tests {
         dp.connect_swd().unwrap();
         dp.power_up(Duration::from_millis(100)).unwrap();
         dp
+    }
+
+    /// A probe that keeps every transfer batch it is given, then runs it on a simulated
+    /// target.
+    struct Batches {
+        target: SimTarget,
+        batches: Vec<Vec<TransferOp>>,
+    }
+
+    impl Probe for Batches {
+        fn info(&mut self) -> Result<ProbeInfo> {
+            self.target.info()
+        }
+        fn set_clock(&mut self, hz: u32) -> Result<u32> {
+            self.target.set_clock(hz)
+        }
+        fn connect(&mut self, wire: Wire) -> Result<()> {
+            self.target.connect(wire)
+        }
+        fn disconnect(&mut self) -> Result<()> {
+            self.target.disconnect()
+        }
+        fn swj_sequence(&mut self, bit_count: u16, bits: &[u8]) -> Result<()> {
+            self.target.swj_sequence(bit_count, bits)
+        }
+        fn transfer(&mut self, ops: &[TransferOp], reads: &mut Vec<u32>) -> Result<()> {
+            self.batches.push(ops.to_vec());
+            self.target.transfer(ops, reads)
+        }
+        fn set_reset(&mut self, asserted: bool) -> Result<()> {
+            self.target.set_reset(asserted)
+        }
+        fn target_voltage(&mut self) -> Result<u16> {
+            self.target.target_voltage()
+        }
+    }
+
+    fn recording() -> DebugPort<Batches> {
+        let mut dp = DebugPort::new(Batches {
+            target: SimTarget::new(),
+            batches: Vec::new(),
+        });
+        dp.connect_swd().unwrap();
+        dp.power_up(Duration::from_millis(100)).unwrap();
+        dp.probe().batches.clear();
+        dp
+    }
+
+    /// The `TAR` values written in `batch`.
+    fn tar_writes(batch: &[TransferOp]) -> Vec<u32> {
+        batch
+            .iter()
+            .filter_map(|op| match (op.port, op.address, op.access) {
+                (Port::Ap, 0x4, Access::Write(tar)) => Some(tar),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn many_1kib_runs_go_to_the_probe_as_one_batch() {
+        let mut dp = recording();
+        // 16 KiB from 256 bytes into a 1 KiB block: 17 auto-increment runs.
+        let start = 0x2000_0100u32;
+        let data: Vec<u32> = (0..4096).map(|i| 0x5A00_0000 ^ (i * 0x0001_0203)).collect();
+        {
+            let mut mem = MemAp::new(&mut dp, ApAddress::V1(0));
+            mem.write_block_u32(u64::from(start), &data).unwrap();
+            let mut back = vec![0; data.len()];
+            mem.read_block_u32(u64::from(start), &mut back).unwrap();
+            assert_eq!(back, data);
+        }
+        let batches = &dp.probe().batches;
+        // One batch for the write and one for the read.
+        assert_eq!(batches.len(), 2, "{} batches", batches.len());
+        let expected: Vec<u32> = std::iter::once(start)
+            .chain((1..17).map(|k| 0x2000_0000 + 0x400 * k))
+            .collect();
+        for batch in batches {
+            assert_eq!(tar_writes(batch), expected);
+        }
+        // CSW, then a TAR write per run; the read batch needs no CSW write, since the
+        // write batch left CSW as it needs.
+        assert_eq!(batches[0].len(), 1 + 17 + 4096);
+        assert_eq!(batches[1].len(), 17 + 4096);
+    }
+
+    #[test]
+    fn long_blocks_are_split_into_bounded_batches() {
+        let mut dp = recording();
+        // 80 KiB: more than one batch takes.
+        let mut back = vec![0; 20 * 1024];
+        MemAp::new(&mut dp, ApAddress::V1(0))
+            .read_block_u32(0x2000_0000, &mut back)
+            .unwrap();
+        let batches = &dp.probe().batches;
+        let reads: Vec<usize> = batches
+            .iter()
+            .map(|b| b.iter().filter(|op| op.is_read()).count())
+            .collect();
+        assert_eq!(reads, [MAX_BATCH_ACCESSES, 20 * 1024 - MAX_BATCH_ACCESSES]);
+        // Every batch starts its runs on a 1 KiB boundary here, so each holds one TAR
+        // write per KiB.
+        assert_eq!(tar_writes(&batches[0]).len(), 64);
+        assert_eq!(tar_writes(&batches[1]).len(), 16);
+    }
+
+    #[test]
+    fn runs_split_at_each_1kib_boundary() {
+        let runs = runs(0x2000_03F8, 260, 4).unwrap();
+        assert_eq!(
+            runs,
+            [
+                Run {
+                    tar: 0x2000_03F8,
+                    first: 0,
+                    count: 2
+                },
+                Run {
+                    tar: 0x2000_0400,
+                    first: 2,
+                    count: 256
+                },
+                Run {
+                    tar: 0x2000_0800,
+                    first: 258,
+                    count: 2
+                },
+            ]
+        );
+        let bytes = super::runs(0x2000_03FF, 3, 1).unwrap();
+        assert_eq!(
+            bytes.iter().map(|r| (r.tar, r.count)).collect::<Vec<_>>(),
+            [(0x2000_03FF, 1), (0x2000_0400, 2)]
+        );
     }
 
     #[test]

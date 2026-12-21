@@ -353,6 +353,27 @@ mod tests {
     }
 
     #[test]
+    fn block_reads_fill_long_frames() {
+        let mut p = probe();
+        // The frame limit of probe-hs.
+        p.set_frame_len(2048);
+        let mut dp = crate::adi::DebugPort::new(p);
+        dp.connect_swd().unwrap();
+        dp.power_up(std::time::Duration::from_millis(100)).unwrap();
+        let data: Vec<u32> = (0..2048u32).map(|i| i.wrapping_mul(0x0201_0403)).collect();
+        let mut mem = crate::adi::MemAp::new(&mut dp, crate::adi::ApAddress::V1(0));
+        crate::memory::MemoryAccess::write_block_u32(&mut mem, 0x2000_0000, &data).unwrap();
+        let before = dp.probe().transport.exchanges();
+        let mut back = vec![0; data.len()];
+        let mut mem = crate::adi::MemAp::new(&mut dp, crate::adi::ApAddress::V1(0));
+        crate::memory::MemoryAccess::read_block_u32(&mut mem, 0x2000_0000, &mut back).unwrap();
+        assert_eq!(back, data);
+        // 8 KiB of reads at about 2 KiB a frame, not one frame per 1 KiB run.
+        let frames = dp.probe().transport.exchanges() - before;
+        assert_eq!(frames, 5);
+    }
+
+    #[test]
     fn failed_transfers_report_how_far_they_got() {
         let mut p = probe();
         p.connect(Wire::Swd).unwrap();

@@ -166,6 +166,27 @@ fn memory_moves_in_few_commands() {
 }
 
 #[test]
+fn several_1kib_runs_share_a_command() {
+    let mut dp = connected(probe());
+    let data = words(4096, 0x0F0F);
+    MemAp::new(&mut dp, ApAddress::V1(0))
+        .write_block_u32(0x2000_0000, &data)
+        .unwrap();
+    let before = dp.probe().transport().jtag3_cycles().len();
+    let mut back = vec![0; data.len()];
+    MemAp::new(&mut dp, ApAddress::V1(0))
+        .read_block_u32(0x2000_0000, &mut back)
+        .unwrap();
+    assert_eq!(back, data);
+    let cycles = &dp.probe().transport().jtag3_cycles()[before..];
+    // 16 KiB is 16 runs of a TAR write, 256 reads and an RDBUFF read, about 11,900
+    // cycles each; the emulated probe's buffer takes 46,416 cycles, so a command carries
+    // nearly four runs.
+    assert!(cycles.len() <= 5, "{cycles:?}");
+    assert!(cycles.iter().any(|&c| c > 3 * 11_900), "{cycles:?}");
+}
+
+#[test]
 fn a_small_buffer_splits_commands() {
     let sim = JLinkSim::new(SimTarget::new()).with_max_mem_block(260);
     let mut dp = connected(JLink::new(sim, None, None).unwrap());
