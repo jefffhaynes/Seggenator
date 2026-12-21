@@ -407,8 +407,9 @@ const FIRST_PAGE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How the app was opened.
 enum Opened {
-    /// A browser process of our own, in app mode, whose exit means the window closed.
-    Window(tokio::process::Child),
+    /// A browser process of our own, in app mode, whose exit means the window closed. Boxed
+    /// because a `Child` is several hundred bytes on Windows, against nothing for `Tab`.
+    Window(Box<tokio::process::Child>),
     /// A tab in the default browser, which we cannot follow.
     Tab,
 }
@@ -441,7 +442,7 @@ fn open_target(target: &str, in_browser: bool) -> Option<Opened> {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         match command.spawn() {
-            Ok(child) => return Some(Opened::Window(child)),
+            Ok(child) => return Some(Opened::Window(Box::new(child))),
             Err(e) => eprintln!("dbg app: cannot start {}: {e}", browser.display()),
         }
     }
