@@ -111,6 +111,7 @@ async fn run_to_main(shared: &Shared, ses: &Arc<Ses>) -> ApiResult<String> {
     let result = async {
         temps.add(address, shared).await?;
         let after = shared.events.latest();
+        ses.resuming(core);
         ses.engine.resume(core).await.map_err(engine_error)?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         match wait_stop(shared, ses, after, deadline).await? {

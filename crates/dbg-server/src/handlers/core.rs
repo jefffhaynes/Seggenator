@@ -65,6 +65,7 @@ pub(crate) async fn resume(shared: Shared, _ctx: Ctx, p: CoreResume) -> ApiResul
     let was_halted = ses.is_halted(core);
     let latest = shared.events.latest();
     if was_halted {
+        ses.resuming(core);
         ses.engine.resume(core).await.map_err(engine_error)?;
     }
     let summary = if was_halted {

@@ -96,29 +96,46 @@ impl TempBreakpoints {
 
 /// Waits for the next halt, fault or loss of the probe on a session after event `after`.
 /// None when the deadline passes first.
+///
+/// A halt event for a core that is running now is passed over: the event pump can report
+/// a halt late, after the core was resumed, and the engine publishes a core's state before
+/// its halt event, so such a core has run again since that halt.
 pub(crate) async fn wait_stop(
     shared: &Shared,
     ses: &Ses,
-    after: u64,
+    mut after: u64,
     deadline: Instant,
 ) -> ApiResult<Option<Event>> {
-    let timeout = deadline.saturating_duration_since(Instant::now());
-    let event = shared
-        .events
-        .wait(
-            after,
-            Some(ses.handle),
-            &[EventKind::Halt, EventKind::Fault, EventKind::ProbeDetached],
-            timeout,
-        )
-        .await;
-    match event {
-        Some(e) if e.kind == EventKind::ProbeDetached => Err(ApiError::new(
-            ErrorKind::ProbeDisconnected,
-            e.summary.clone(),
-        )
-        .hint("Check the cable and the target's power, then open a new session.")),
-        other => Ok(other),
+    loop {
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        let event = shared
+            .events
+            .wait(
+                after,
+                Some(ses.handle),
+                &[EventKind::Halt, EventKind::Fault, EventKind::ProbeDetached],
+                timeout,
+            )
+            .await;
+        match event {
+            Some(e) if e.kind == EventKind::ProbeDetached => {
+                return Err(
+                    ApiError::new(ErrorKind::ProbeDisconnected, e.summary.clone())
+                        .hint("Check the cable and the target's power, then open a new session."),
+                );
+            }
+            Some(e)
+                if e.kind == EventKind::Halt
+                    && e.detail
+                        .get("core")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|c| u8::try_from(c).ok())
+                        .is_some_and(|c| !ses.is_halted(engine::CoreId(c))) =>
+            {
+                after = e.seq;
+            }
+            other => return Ok(other),
+        }
     }
 }
 
@@ -161,6 +178,7 @@ async fn run_to(
     let result = async {
         temps.add(address, shared).await?;
         let after = shared.events.latest();
+        ses.resuming(core);
         ses.engine.resume(core).await.map_err(engine_error)?;
         match wait_stop(shared, ses, after, deadline).await? {
             None => {
