@@ -25,13 +25,21 @@ fn the_launcher_returns_when_dbg_app_exits_though_its_output_pipe_stays_open() {
 
     let started = Instant::now();
     let status = Command::new(&launcher)
-        // No notify-send to find, and the log in the test's own folder.
+        // No notify-send to find, and the log in the test's own folder: macOS keeps dbg's
+        // state under $HOME/Library/Application Support, other systems under
+        // $XDG_STATE_HOME.
         .env("PATH", &dir)
+        .env("HOME", dir.join("home"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .status()
         .unwrap();
     let took = started.elapsed();
-    let log = std::fs::read_to_string(dir.join("state/dbg/app.log")).unwrap_or_default();
+    let log_path = if cfg!(target_os = "macos") {
+        dir.join("home/Library/Application Support/dbg/app.log")
+    } else {
+        dir.join("state/dbg/app.log")
+    };
+    let log = std::fs::read_to_string(log_path).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(!status.success());

@@ -242,6 +242,12 @@ fn classify(ses: &Ses, core: engine::CoreId, watches: &[Watch], event: Event) ->
             if event.detail.get("core").and_then(Value::as_u64) != Some(u64::from(core.0)) {
                 return None;
             }
+            if !ses.is_halted(core) {
+                // The event pump can report a halt late, after the core was resumed: the
+                // engine publishes a core's state before its halt event, so a core that
+                // reads as running now has run again since this halt.
+                return None;
+            }
             let pc = ses.core_state(core).and_then(|c| c.pc);
             let index = watches.iter().position(|w| match w {
                 Watch::Breakpoint { addresses } => pc.is_some_and(|pc| addresses.contains(&pc)),
@@ -436,6 +442,7 @@ async fn run(
     let mut rtt_cursor = ses.rtt_log.next_seq();
     let mut after = shared.events.latest();
     if ses.is_halted(core) {
+        ses.resuming(core);
         ses.engine.resume(core).await.map_err(engine_error)?;
     }
     let started = Instant::now();

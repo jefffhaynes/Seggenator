@@ -176,6 +176,14 @@ impl Ses {
         }
     }
 
+    /// The server is about to resume `core`: the halt its note explains has already
+    /// happened (a note is made just before halting), so the note no longer applies. This
+    /// drops it now rather than when the event pump catches up with the halt and the
+    /// resume, so that a halt soon after the resume is not given the old note's reason.
+    pub fn resuming(&self, core: engine::CoreId) {
+        lock(&self.halt_notes).remove(&core.0);
+    }
+
     /// The event pump saw `core` resume or reset: a note whose halt has passed no longer
     /// applies. A note still waiting for its halt stays, since that halt follows.
     pub fn resumed(&self, core: Option<engine::CoreId>) {
