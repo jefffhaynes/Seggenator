@@ -46,8 +46,8 @@ pub enum WriteTarget {
     Register {
         /// The register's name, such as `"r4"` or `"s0"`.
         name: String,
-        /// Its new value.
-        value: u32,
+        /// Its new value: 32 bits wide on Cortex-M and RV32, 64 on RV64.
+        value: u64,
     },
 }
 
@@ -601,7 +601,8 @@ impl Symbols {
                     Loc::Memory(_) => Err(Error::unavailable("a bitfield has no address")),
                     other => Err(Error::unavailable(format!(
                         "it has no address: it is {}",
-                        describe(&other).map_or("optimized out".to_owned(), |d| format!("in {d}"))
+                        describe(&other, self.index.arch)
+                            .map_or("optimized out".to_owned(), |d| format!("in {d}"))
                     ))),
                 }
             }
@@ -678,7 +679,7 @@ impl Symbols {
             },
             size,
             truncated: decoder.truncated,
-            location: describe(&place.loc),
+            location: describe(&place.loc, self.index.arch),
         })
     }
 
@@ -748,19 +749,19 @@ impl Symbols {
                     Some(bits) => merge(current, &encoded, bits),
                     None => encoded
                         .iter()
-                        .take(4)
+                        .take(self.index.arch.word_bytes())
                         .rev()
                         .fold(0u64, |acc, b| (acc << 8) | u64::from(*b)),
                 };
-                if r > 15 && !(64..96).contains(&r) {
+                if !self.index.arch.writable(r) {
                     return Err(Error::unavailable(format!(
                         "`{expression}` is in {}, which cannot be written as one register",
-                        Registers::dwarf_name(r)
+                        self.index.arch.dwarf_name(r)
                     )));
                 }
                 WriteTarget::Register {
-                    name: Registers::dwarf_name(r),
-                    value: raw as u32,
+                    name: self.index.arch.dwarf_name(r),
+                    value: raw,
                 }
             }
             Loc::Value(_) => {

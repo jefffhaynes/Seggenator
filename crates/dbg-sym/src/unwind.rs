@@ -1,10 +1,10 @@
-//! Call stack unwinding with `.debug_frame` call frame information, through Cortex-M
-//! exception frames.
+//! Call stack unwinding with `.debug_frame` call frame information: through Cortex-M
+//! exception frames, and on RISC-V harts.
 
 use gimli::{CfaRule, RegisterRule, UnwindSection};
 
 use crate::eval::read_word;
-use crate::regs::{LR, PC, SP};
+use crate::regs::{LR, PC, RISCV_RA, RISCV_SP, SP};
 use crate::{Memory, Registers, Symbols};
 
 /// One physical frame of the call stack: a function activation, before inlined calls
@@ -67,7 +67,7 @@ const MAX_FRAMES: usize = 64;
 
 impl Symbols {
     /// Unwinds the call stack from a halted core's registers, at most `max_frames` deep
-    /// (64 when 0).
+    /// (64 when 0). The registers' [`arch`](Registers::arch) decides how.
     ///
     /// Uses `.debug_frame`; a function without call frame information is assumed to be a
     /// leaf that has not touched the stack, which holds for the innermost frame and for
@@ -78,6 +78,9 @@ impl Symbols {
         } else {
             max_frames
         };
+        if regs.arch.is_riscv() {
+            return self.unwind_riscv(regs, mem, max_frames);
+        }
         let mut frames: Vec<Frame> = Vec::new();
         let mut regs = regs.clone();
         let mut exact_pc = true;
@@ -85,7 +88,7 @@ impl Symbols {
         let mut ctx = Box::new(gimli::UnwindContext::<usize>::new());
         let bases = gimli::BaseAddresses::default();
         loop {
-            let Some(pc) = regs.pc().map(|p| u64::from(p) & !1) else {
+            let Some(pc) = regs.pc().map(|p| p & !1) else {
                 return stopped(frames, "the program counter is not known");
             };
             if frames.len() >= max_frames {
@@ -109,7 +112,7 @@ impl Symbols {
                 ..Registers::default()
             };
             for r in 4..=11u16 {
-                caller.set_dwarf(r, regs.core[usize::from(r)]);
+                caller.set_dwarf(r, regs.dwarf(r));
             }
             for s in 16..32 {
                 caller.fp[s] = regs.fp[s];
@@ -141,16 +144,7 @@ impl Symbols {
                     let mut lr_rule_seen = false;
                     for (register, rule) in row.registers() {
                         let r = register.0;
-                        let value = match rule {
-                            RegisterRule::Undefined => None,
-                            RegisterRule::SameValue => regs.dwarf(r).map(|v| v as u32),
-                            RegisterRule::Offset(n) => read_word(mem, (cfa as i64 + n) as u64, 4)
-                                .ok()
-                                .map(|v| v as u32),
-                            RegisterRule::ValOffset(n) => Some((cfa as i64 + n) as u32),
-                            RegisterRule::Register(other) => regs.dwarf(other.0).map(|v| v as u32),
-                            _ => None,
-                        };
+                        let value = rule_value(rule, r, cfa, &regs, mem, 4);
                         if r == LR {
                             lr_rule_seen = true;
                         }
@@ -179,7 +173,7 @@ impl Symbols {
                         frames.push(frame);
                         return stopped(frames, "the stack pointer is not known");
                     };
-                    (u64::from(sp), regs.core[usize::from(LR)])
+                    (sp, regs.core[usize::from(LR)])
                 }
             };
             frame.cfa = Some(cfa);
@@ -220,7 +214,7 @@ impl Symbols {
                 };
                 let mut interrupted = caller.clone();
                 for (i, r) in [0u16, 1, 2, 3, 12, LR, PC].into_iter().enumerate() {
-                    interrupted.set_dwarf(r, Some(word(i)));
+                    interrupted.set_dwarf(r, Some(u64::from(word(i))));
                 }
                 let xpsr = word(7);
                 interrupted.xpsr = Some(xpsr);
@@ -250,7 +244,7 @@ impl Symbols {
                 caller.core[usize::from(PC)] = Some((return_address & !1) as u32);
                 // The caller's stack pointer is at or above ours; anything else is a
                 // corrupt stack or a loop.
-                let ours = frames.last().and_then(|f| f.regs.sp()).map(u64::from);
+                let ours = frames.last().and_then(|f| f.regs.sp());
                 if ours.is_some_and(|s| cfa < s) {
                     return stopped(
                         frames,
@@ -267,6 +261,153 @@ impl Symbols {
                 exact_pc = false;
             }
         }
+    }
+}
+
+impl Symbols {
+    /// [`unwind`](Self::unwind) on a RISC-V hart. A trap does not stack a frame in
+    /// hardware, so unwinding stops at a trap handler that has no call frame information
+    /// for its entry, as hand-written trap vectors do not.
+    fn unwind_riscv(&self, regs: &Registers, mem: &mut dyn Memory, max_frames: usize) -> Unwound {
+        let word = regs.arch.word_bytes();
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut regs = regs.clone();
+        let mut exact_pc = true;
+        let mut ctx = Box::new(gimli::UnwindContext::<usize>::new());
+        let bases = gimli::BaseAddresses::default();
+        loop {
+            let Some(pc) = regs.pc() else {
+                return stopped(frames, "the program counter is not known");
+            };
+            if frames.len() >= max_frames {
+                return stopped(frames, &format!("stopped after {max_frames} frames"));
+            }
+            // A call is 2 or 4 bytes long, so the byte before a return address is in it.
+            let lookup_pc = if exact_pc { pc } else { pc.saturating_sub(1) };
+            let mut frame = Frame {
+                pc,
+                lookup_pc,
+                regs: regs.clone(),
+                cfa: None,
+                interrupted_by: None,
+            };
+
+            // The caller's registers: the calling convention keeps gp, tp, s0-s11 and
+            // fs0-fs11 across a call unless the call frame information says where they
+            // were saved.
+            let mut caller = Registers::new(regs.arch);
+            for r in [3u16, 4, 8, 9].into_iter().chain(18..=27) {
+                caller.set_dwarf(r, regs.dwarf(r));
+                caller.set_dwarf(r + 32, regs.dwarf(r + 32));
+            }
+
+            let row = self.index.debug_frame.as_ref().and_then(|section| {
+                section
+                    .unwind_info_for_address(
+                        &bases,
+                        &mut ctx,
+                        lookup_pc,
+                        gimli::DebugFrame::cie_from_offset,
+                    )
+                    .ok()
+                    .cloned()
+            });
+            let (cfa, return_address) = match row {
+                Some(row) => {
+                    let cfa = match row.cfa() {
+                        CfaRule::RegisterAndOffset { register, offset } => regs
+                            .dwarf(register.0)
+                            .map(|v| (v as i64).wrapping_add(*offset) as u64),
+                        CfaRule::Expression(_) => None,
+                    };
+                    let Some(cfa) = cfa else {
+                        frames.push(frame);
+                        return stopped(frames, "the call frame address could not be computed");
+                    };
+                    let mut ra_rule_seen = false;
+                    for (register, rule) in row.registers() {
+                        let r = register.0;
+                        let value = rule_value(rule, r, cfa, &regs, mem, word);
+                        ra_rule_seen |= r == RISCV_RA;
+                        caller.set_dwarf(r, value);
+                    }
+                    let return_address = if ra_rule_seen {
+                        caller.dwarf(RISCV_RA)
+                    } else {
+                        regs.dwarf(RISCV_RA)
+                    };
+                    (cfa, return_address)
+                }
+                None => {
+                    if !frames.is_empty() {
+                        let why = if self.function_at(pc).is_some() {
+                            format!("no call frame information for {pc:#010x}")
+                        } else {
+                            format!("{pc:#010x} is not in any known function")
+                        };
+                        frames.push(frame);
+                        return stopped(frames, &why);
+                    }
+                    let Some(sp) = regs.sp() else {
+                        frames.push(frame);
+                        return stopped(frames, "the stack pointer is not known");
+                    };
+                    (sp, regs.dwarf(RISCV_RA))
+                }
+            };
+            frame.cfa = Some(cfa);
+            frames.push(frame);
+
+            let Some(return_address) = return_address else {
+                return stopped(frames, "the return address is not known");
+            };
+            if return_address == 0 {
+                return Unwound {
+                    frames,
+                    complete: true,
+                    note: None,
+                };
+            }
+            // The caller's stack pointer is at or above ours; anything else is a corrupt
+            // stack or a loop.
+            let ours = frames.last().and_then(|f| f.regs.sp());
+            if ours.is_some_and(|s| cfa < s) {
+                return stopped(
+                    frames,
+                    "the stack pointer went down while unwinding; the stack may be corrupt",
+                );
+            }
+            if frames.len() >= 2 {
+                let prev = &frames[frames.len() - 2];
+                if prev.cfa == Some(cfa) && prev.pc == return_address {
+                    return stopped(frames, "unwinding is looping; the stack may be corrupt");
+                }
+            }
+            caller.set_dwarf(RISCV_SP, Some(cfa));
+            caller.riscv_pc = Some(return_address);
+            regs = caller;
+            exact_pc = false;
+        }
+    }
+}
+
+/// The caller's value of register `r` under a call frame information `rule`, for a frame
+/// whose canonical frame address is `cfa`; registers saved on the stack are `word` bytes.
+fn rule_value(
+    rule: &RegisterRule<usize>,
+    r: u16,
+    cfa: u64,
+    regs: &Registers,
+    mem: &mut dyn Memory,
+    word: usize,
+) -> Option<u64> {
+    match rule {
+        RegisterRule::Undefined => None,
+        RegisterRule::SameValue => regs.dwarf(r),
+        RegisterRule::Offset(n) => read_word(mem, (cfa as i64).wrapping_add(*n) as u64, word).ok(),
+        RegisterRule::ValOffset(n) => Some((cfa as i64).wrapping_add(*n) as u64),
+        RegisterRule::Register(other) => regs.dwarf(other.0),
+        _ => None,
     }
 }
 

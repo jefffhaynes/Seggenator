@@ -42,7 +42,7 @@ pub use index::{Function, Global, Segment};
 pub use lines::{LineSpan, ResolvedLocation};
 pub use locals::{InlineFrame, Local};
 pub use lookup::{SymbolKind, SymbolMatch};
-pub use regs::Registers;
+pub use regs::{Arch, Registers};
 pub use unwind::{Frame, Unwound, exception_name};
 pub use value::Limits;
 
@@ -120,6 +120,11 @@ impl Symbols {
         Ok(Self {
             index: index::Index::build(data.into())?,
         })
+    }
+
+    /// The register set of the cores the image is built for, from its ELF header.
+    pub fn arch(&self) -> Arch {
+        self.index.arch
     }
 
     /// What the image holds.

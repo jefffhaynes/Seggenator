@@ -112,7 +112,7 @@ pub(crate) async fn set(shared: Shared, _ctx: Ctx, p: VarSet) -> ApiResult<Reply
                 .parse()
                 .map_err(|_| ApiError::internal(format!("unknown register {name}")))?;
             ses.engine
-                .write_register(core, register, u64::from(*value))
+                .write_register(core, register, *value)
                 .await
                 .map_err(engine_error)?;
         }

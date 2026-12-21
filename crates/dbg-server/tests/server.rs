@@ -1371,10 +1371,104 @@ async fn a_riscv_hart_is_debugged_by_register_name_with_64_bit_values() {
             .unwrap(),
         [1, 2, 3, 4]
     );
+}
 
-    // The call stack is not unwound on RISC-V yet, and says so.
-    let e = call(&server, &agent, "core.backtrace", json!({}))
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_riscv_hart_shows_its_call_stack_and_locals() {
+    // The dbg-sym test firmware built for RISC-V, stopped where ratio() is called with a
+    // zero divisor: its image in flash, the snapshot's RAM and registers on the hart.
+    let elf = fixture("firmware-riscv.elf");
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(fixture("snapshot-riscv.json")).unwrap()).unwrap();
+    let mut module = SimDebugModule::new(vec![SimHart::rv32()])
+        .with_memory(0, 0x8_0000)
+        .with_memory(0x2000_0000, 0x2_0000);
+    for segment in dbg_sym::Symbols::load(&elf).unwrap().summary().segments {
+        assert!(module.write_memory(segment.address, &segment.data));
+    }
+    for region in snapshot["memory"].as_array().unwrap() {
+        let text = region["hex"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect();
+        assert!(module.write_memory(u64::from(hex_u32(&region["address"])), &bytes));
+    }
+    let abi = [
+        "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
+        "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4",
+        "t5", "t6",
+    ];
+    let regs = &snapshot["registers"];
+    let hart = module.hart_mut(0);
+    for (i, name) in abi.iter().enumerate().skip(1) {
+        hart.gprs[i] = u64::from(hex_u32(&regs[*name]));
+    }
+    hart.pc = u64::from(hex_u32(&regs["pc"]));
+
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let sim = engine.add_riscv_simulator(module);
+    let server = Server::new(engine, ServerConfig::default());
+    let agent = agent();
+    let opened = call(
+        &server,
+        &agent,
+        "session.open",
+        json!({"connect": "halt", "image": elf.to_string_lossy()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened["state"]["pc"]["function"], "ratio", "{opened}");
+
+    let bt = call(&server, &agent, "core.backtrace", json!({"locals": true}))
         .await
-        .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Unsupported, "{e:?}");
+        .unwrap();
+    let frames: Vec<&str> = bt["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["location"]["function"].as_str().unwrap_or("?"))
+        .collect();
+    assert_eq!(
+        frames,
+        ["ratio", "motor_step", "main", "Reset_Handler"],
+        "{bt}"
+    );
+    assert_eq!(bt["frames"][1]["location"]["line"], 53, "{bt}");
+
+    let b = call(&server, &agent, "var.inspect", json!({"expression": "b"}))
+        .await
+        .unwrap();
+    assert_eq!(b["value"], 0, "{b}");
+    let speed = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "motor->speed", "frame": 1}),
+    )
+    .await
+    .unwrap();
+    let global = call(
+        &server,
+        &agent,
+        "var.inspect",
+        json!({"expression": "g_motor.speed"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(speed["value"], global["value"], "{speed}");
+
+    // A variable kept in a register is written through that register.
+    call(
+        &server,
+        &agent,
+        "var.set",
+        json!({"expression": "b", "value": 3}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sim.module.lock().unwrap().hart(0).gprs[11], 3);
 }
