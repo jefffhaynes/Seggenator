@@ -197,7 +197,9 @@ try {
         Start-Sleep -Milliseconds 1000
     }
     if (Test-Path $resultsFile) {
-        $results = @(Get-Content $resultsFile -Raw | ConvertFrom-Json)
+        # Windows PowerShell 5.1 passes a JSON array down the pipeline as one object, so
+        # each row is sent on by itself.
+        $results = @(Get-Content $resultsFile -Raw | ConvertFrom-Json | ForEach-Object { $_ })
     } elseif ($finished) {
         throw "the test wrote no results; see $log"
     }
