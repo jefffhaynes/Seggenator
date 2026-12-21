@@ -7,13 +7,16 @@
 //! ([`SwdWire`]), so every request, turnaround, acknowledge and data bit the host builds
 //! is checked the way a target would check it. It reports SWDIO the way a J-Link does,
 //! sampled just after each rising edge, so a bit the target drives shows up one cycle
-//! earlier than a probe sampling before the edge would see it. Like a J-Link, it takes no new command
+//! earlier than a probe sampling before the edge would see it. With JTAG selected, it
+//! passes `HW_JTAG3` cycles to the probe behind it as TMS, TDI and TDO
+//! ([`Probe::jtag_sequence`]), sampled on the rising edge. Like a J-Link, it takes no new command
 //! until the reply to the last one has been read, and it fails a `HW_JTAG3` command larger
 //! than its buffer. Selecting an interface resets its clock, as on a J-Link.
 
 use std::collections::VecDeque;
 
 use super::{JLinkTransport, cap, cmd, interface};
+use crate::jtag::{JtagRun, bit, set_bit};
 use crate::swd::Cycles;
 use crate::swd::sim::SwdWire;
 use crate::{Error, Probe, Result};
@@ -33,6 +36,10 @@ pub const MAX_MEM_BLOCK: u32 = 11_608;
 
 /// `HW_JTAG3` status for a command larger than the probe's buffer.
 const STATUS_TOO_LARGE: u8 = 6;
+
+/// `HW_JTAG3` status the emulated probe gives JTAG cycles that the target behind it cannot
+/// take, such as an SWD-only simulated target.
+const STATUS_NO_JTAG: u8 = 1;
 
 /// An emulated J-Link. See the [module docs](self).
 #[derive(Debug)]
@@ -144,11 +151,48 @@ impl<P: Probe> JLinkSim<P> {
             )));
         }
         self.jtag3_cycles.push(count);
-        if command.len() > self.max_mem_block as usize
-            || self.interface != u32::from(interface::SWD)
-        {
+        let usable = self.interface == u32::from(interface::SWD)
+            || self.interface == u32::from(interface::JTAG);
+        if command.len() > self.max_mem_block as usize || !usable {
             let mut reply = vec![0u8; bytes];
             reply.push(STATUS_TOO_LARGE);
+            self.reply(&reply);
+            return Ok(());
+        }
+        if self.interface == u32::from(interface::JTAG) {
+            let tms = &command[4..4 + bytes];
+            let tdi = &command[4 + bytes..];
+            // One captured run per stretch of equal TMS.
+            let mut runs: Vec<JtagRun> = Vec::new();
+            for i in 0..count {
+                let level = bit(tms, i);
+                match runs.last_mut() {
+                    Some(run) if run.tms == level => {
+                        let n = run.cycles;
+                        if n % 8 == 0 {
+                            run.tdi.push(0);
+                        }
+                        set_bit(&mut run.tdi, n, bit(tdi, i));
+                        run.cycles += 1;
+                    }
+                    _ => runs.push(JtagRun::shift(1, level, vec![u8::from(bit(tdi, i))], true)),
+                }
+            }
+            let Ok(tdo) = self.wire.probe().jtag_sequence(&runs) else {
+                let mut reply = vec![0u8; bytes];
+                reply.push(STATUS_NO_JTAG);
+                self.reply(&reply);
+                return Ok(());
+            };
+            let mut reply = vec![0u8; bytes];
+            let mut at = 0;
+            for (run, data) in runs.iter().zip(&tdo) {
+                for i in 0..run.cycles {
+                    set_bit(&mut reply, at + i, bit(data, i));
+                }
+                at += run.cycles;
+            }
+            reply.push(0);
             self.reply(&reply);
             return Ok(());
         }
@@ -226,6 +270,12 @@ impl<P: Probe> JLinkTransport for JLinkSim<P> {
                     n if self.interfaces & (1 << n.min(31)) != 0 => {
                         let previous = self.interface;
                         self.interface = u32::from(n);
+                        if n == interface::JTAG {
+                            // A JTAG chain behind the probe needs to know its pins are
+                            // driven; an SWD target refuses and is driven through the
+                            // wire-level debug port instead.
+                            let _ = self.wire.probe().connect(dbg_proto::Wire::Jtag);
+                        }
                         self.speed_khz = 0;
                         self.reply_u32(previous);
                     }

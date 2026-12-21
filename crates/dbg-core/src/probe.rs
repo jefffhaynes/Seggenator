@@ -4,6 +4,7 @@ use dbg_proto::{
     HEADER_LEN, ProbeInfo, Request, Response, TransferOp, TransferOps, TransferResult, Wire,
 };
 
+use crate::jtag::JtagRun;
 use crate::{Error, Result};
 
 /// Operations every debug probe provides.
@@ -62,6 +63,19 @@ pub trait Probe {
     fn details(&mut self) -> ProbeDetails {
         ProbeDetails::default()
     }
+
+    /// Clocks raw JTAG cycles: each run holds TMS at one level for its cycles and drives
+    /// TDI from its bits. Returns one entry per run, in order: TDO as sampled in each of
+    /// the run's cycles (packed least significant bit first) when the run captures it,
+    /// and an empty vector when it does not.
+    ///
+    /// The probe must be connected with [`Wire::Jtag`]. [`crate::jtag`] builds scans and
+    /// chain discovery on this. Probes that cannot clock raw JTAG, such as the ST-LINK,
+    /// keep the default, which returns [`Error::Unsupported`].
+    fn jtag_sequence(&mut self, runs: &[JtagRun]) -> Result<Vec<Vec<u8>>> {
+        let _ = runs;
+        Err(Error::Unsupported("raw JTAG through this probe"))
+    }
 }
 
 /// Free-text details of a probe, from [`Probe::details`].
@@ -108,6 +122,9 @@ macro_rules! forward_probe {
         }
         fn details(&mut self) -> ProbeDetails {
             (**self).details()
+        }
+        fn jtag_sequence(&mut self, runs: &[JtagRun]) -> Result<Vec<Vec<u8>>> {
+            (**self).jtag_sequence(runs)
         }
     };
 }

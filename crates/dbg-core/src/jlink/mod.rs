@@ -21,17 +21,22 @@
 //! | `GET_CAPS`, `GET_CAPS_EX` | `0xE8`, `0xED` | which commands the probe has |
 //! | `VERSION` | `0x01` | the firmware string, such as `J-Link V11 compiled ...` |
 //! | `GET_HW_VERSION` | `0xF0` | hardware type and version |
-//! | `SELECT_IF` | `0xC7` | listing interfaces and selecting SWD |
+//! | `SELECT_IF` | `0xC7` | listing interfaces and selecting SWD or JTAG |
 //! | `GET_SPEEDS`, `SET_SPEED` | `0xC0`, `0x05` | the SWD clock |
 //! | `GET_MAX_MEM_BLOCK` | `0xD4` | the largest command the probe buffers |
-//! | `HW_JTAG3` | `0xCF` | SWD cycles |
+//! | `HW_JTAG3` | `0xCF` | SWD cycles, and JTAG cycles (TMS, TDI and TDO) |
 //! | `HW_RESET0`, `HW_RESET1` | `0xDC`, `0xDD` | driving and releasing nRESET |
 //! | `GET_STATE` | `0x07` | the target voltage on VTref |
 //!
-//! Not supported yet: JTAG, SWO capture, and switching target power.
+//! With JTAG selected, [`Probe::jtag_sequence`] clocks raw JTAG cycles through the same
+//! `HW_JTAG3` command, its two arrays then holding TMS and TDI, and its reply TDO; the
+//! scans themselves are built by [`crate::jtag`]. Debug-port transfers still need SWD.
+//!
+//! Not supported yet: SWO capture, and switching target power.
 
 use dbg_proto::{Capabilities, FirmwareVersion, ProbeInfo, Status, TransferOp, Wire};
 
+use crate::jtag::{JtagRun, bit, bit_slice, set_bit};
 use crate::probe::ProbeDetails;
 use crate::swd::{Cycles, MIN_IO_CYCLES, SwdHost, SwdIo};
 use crate::{Error, Probe, Result};
@@ -237,6 +242,8 @@ pub struct JLink<T> {
     /// SWD clock asked for, in kHz.
     clock_khz: Option<u16>,
     connected: bool,
+    /// Whether the probe is connected with JTAG rather than SWD.
+    jtag: bool,
     swd: SwdHost,
     /// SWDIO as the J-Link sampled it after the last rising edge of the last `HW_JTAG3`
     /// command: the level of the cycle that follows. See [`Jtag3`].
@@ -267,6 +274,7 @@ impl<T: JLinkTransport> JLink<T> {
             buffer_cycles: DEFAULT_MAX_CYCLES,
             clock_khz: None,
             connected: false,
+            jtag: false,
             swd: SwdHost::new(),
             swdio_after_last: true,
             product,
@@ -287,16 +295,12 @@ impl<T: JLinkTransport> JLink<T> {
         }
         if !link.caps.has(cap::SELECT_IF) {
             return Err(Error::Unsupported(
-                "this J-Link cannot switch to SWD (it has no SELECT_IF command), and JTAG \
-                 through a J-Link is not supported yet",
+                "this J-Link cannot switch to SWD (it has no SELECT_IF command)",
             ));
         }
         link.interfaces = link.command_u32(&[cmd::SELECT_IF, cmd::SELECT_IF_LIST])?;
         if link.interfaces & (1 << interface::SWD) == 0 {
-            return Err(Error::Unsupported(
-                "this J-Link has no SWD interface, and JTAG through a J-Link is not \
-                 supported yet",
-            ));
+            return Err(Error::Unsupported("this J-Link has no SWD interface"));
         }
         if link.caps.has(cap::SPEED_INFO) {
             let mut reply = [0u8; 6];
@@ -413,6 +417,51 @@ impl<T: JLinkTransport> JLink<T> {
         }
     }
 
+    fn require_swd(&self) -> Result<()> {
+        self.require_connected()?;
+        if self.jtag {
+            Err(Error::Unsupported(
+                "SWD transfers while the J-Link is connected with JTAG",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Clocks `count` JTAG cycles through `HW_JTAG3`, TMS and TDI taken from the packed
+    /// arrays, and returns TDO as sampled in each cycle. Runs longer than the probe's
+    /// buffer go in several commands, split on byte boundaries.
+    fn jtag_io(&mut self, tms: &[u8], tdi: &[u8], count: usize) -> Result<Vec<u8>> {
+        let step = (self.max_cycles() / 8).max(1) * 8;
+        let mut tdo = vec![0u8; count.div_ceil(8)];
+        let mut done = 0;
+        while done < count {
+            let n = (count - done).min(step);
+            let bytes = n.div_ceil(8);
+            let mut command = Vec::with_capacity(JTAG3_OVERHEAD + 2 * bytes);
+            command.extend_from_slice(&[cmd::HW_JTAG3, 0]);
+            command.extend_from_slice(&(n as u16).to_le_bytes());
+            command.extend(bit_slice(tms, done, n));
+            command.extend(bit_slice(tdi, done, n));
+            self.transport.write(&command)?;
+            let mut reply = vec![0u8; bytes + 1];
+            self.transport.read(&mut reply)?;
+            let status = reply.pop().unwrap_or(0xFF);
+            if status != JTAG3_OK {
+                return Err(Error::Target(format!(
+                    "the J-Link failed a run of {n} JTAG cycles with status {status:#04x}"
+                )));
+            }
+            // In JTAG mode the J-Link samples TDO on the rising edge, where the target
+            // holds it from the falling edge before: each sample belongs to its own cycle.
+            for i in 0..n {
+                set_bit(&mut tdo, done + i, bit(&reply, i));
+            }
+            done += n;
+        }
+        Ok(tdo)
+    }
+
     /// The SWD layer and the probe as one [`SwdIo`].
     fn split(&mut self) -> (&mut SwdHost, Jtag3<'_, T>) {
         let max_cycles = self.max_cycles();
@@ -504,7 +553,11 @@ impl<T: JLinkTransport> Probe for JLink<T> {
                 minor: hardware.minor,
                 patch: hardware.revision,
             },
-            capabilities: Capabilities::SWD | Capabilities::VOLTAGE_SENSE,
+            capabilities: if self.interfaces & (1 << interface::JTAG) != 0 {
+                Capabilities::SWD | Capabilities::JTAG | Capabilities::VOLTAGE_SENSE
+            } else {
+                Capabilities::SWD | Capabilities::VOLTAGE_SENSE
+            },
             max_frame_len: u16::MAX,
         })
     }
@@ -533,16 +586,23 @@ impl<T: JLinkTransport> Probe for JLink<T> {
     }
 
     fn connect(&mut self, wire: Wire) -> Result<()> {
-        if wire != Wire::Swd {
-            return Err(Error::Unsupported("JTAG through a J-Link"));
-        }
+        let selected = match wire {
+            Wire::Swd => interface::SWD,
+            Wire::Jtag => {
+                if self.interfaces & (1 << interface::JTAG) == 0 {
+                    return Err(Error::Unsupported("this J-Link has no JTAG interface"));
+                }
+                interface::JTAG
+            }
+        };
         // Returns the interface selected before.
-        self.command_u32(&[cmd::SELECT_IF, interface::SWD])?;
+        self.command_u32(&[cmd::SELECT_IF, selected])?;
         // Selecting an interface resets the clock.
         self.set_speed(self.clock_khz.unwrap_or(DEFAULT_KHZ))?;
         self.swd.reset();
         // Nothing drives SWDIO yet, and it has a pull-up.
         self.swdio_after_last = true;
+        self.jtag = wire == Wire::Jtag;
         self.connected = true;
         Ok(())
     }
@@ -553,20 +613,27 @@ impl<T: JLinkTransport> Probe for JLink<T> {
         Ok(())
     }
 
+    /// With JTAG selected, the bits go out on TMS with TDI low, as CMSIS-DAP's
+    /// `DAP_SWJ_Sequence` sends them.
     fn swj_sequence(&mut self, bit_count: u16, bits: &[u8]) -> Result<()> {
         self.require_connected()?;
+        if self.jtag {
+            let count = usize::from(bit_count);
+            self.jtag_io(bits, &vec![0u8; count.div_ceil(8)], count)?;
+            return Ok(());
+        }
         let (swd, mut io) = self.split();
         swd.sequence(&mut io, bit_count, bits)
     }
 
     fn transfer(&mut self, ops: &[TransferOp], reads: &mut Vec<u32>) -> Result<()> {
-        self.require_connected()?;
+        self.require_swd()?;
         let (swd, mut io) = self.split();
         swd.transfer(&mut io, ops, reads)
     }
 
     fn write_targetsel(&mut self, targetsel: u32) -> Result<()> {
-        self.require_connected()?;
+        self.require_swd()?;
         let (swd, mut io) = self.split();
         swd.write_targetsel(&mut io, targetsel)
     }
@@ -578,6 +645,41 @@ impl<T: JLinkTransport> Probe for JLink<T> {
             cmd::HW_RESET1
         };
         self.transport.write(&[command])
+    }
+
+    fn jtag_sequence(&mut self, runs: &[JtagRun]) -> Result<Vec<Vec<u8>>> {
+        self.require_connected()?;
+        if !self.jtag {
+            return Err(Error::Unsupported(
+                "JTAG cycles while the J-Link is connected with SWD",
+            ));
+        }
+        // One array of TMS and one of TDI for every cycle of every run, clocked together.
+        let count: usize = runs.iter().map(|run| run.cycles).sum();
+        let mut tms = vec![0u8; count.div_ceil(8)];
+        let mut tdi = vec![0u8; count.div_ceil(8)];
+        let mut at = 0;
+        for run in runs {
+            for i in 0..run.cycles {
+                set_bit(&mut tms, at + i, run.tms);
+                set_bit(&mut tdi, at + i, run.tdi_bit(i));
+            }
+            at += run.cycles;
+        }
+        let tdo = self.jtag_io(&tms, &tdi, count)?;
+        let mut at = 0;
+        Ok(runs
+            .iter()
+            .map(|run| {
+                let out = if run.capture {
+                    bit_slice(&tdo, at, run.cycles)
+                } else {
+                    Vec::new()
+                };
+                at += run.cycles;
+                out
+            })
+            .collect())
     }
 
     fn target_voltage(&mut self) -> Result<u16> {

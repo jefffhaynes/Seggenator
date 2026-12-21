@@ -31,6 +31,7 @@ use std::collections::VecDeque;
 
 use dbg_proto::{Access, Ack, Capabilities, FirmwareVersion, Port, ProbeInfo, TransferOp, Wire};
 
+use crate::jtag::{JtagRun, bit, bit_slice, set_bit};
 use crate::probe::ProbeDetails;
 use crate::{Error, Probe, Result};
 
@@ -84,6 +85,7 @@ pub mod id {
     pub const SWJ_CLOCK: u8 = 0x11;
     pub const SWJ_SEQUENCE: u8 = 0x12;
     pub const SWD_CONFIGURE: u8 = 0x13;
+    pub const JTAG_SEQUENCE: u8 = 0x14;
     pub const SWD_SEQUENCE: u8 = 0x1D;
 }
 
@@ -126,6 +128,15 @@ const SEQ_INPUT: u8 = 1 << 7;
 /// The SWD request byte of a `TARGETSEL` write, least significant bit first: start 1,
 /// APnDP 0, RnW 0, A[2:3] 0b11, parity 0, stop 0, park 1.
 const TARGETSEL_REQUEST: u8 = 0x99;
+
+/// Most TCK cycles one sequence of `DAP_JTAG_Sequence` clocks.
+const MAX_JTAG_SEQUENCE_CYCLES: usize = 64;
+
+/// `DAP_JTAG_Sequence` sequence info: TMS high.
+const JTAG_SEQ_TMS: u8 = 1 << 6;
+
+/// `DAP_JTAG_Sequence` sequence info: capture TDO.
+const JTAG_SEQ_TDO: u8 = 1 << 7;
 
 /// Most transfers one `DAP_Transfer` command can carry.
 const MAX_TRANSFERS: usize = 255;
@@ -586,6 +597,89 @@ impl<T: DapTransport> Probe for CmsisDap<T> {
             Ok(()) | Err(Error::Ack { .. }) => Ok(()),
             Err(e) => Err(e),
         }
+    }
+
+    /// `DAP_JTAG_Sequence`: each run is cut into sequences of at most 64 cycles, as many
+    /// to a command as fit the probe's packet size both ways.
+    fn jtag_sequence(&mut self, runs: &[JtagRun]) -> Result<Vec<Vec<u8>>> {
+        if self.capabilities.0 != 0 && !self.capabilities.jtag() {
+            return Err(Error::Unsupported("this probe does not implement JTAG"));
+        }
+        // (run, first cycle, cycles) of each sequence.
+        let mut pieces = Vec::new();
+        for (r, run) in runs.iter().enumerate() {
+            let mut at = 0;
+            while at < run.cycles {
+                let n = (run.cycles - at).min(MAX_JTAG_SEQUENCE_CYCLES);
+                pieces.push((r, at, n));
+                at += n;
+            }
+        }
+        let mut tdo: Vec<Vec<u8>> = runs
+            .iter()
+            .map(|run| {
+                vec![
+                    0u8;
+                    if run.capture {
+                        run.cycles.div_ceil(8)
+                    } else {
+                        0
+                    }
+                ]
+            })
+            .collect();
+        let packet_size = self.packet_size();
+        let mut next = 0;
+        while next < pieces.len() {
+            let first = next;
+            let mut request = vec![id::JTAG_SEQUENCE, 0];
+            let mut response_len = 2;
+            while next < pieces.len() && next - first < usize::from(u8::MAX) {
+                let (r, at, n) = pieces[next];
+                let run = &runs[r];
+                let bytes = n.div_ceil(8);
+                let answer = if run.capture { bytes } else { 0 };
+                if request.len() + 1 + bytes > packet_size || response_len + answer > packet_size {
+                    break;
+                }
+                // Bits 5:0 count the cycles, with 0 meaning 64; bit 6 is TMS; bit 7 asks
+                // for TDO.
+                let info = (n % 64) as u8
+                    | if run.tms { JTAG_SEQ_TMS } else { 0 }
+                    | if run.capture { JTAG_SEQ_TDO } else { 0 };
+                request.push(info);
+                request.extend(bit_slice(&run.tdi, at, n));
+                response_len += answer;
+                next += 1;
+            }
+            if next == first {
+                return Err(Error::InvalidArgument(
+                    "the probe's packets are too small for a JTAG sequence",
+                ));
+            }
+            request[1] = (next - first) as u8;
+            let response = self.command(&request)?;
+            if response.get(1) != Some(&DAP_OK) {
+                return Err(Error::Target("the probe failed a JTAG sequence".into()));
+            }
+            let mut at = 2;
+            for &(r, start, n) in &pieces[first..next] {
+                if !runs[r].capture {
+                    continue;
+                }
+                let bytes = n.div_ceil(8);
+                let data = response
+                    .get(at..at + bytes)
+                    .ok_or(Error::UnexpectedResponse {
+                        what: "a JTAG sequence answer shorter than the TDO it was asked for",
+                    })?;
+                for i in 0..n {
+                    set_bit(&mut tdo[r], start + i, bit(data, i));
+                }
+                at += bytes;
+            }
+        }
+        Ok(tdo)
     }
 
     fn set_reset(&mut self, asserted: bool) -> Result<()> {

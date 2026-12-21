@@ -19,6 +19,9 @@
 //!   instead of running transfers in firmware, with a wire-level SW-DP for tests.
 //! - [`recording`]: records CMSIS-DAP traffic to a text log and replays it, so a session
 //!   on a real board becomes a test that runs without it.
+//! - [`jtag`]: IEEE 1149.1 JTAG on the host: the TAP state machine, instruction and data
+//!   scans built on a probe's raw JTAG cycles ([`Probe::jtag_sequence`]), and discovery
+//!   of the devices on a scan chain. Other architectures' debug transports build on it.
 //! - [`adi`]: the Arm Debug Interface. [`DebugPort`](adi::DebugPort) handles the SWD
 //!   connect sequence, debug-port registers, power-up and `SELECT` banking for ADIv5 and
 //!   ADIv6; [`MemAp`](adi::MemAp) gives memory access through a MEM-AP.
@@ -45,6 +48,7 @@ pub mod discovery;
 mod error;
 pub mod flash;
 pub mod jlink;
+pub mod jtag;
 pub mod memory;
 pub mod probe;
 pub mod recording;

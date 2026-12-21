@@ -107,8 +107,24 @@ fn connecting_without_a_clock_uses_4_mhz() {
 }
 
 #[test]
-fn jtag_is_refused() {
+fn jtag_selects_the_jtag_interface() {
     let mut link = probe();
+    link.connect(Wire::Jtag).unwrap();
+    assert_eq!(link.transport().interface(), u32::from(interface::JTAG));
+    assert_eq!(link.transport().speed_khz(), 4000);
+}
+
+#[test]
+fn jtag_is_refused_by_a_j_link_without_it() {
+    let sim = JLinkSim::new(SimTarget::new()).with_interfaces(1 << interface::SWD);
+    let mut link = JLink::new(sim, None, None).unwrap();
+    assert!(
+        !link
+            .info()
+            .unwrap()
+            .capabilities
+            .contains(Capabilities::JTAG)
+    );
     assert!(matches!(
         link.connect(Wire::Jtag),
         Err(Error::Unsupported(_))
