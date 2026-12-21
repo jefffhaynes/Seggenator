@@ -323,10 +323,13 @@ For VS Code, Cortex-Debug connects to a running `dbg gdb` as an external server:
 }
 ```
 
-On an STM32N6, Cortex-Debug's `monitor reset halt` before and after `load` start the
-program in RAM again instead of resetting the chip. In a Rust
-firmware, watch statics by their path, such as `my_crate::COUNTER`. Cortex-Debug's Live
-Watch opens a second GDB connection, which `dbg gdb` refuses while the first is connected.
+On an STM32N6, Cortex-Debug's `monitor reset halt` before and after `load`, and its reset
+button, start the program in RAM again instead of resetting the chip; this has run on an
+STM32N6570-DK with Cortex-Debug 1.12.1. In a Rust firmware, watch statics by their path,
+such as `my_crate::COUNTER`: Cortex-Debug's Global scope looks them up by their bare names,
+which GDB does not find while stopped in code inlined from another crate, so it can show
+them empty. Cortex-Debug's Live Watch opens a second GDB connection, which `dbg gdb`
+refuses while the first is connected.
 
 GDB's calls are a person's when `dbg gdb` runs at a terminal, and an app's otherwise
 (`--as`). While GDB holds control, agents can still read memory, variables and RTT, but

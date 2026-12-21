@@ -58,6 +58,12 @@ function consoleSince(from) {
 
 const results = [];
 
+// Writes the results so far, after every check, so that the table still shows the checks
+// that finished if VS Code has to be stopped part way.
+function saveResults() {
+  fs.writeFileSync(env.DBG_BENCH_RESULTS, JSON.stringify(results, null, 2));
+}
+
 async function check(name, body) {
   const started = Date.now();
   try {
@@ -69,11 +75,14 @@ async function check(name, body) {
     results.push({ Check: name, Result: 'FAIL', Ms: Date.now() - started, Detail: e.message });
     log(`FAIL ${name}: ${e.stack || e.message}`);
     return false;
+  } finally {
+    saveResults();
   }
 }
 
 function skip(name, why) {
   results.push({ Check: name, Result: 'SKIP', Ms: 0, Detail: why });
+  saveResults();
 }
 
 function assert(condition, message) {
@@ -101,9 +110,19 @@ exports.run = async function run() {
   let session;
   let thread = 1;
 
+  // A request to the debug adapter. One that is not answered within `ms` fails, so that a
+  // lost answer fails its own check instead of stalling the whole run.
+  function request(command, args, ms = 15000) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no answer to ${command} within ${ms / 1000} s`)), ms);
+    });
+    return Promise.race([session.customRequest(command, args), timeout]).finally(() => clearTimeout(timer));
+  }
+
   // The top frame: its id, function name and line.
   async function stackFrames() {
-    const trace = await session.customRequest('stackTrace', { threadId: thread, startFrame: 0, levels: 5 });
+    const trace = await request('stackTrace', { threadId: thread, startFrame: 0, levels: 5 });
     assert(trace.stackFrames.length > 0, 'the call stack is empty');
     return trace.stackFrames;
   }
@@ -132,7 +151,7 @@ exports.run = async function run() {
   }
 
   async function evaluate(expression, frameId) {
-    const r = await session.customRequest('evaluate', { expression, frameId, context: 'watch' });
+    const r = await request('evaluate', { expression, frameId, context: 'watch' });
     return r.result;
   }
 
@@ -198,14 +217,14 @@ exports.run = async function run() {
         const frame = await topFrame();
         const magic = await number('n6_rtt_bench::BENCH_MAGIC', frame.id);
         assert(magic === 0x4e36b00f, `BENCH_MAGIC is ${magic.toString(16)}`);
-        const scopes = await session.customRequest('scopes', { frameId: frame.id });
+        const scopes = await request('scopes', { frameId: frame.id });
         const names = scopes.scopes.map((s) => s.name);
         let shown = 0;
         for (const scope of scopes.scopes) {
-          const vars = await session.customRequest('variables', { variablesReference: scope.variablesReference });
+          const vars = await request('variables', { variablesReference: scope.variablesReference });
           shown += vars.variables.length;
         }
-        const mem = await session.customRequest('readMemory', { memoryReference: '0x34180400', count: 8 });
+        const mem = await request('readMemory', { memoryReference: '0x34180400', count: 8 });
         const bytes = Buffer.from(mem.data || '', 'base64');
         assert(bytes.length === 8, `readMemory returned ${bytes.length} bytes`);
         const stack = bytes.readUInt32LE(0);
@@ -225,7 +244,7 @@ exports.run = async function run() {
         try {
           await sleep(500);
           const from = events.length;
-          await session.customRequest('continue', { threadId: thread });
+          await request('continue', { threadId: thread });
           const stop = await waitEvent(from, stopped, 10000, 'breakpoint stop');
           assert(stop.body.reason === 'breakpoint', `stopped for '${stop.body.reason}'`);
           const frame = await topFrame();
@@ -240,10 +259,10 @@ exports.run = async function run() {
         const frame = await topFrame();
         const before = await number('n6_rtt_bench::BENCH_COUNTER', frame.id);
         let from = events.length;
-        await session.customRequest('continue', { threadId: thread });
+        await request('continue', { threadId: thread });
         await sleep(1000);
         from = events.length;
-        await session.customRequest('pause', { threadId: thread });
+        await request('pause', { threadId: thread });
         const stop = await waitEvent(from, stopped, 5000, 'pause');
         const after = await number('n6_rtt_bench::BENCH_COUNTER', (await topFrame()).id);
         assert(after > before, `BENCH_COUNTER went from ${before} to ${after}`);
@@ -253,7 +272,7 @@ exports.run = async function run() {
       await check('Step over', async () => {
         const before = await topFrame();
         const from = events.length;
-        await session.customRequest('next', { threadId: thread });
+        await request('next', { threadId: thread });
         const stop = await waitEvent(from, stopped, 10000, 'step');
         const after = await topFrame();
         return `stopped (${stop.body.reason}) at ${after.name} line ${after.line}, from line ${before.line}`;
@@ -261,7 +280,13 @@ exports.run = async function run() {
 
       await check("Cortex-Debug's reset restarts the program without a reset", async () => {
         const from = events.length;
-        await session.customRequest('reset-device', {});
+        // Cortex-Debug (1.12.1) answers reset-device only when the reset fails, and its own
+        // reset button sends it without waiting, so the test does the same and waits for
+        // the stop instead. "reset" is the argument the button sends.
+        session.customRequest('reset-device', 'reset').then(
+          () => log('reset-device answered'),
+          (e) => log(`reset-device failed: ${e && e.message}`),
+        );
         const stop = await waitEvent(from, stopped, 20000, 'stop after the reset');
         const said = consoleSince(from);
         assert(/without a reset/.test(said), `the console did not show a restart without a reset: ${said.slice(-400)}`);
@@ -298,6 +323,6 @@ exports.run = async function run() {
     results.push({ Check: 'The run', Result: 'FAIL', Ms: 0, Detail: e.message });
   } finally {
     tracker.dispose();
-    fs.writeFileSync(env.DBG_BENCH_RESULTS, JSON.stringify(results, null, 2));
+    saveResults();
   }
 };

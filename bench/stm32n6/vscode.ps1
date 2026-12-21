@@ -189,12 +189,21 @@ try {
     )
     Write-Host "Running Cortex-Debug in VS Code against $GdbTarget ..."
     $vscode = Start-Process -FilePath $Code -ArgumentList $codeArgs -PassThru
-    if (-not $vscode.WaitForExit(300000)) {
-        Stop-Process -Id $vscode.Id -ErrorAction SilentlyContinue
-        throw 'VS Code did not finish within 5 minutes'
+    $finished = $vscode.WaitForExit(300000)
+    if (-not $finished) {
+        # Only this test's VS Code: its own profile makes it an instance of its own, apart
+        # from any other VS Code window, and the tree takes its GDB with it.
+        & taskkill.exe /PID $vscode.Id /T /F 2>&1 | Out-Null
+        Start-Sleep -Milliseconds 1000
     }
-    if (-not (Test-Path $resultsFile)) { throw "the test wrote no results; see $log" }
-    $results = @(Get-Content $resultsFile -Raw | ConvertFrom-Json)
+    if (Test-Path $resultsFile) {
+        $results = @(Get-Content $resultsFile -Raw | ConvertFrom-Json)
+    } elseif ($finished) {
+        throw "the test wrote no results; see $log"
+    }
+    if (-not $finished) {
+        $results += [pscustomobject]@{ Check = 'VS Code finishes the test'; Result = 'FAIL'; Ms = 300000; Detail = "it did not finish within 5 minutes and was stopped; the rows above are the checks it finished, and $log has the debug adapter's messages" }
+    }
 
     # What the session left behind, seen from the debug server.
     $timer = [Diagnostics.Stopwatch]::StartNew()
