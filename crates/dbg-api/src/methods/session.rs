@@ -25,6 +25,8 @@ pub struct SessionOpen {
     /// Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected
     /// from its debug registers. Chips outside the built-in families (STM32F4, STM32N6,
     /// nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names.
+    /// "riscv" opens a RISC-V chip over JTAG, with each hart of its Debug Module as a
+    /// core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chip: Option<String>,
     /// A CMSIS-Pack describing the chip: a .pack or .pdsc file, an unpacked pack, or a

@@ -10,7 +10,7 @@ use dbg_api::methods::core::{
 use dbg_api::methods::fault::{Diagnosis, FaultDiagnose};
 use dbg_api::reply::{Next, Reply};
 use dbg_api::state::RunState;
-use dbg_api::values::{Addr, Word};
+use dbg_api::values::{Addr, RegValue};
 use dbg_engine as engine;
 use serde_json::json;
 
@@ -193,11 +193,15 @@ pub(crate) async fn registers(
     }
     let values = match &p.names {
         Some(names) if !names.is_empty() => {
+            let hint = if ses.is_riscv(core) {
+                "Registers are x0-x31 by ABI name (zero, ra, sp, gp, tp, t0-t6, s0-s11, a0-a7), pc, f0-f31 where the hart has floating point, and CSRs by name (mstatus, mcause, mepc) or as csr0x342."
+            } else {
+                "Registers are r0-r12, sp, lr, pc, xpsr, msp, psp, primask, basepri, faultmask, control, fpscr and s0-s31."
+            };
             let mut wanted = Vec::new();
             for n in names {
                 let r: engine::Register = n.trim().to_ascii_lowercase().parse().map_err(|_| {
-                    ApiError::invalid_params(format!("`{n}` is not a register name"))
-                        .hint("Registers are r0-r12, sp, lr, pc, xpsr, msp, psp, primask, basepri, faultmask, control, fpscr and s0-s31.")
+                    ApiError::invalid_params(format!("`{n}` is not a register name")).hint(hint)
                 })?;
                 wanted.push(r);
             }
@@ -210,7 +214,7 @@ pub(crate) async fn registers(
         .iter()
         .map(|v| Register {
             name: v.register.to_string(),
-            value: Word(v.value as u32),
+            value: RegValue(v.value),
             points_to: ses.points_to(v.value),
         })
         .collect();
@@ -251,14 +255,14 @@ pub(crate) async fn write_register(
         .first()
         .map_or(0, |v| v.value);
     ses.engine
-        .write_register(core, register, u64::from(p.value.0))
+        .write_register(core, register, p.value.0)
         .await
         .map_err(engine_error)?;
     Ok(Reply::new(
         format!("{register} was {:#010x}, now {}.", old, p.value),
         RegisterWritten {
             name: register.to_string(),
-            old: Word(old as u32),
+            old: RegValue(old),
             new: p.value,
         },
     )
@@ -275,6 +279,7 @@ pub(crate) async fn backtrace(
     if !ses.is_halted(core) {
         return Err(ses.must_halt(core, "a backtrace"));
     }
+    crate::symbolic::require_unwindable(&ses, core)?;
     let image = ses.require_image("a backtrace")?;
     let max = p.max_frames.clamp(1, 64) as usize;
     let (frames, unwound) = crate::symbolic::backtrace(&ses, &image, core, max, p.locals).await?;

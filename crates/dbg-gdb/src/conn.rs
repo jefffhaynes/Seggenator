@@ -17,8 +17,8 @@ use dbg_api::methods::mem::{MemFormat, MemRead, MemWrite};
 use dbg_api::methods::session::SessionStatus;
 use dbg_api::methods::watchpoint::{WatchAccess, WatchpointClear, WatchpointList, WatchpointSet};
 use dbg_api::{
-    Addr, ApiError, ApiResult, BreakpointHandle, ErrorKind, HaltReason, Reply, RunState, State,
-    Word,
+    Addr, ApiError, ApiResult, BreakpointHandle, ErrorKind, HaltReason, RegValue, Reply, RunState,
+    State,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, WriteHalf};
 use tokio::sync::{mpsc, watch};
@@ -467,8 +467,11 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                     }
                 }
                 let mut reply = format!(
-                    "PacketSize={PACKET_SIZE:x};qXfer:features:read+;qXfer:memory-map:read+;QStartNoAckMode+;vContSupported+;swbreak+;hwbreak+"
+                    "PacketSize={PACKET_SIZE:x};qXfer:features:read+;QStartNoAckMode+;vContSupported+;swbreak+;hwbreak+"
                 );
+                if self.inner.target.memory_map.is_some() {
+                    reply.push_str(";qXfer:memory-map:read+");
+                }
                 if self.error_text {
                     reply.push_str(";error-message+");
                 }
@@ -504,7 +507,10 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
         };
         let document = match (object, annex) {
             ("features", "target.xml") => &self.inner.target.description,
-            ("memory-map", "") => &self.inner.target.memory_map,
+            ("memory-map", "") => match &self.inner.target.memory_map {
+                Some(map) => map,
+                None => return Flow::empty(),
+            },
             ("features" | "memory-map", _) => return Flow::text("E00"),
             _ => return Flow::empty(),
         };
@@ -653,6 +659,9 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
     /// with the entry point, comes first, the latest such write winning; without one, the
     /// lowest. The debug server checks it further before using it.
     async fn loaded_vector_table(&self) -> Option<Addr> {
+        if !self.inner.target.is_arm() {
+            return None;
+        }
         let mut tables = Vec::new();
         for &address in &self.ram_loads {
             let Ok(reply) = self
@@ -732,7 +741,7 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                 names: Some(names),
             })
             .await?;
-        let values: BTreeMap<String, u32> = reply
+        let values: BTreeMap<String, u64> = reply
             .data
             .registers
             .into_iter()
@@ -744,7 +753,7 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                 let value = values.get(name).copied().ok_or_else(|| {
                     ApiError::internal(format!("core.registers did not return {name}"))
                 })?;
-                out.extend_from_slice(&value.to_le_bytes());
+                out.extend_from_slice(&value.to_le_bytes()[..r.api_bytes()]);
             }
         }
         Ok(out)
@@ -758,14 +767,16 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
                 reg.bytes()
             )));
         }
-        for (name, word) in reg.api.iter().zip(bytes.chunks(4)) {
-            let value = u32::from_le_bytes(word.try_into().unwrap_or_default());
+        for (name, part) in reg.api.iter().zip(bytes.chunks(reg.api_bytes())) {
+            let mut word = [0u8; 8];
+            word[..part.len()].copy_from_slice(part);
+            let value = u64::from_le_bytes(word);
             self.inner
                 .call(CoreWriteRegister {
                     session: Some(self.inner.session),
                     core: Some(0),
                     name: name.clone(),
-                    value: Word(value),
+                    value: RegValue(value),
                 })
                 .await?;
         }
@@ -797,6 +808,7 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
     /// loaded.
     fn note_pc(&mut self, reg: &Reg, value: &[u8]) {
         if reg.name == "pc"
+            && self.inner.target.is_arm()
             && let Ok(word) = <[u8; 4]>::try_from(value)
         {
             let pc = u32::from_le_bytes(word);
@@ -1149,7 +1161,9 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
         if let Some(pc) = address {
             let pc_reg = self.inner.target.regs.iter().position(|r| r.name == "pc");
             if let Some(reg) = pc_reg.map(|i| self.inner.target.regs[i].clone())
-                && let Err(e) = self.write_register(&reg, &(pc as u32).to_le_bytes()).await
+                && let Err(e) = self
+                    .write_register(&reg, &pc.to_le_bytes()[..reg.bytes()])
+                    .await
             {
                 return self.error(&e);
             }

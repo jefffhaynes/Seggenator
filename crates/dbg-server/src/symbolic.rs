@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use dbg_api::error::{ApiError, ApiResult};
+use dbg_api::error::{ApiError, ApiResult, ErrorKind};
 use dbg_api::methods::core::{Frame, Variable};
 use dbg_api::state::Location;
 use dbg_engine as engine;
@@ -24,8 +24,25 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("a worker thread failed: {e}")))?
 }
 
+/// Fails unless the unwinder can take `core`'s frames. It knows Cortex-M frames only, so a
+/// RISC-V hart is refused rather than unwound wrongly.
+pub(crate) fn require_unwindable(ses: &Ses, core: engine::CoreId) -> ApiResult<()> {
+    if ses.is_riscv(core) {
+        return Err(ApiError::new(
+            ErrorKind::Unsupported,
+            "call stacks and the locals of RISC-V harts are not supported yet",
+        )
+        .hint(
+            "Read registers and memory directly, inspect global variables, or connect GDB \
+             through the GDB server, which unwinds RISC-V stacks itself.",
+        ));
+    }
+    Ok(())
+}
+
 /// A halted core's registers, as the unwinder takes them.
 pub(crate) async fn registers(ses: &Ses, core: engine::CoreId) -> ApiResult<dbg_sym::Registers> {
+    require_unwindable(ses, core)?;
     let values = ses
         .engine
         .read_all_registers(core)
@@ -162,7 +179,8 @@ pub(crate) async fn backtrace(
 }
 
 /// Where to evaluate an expression: in source frame `frame` of a halted core, or, for a
-/// running core, with globals only.
+/// running core or a RISC-V hart (whose frames the unwinder cannot take), with globals
+/// only.
 async fn frame_for(
     ses: &Arc<Ses>,
     image: &Arc<Image>,
@@ -172,6 +190,12 @@ async fn frame_for(
     if !ses.is_halted(core) {
         if frame > 0 {
             return Err(ses.must_halt(core, "reading another frame's variables"));
+        }
+        return Ok(None);
+    }
+    if ses.is_riscv(core) {
+        if frame > 0 {
+            require_unwindable(ses, core)?;
         }
         return Ok(None);
     }
@@ -199,7 +223,7 @@ pub(crate) async fn inspect(
 ) -> ApiResult<Inspection> {
     let image = ses.require_image("reading variables by name")?;
     let place = frame_for(ses, &image, core, frame).await?;
-    let running = place.is_none();
+    let globals_only = place.is_none();
     let session = ses.engine.clone();
     let result = blocking(move || {
         let mut mem = TargetMemory::new(&session);
@@ -213,9 +237,13 @@ pub(crate) async fn inspect(
     })
     .await;
     match result {
-        Err(e) if running && e.kind == dbg_api::ErrorKind::SymbolNotFound => Err(e.hint(
-            "While the core runs only globals and statics can be read; halt it (core.halt) to see locals and arguments.",
-        )),
+        Err(e) if globals_only && e.kind == dbg_api::ErrorKind::SymbolNotFound => {
+            Err(e.hint(if ses.is_riscv(core) {
+                "Only globals and statics can be read on a RISC-V hart for now; connect GDB through the GDB server to see locals and arguments."
+            } else {
+                "While the core runs only globals and statics can be read; halt it (core.halt) to see locals and arguments."
+            }))
+        }
         other => other,
     }
 }

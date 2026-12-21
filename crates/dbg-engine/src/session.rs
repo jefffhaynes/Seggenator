@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, oneshot};
 
+use crate::context::{Context, Job};
 use crate::engine::EngineInner;
 use crate::error::{Error, Result};
 use crate::image::FlashImage;
 use crate::types::*;
-use crate::worker::{Context, Job, Shared};
+use crate::worker::Shared;
 
 /// An open session on a probe and the target behind it.
 ///

@@ -1279,7 +1279,7 @@
           "description": "The session. May be left out when exactly one session is open."
         },
         "value": {
-          "$ref": "#/$defs/Word",
+          "$ref": "#/$defs/RegValue",
           "description": "New value."
         }
       },
@@ -3834,6 +3834,19 @@
       ],
       "type": "object"
     },
+    "RegValue": {
+      "anyOf": [
+        {
+          "pattern": "^(0[xX][0-9a-fA-F]{1,16}|[0-9]+)$",
+          "type": "string"
+        },
+        {
+          "minimum": 0,
+          "type": "integer"
+        }
+      ],
+      "description": "A register value, 32 bits wide (64 on RV64 harts): a hex string such as \"0x20000400\", or an integer."
+    },
     "Register": {
       "description": "One register.",
       "properties": {
@@ -3849,7 +3862,7 @@
           ]
         },
         "value": {
-          "$ref": "#/$defs/Word",
+          "$ref": "#/$defs/RegValue",
           "description": "Value."
         }
       },
@@ -3867,7 +3880,7 @@
           "type": "string"
         },
         "new": {
-          "$ref": "#/$defs/Word",
+          "$ref": "#/$defs/RegValue",
           "description": "Value now."
         },
         "next": {
@@ -3878,7 +3891,7 @@
           "type": "array"
         },
         "old": {
-          "$ref": "#/$defs/Word",
+          "$ref": "#/$defs/RegValue",
           "description": "Value before."
         },
         "state": {
@@ -5222,7 +5235,7 @@
           ]
         },
         "chip": {
-          "description": "Chip name, such as \"STM32F407VG\" or \"nRF52840\". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names.",
+          "description": "Chip name, such as \"STM32F407VG\" or \"nRF52840\". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names. \"riscv\" opens a RISC-V chip over JTAG, with each hart of its Debug Module as a core.",
           "type": [
             "string",
             "null"

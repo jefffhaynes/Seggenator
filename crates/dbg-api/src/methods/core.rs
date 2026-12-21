@@ -8,7 +8,7 @@ use crate::handle::SessionHandle;
 use crate::method::method;
 use crate::reply::{Reply, ResourceRef};
 use crate::state::Location;
-use crate::values::{Addr, Word};
+use crate::values::{Addr, RegValue};
 
 use super::fault::FaultBrief;
 use super::rtt::RttLine;
@@ -188,7 +188,7 @@ pub struct Register {
     /// Name, lower case.
     pub name: String,
     /// Value.
-    pub value: Word,
+    pub value: RegValue,
     /// What the value points at, such as "pid_update+0x12 (pid.c:88)" for PC and LR, or
     /// "g_buffer+0x40" for an address inside a variable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,7 +210,7 @@ pub struct CoreWriteRegister {
     /// Register name, such as "r0" or "pc".
     pub name: String,
     /// New value.
-    pub value: Word,
+    pub value: RegValue,
 }
 
 /// Result of a register write.
@@ -219,9 +219,9 @@ pub struct RegisterWritten {
     /// Register name.
     pub name: String,
     /// Value before.
-    pub old: Word,
+    pub old: RegValue,
     /// Value now.
-    pub new: Word,
+    pub new: RegValue,
 }
 
 method!(CoreWriteRegister => "core.write_register", Control, Reply<RegisterWritten>, "Write a core register.", idempotent = true);
