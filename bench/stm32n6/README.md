@@ -103,5 +103,6 @@ It checks that the launch stops at `main`, watches, the variables view and memor
 a line breakpoint, pause and continue, step over, Cortex-Debug's reset button and stopping
 the session, and logs every debug adapter message to `logs/vscode-<time>.log`. On the DK
 with VS Code 1.151.1, Cortex-Debug 1.12.1 and GDB 13.2, all eight checks pass. Stopping
-the session leaves the core halted, since Cortex-Debug drops the connection rather than
-detaching; the script resumes it and checks that the firmware runs.
+the session drops GDB's connection rather than detaching, and `dbg gdb` then lets the core
+run as a detach would; the last check makes sure the firmware runs afterwards without
+anything resuming it.

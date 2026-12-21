@@ -1586,7 +1586,48 @@ impl<W: AsyncRead + AsyncWrite + Send + Unpin> Conn<W> {
     /// Run when the connection ends, however it ends.
     async fn clean_up(&mut self) {
         self.remove_all().await;
+        self.resume_after_leaving().await;
         self.release_control().await;
+    }
+
+    /// When GDB goes without detaching while it still holds control, as when an IDE's
+    /// Stop button drops the connection, lets a halted core run, the way a detach does,
+    /// so that the firmware is not left stopped with no debugger to resume it. A core GDB
+    /// killed, or one someone else has taken control of, is left as it is.
+    async fn resume_after_leaving(&self) {
+        let session = Some(self.inner.session);
+        let mine = self
+            .inner
+            .call(LeaseStatus { session })
+            .await
+            .is_ok_and(|l| l.data.yours);
+        if !mine {
+            return;
+        }
+        let halted = self
+            .inner
+            .call(SessionStatus { session })
+            .await
+            .ok()
+            .and_then(|s| s.state)
+            .is_some_and(|s| s.run == RunState::Halted);
+        if !halted {
+            return;
+        }
+        match self
+            .inner
+            .call(CoreResume {
+                session,
+                core: Some(0),
+            })
+            .await
+        {
+            Ok(_) => self.inner.log("GDB left without detaching; the core runs"),
+            Err(e) => self.inner.log(&format!(
+                "GDB left without detaching, and the core could not be resumed: {}",
+                e.message
+            )),
+        }
     }
 
     /// Gives up control of the session, if GDB has it, so that other clients need not

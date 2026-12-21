@@ -441,6 +441,7 @@ async fn gdb_sees_a_fault_with_the_diagnosis_and_loads_flash() {
         demo,
         server,
         mut gdb,
+        served,
         log,
         ..
     } = Bench::start("fault").await;
@@ -496,6 +497,10 @@ async fn gdb_sees_a_fault_with_the_diagnosis_and_loads_flash() {
         .await
         .unwrap();
     assert!(lease["holder"].is_null(), "{lease}");
+    // GDB leaving after a kill does not set the core running again.
+    drop(gdb);
+    served.await.unwrap().unwrap();
+    assert_eq!(run_state(&server).await, "halted");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -555,11 +560,18 @@ async fn gdb_shares_the_target_with_agents_and_people() {
     assert_eq!(gdb.request("M20001000,4:00000000").await, "OK");
     assert_eq!(breakpoints(&server).await, [0x0800_0300]);
 
-    // When GDB goes away without detaching, its breakpoints come off and control is
-    // released.
+    // When GDB goes away without detaching, as an IDE's Stop button does, its breakpoints
+    // come off, the halted core runs as after a detach, and control is released.
+    assert_eq!(run_state(&server).await, "halted");
     drop(gdb);
     served.await.unwrap().unwrap();
     assert!(breakpoints(&server).await.is_empty());
+    assert_eq!(run_state(&server).await, "running");
+    assert!(
+        logged(&log).contains("GDB left without detaching; the core runs"),
+        "{}",
+        logged(&log)
+    );
     let lease = call(&server, &agent(), "lease.status", json!({}))
         .await
         .unwrap();

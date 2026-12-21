@@ -18,6 +18,7 @@ with "servertype": "external" and "gdbTarget" pointing at `dbg gdb`, and checks:
   5. Step over.
   6. Cortex-Debug's reset button.
   7. Stopping the session.
+  8. The firmware runs after the session, without anything resuming it.
 
 Afterwards the board is left running the bench firmware. Only SRAM is written. Needs VS
 Code with the Cortex-Debug extension (marus25.cortex-debug) installed, and
@@ -210,17 +211,19 @@ try {
     # What the session left behind, seen from the debug server.
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
+        # Cortex-Debug's Stop drops GDB's connection without detaching; dbg gdb then lets
+        # the core run, as a detach does. A core left halted is resumed, so that the board
+        # is left running, but the check fails.
         $state = (Invoke-Dbg 'session.status').state.run
-        $was = $state
         if ($state -eq 'halted') {
             Invoke-Dbg 'core.resume' | Out-Null
-            $state = (Invoke-Dbg 'session.status').state.run
+            throw 'stopping the session left the core halted'
         }
         $first = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
         Start-Sleep -Milliseconds 300
         $second = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
         if ($second -eq $first) { throw "BENCH_COUNTER stayed at $first" }
-        $results += [pscustomobject]@{ Check = 'The firmware runs after the session'; Result = 'PASS'; Ms = $timer.ElapsedMilliseconds; Detail = "Cortex-Debug left the core $was; it runs, BENCH_COUNTER $first then $second" }
+        $results += [pscustomobject]@{ Check = 'The firmware runs after the session'; Result = 'PASS'; Ms = $timer.ElapsedMilliseconds; Detail = "the core is $state; BENCH_COUNTER $first then $second" }
     } catch {
         $results += [pscustomobject]@{ Check = 'The firmware runs after the session'; Result = 'FAIL'; Ms = $timer.ElapsedMilliseconds; Detail = $_.Exception.Message }
     }

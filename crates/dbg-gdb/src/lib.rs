@@ -204,8 +204,9 @@ impl GdbServer {
     }
 
     /// Ends the connected GDB's session, if there is one, the way a disconnect would: its
-    /// breakpoints and watchpoints are removed from the target and control of the session
-    /// is released. Waits up to ten seconds for that to finish.
+    /// breakpoints and watchpoints are removed from the target, a core it left halted
+    /// while holding control runs again, and control of the session is released. Waits up
+    /// to ten seconds for that to finish.
     pub async fn shutdown(&self) {
         self.inner.stop.send_replace(true);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
