@@ -226,9 +226,15 @@ const CTRL_WDATAERR: u32 = 1 << 7;
 const ABORT_WDERRCLR: u32 = 1 << 3;
 const ABORT_ORUNERRCLR: u32 = 1 << 4;
 
-/// How long the host keeps sending a batch again while the target answers WAIT, and the
-/// fewest times it tries regardless.
-const WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long the host keeps sending a batch again while the target answers WAIT with no
+/// transfer getting through, and the fewest times it tries regardless. Unit tests use 1 ms,
+/// so a test that depends on the timeout fails on every machine rather than only on a slow
+/// one.
+const WAIT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_millis(500)
+};
 const MIN_WAIT_RETRIES: u32 = 8;
 
 /// Idle cycles before a batch is sent again after a WAIT, doubling from the first up to
@@ -514,6 +520,11 @@ impl SwdHost {
         // reads.len() before each wire transfer, for sending again from an earlier one.
         let mut reads_at = vec![reads.len(); wire.len()];
         let mut next = 0;
+        // The current stall: when the target first answered WAIT, and how many times the
+        // batch has been sent again since. Both start over once a transfer past every one
+        // acknowledged before (`furthest`) goes through, so the timeout bounds one stall,
+        // not the whole of a long transfer that meets many brief ones.
+        let mut furthest = 0;
         let mut first_wait: Option<Instant> = None;
         let mut retries = 0u32;
         let mut retry_idle = 0;
@@ -541,6 +552,11 @@ impl SwdHost {
                             });
                         }
                         next = k + 1;
+                        if next > furthest {
+                            furthest = next;
+                            first_wait = None;
+                            retries = 0;
+                        }
                     }
                     Err(ack) => {
                         failure = Some((k, ack));
