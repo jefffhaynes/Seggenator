@@ -179,6 +179,20 @@ cargo build -p dbg-proto --target thumbv8m.main-none-eabihf
 
 On Windows the host build uses the MSVC toolchain.
 
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every pull request and
+every push to main. Besides the tests on Linux, macOS and Windows, it fails on any change
+`cargo fmt` would make and on any clippy warning, so run these before pushing:
+
+```
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+It also checks the firmware crates (`cargo fmt --check`, clippy and `cargo build --release`
+in each one's directory), the app (`npm run check:api`, `npm test` and `npm run build` in
+`app/`) and `make test` in `firmware/pi-funprog`. Each run keeps the probe-hs firmware images
+it built as an artifact.
+
 List USB devices, recognised debug probes first:
 
 ```

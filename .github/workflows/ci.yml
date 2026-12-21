@@ -1,0 +1,204 @@
+# Checks every pull request and every push to main. Each job is one part of the repository:
+#
+#   Rust format      rustfmt over the host workspace
+#   Rust (OS)        clippy and the workspace's tests on Linux, macOS and Windows. Linux also
+#                    builds dbg-proto for the Cortex-M targets (it is no_std, shared with
+#                    firmware) and checks that the generated C header is committed up to date
+#   Firmware         rustfmt, clippy and a release build of probe-hs-boot, probe-hs and the
+#                    STM32N6 bench firmware; the probe-hs images are kept as the run's artifact
+#   App              the front end's generated API types, tests and production build
+#   pi-funprog       its build, and its end-to-end test against a simulated target
+#   All checks       passes only when every job above passed: the one check to require in
+#                    branch protection, so adding a job here needs no settings change
+#
+# Every command here can be run locally the same way; README.md's Building section lists them.
+# Packaging and installers are checked by release.yml.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a pull request replaces its running checks; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Bash on every runner, Windows included (Git Bash), so each command reads the same everywhere.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fmt:
+    name: Rust format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+  rust:
+    name: Rust (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runner: ubuntu-latest
+          - name: macOS
+            runner: macos-latest
+          - name: Windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    # A hung test otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # Third-party actions are pinned to a commit, so that a moved tag cannot change what
+      # runs here. Only main saves the cache: pull requests restore main's, and saving one per
+      # branch would push main's out of the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Build dbg-proto for Cortex-M
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p dbg-proto --locked --target thumbv7em-none-eabihf
+          cargo build -p dbg-proto --locked --target thumbv8m.main-none-eabihf
+      # dbg-capi's build script rewrites include/dbg.h from the Rust source, so after the
+      # builds above a stale committed header shows up as a change.
+      - name: Generated C header is up to date
+        if: runner.os == 'Linux'
+        run: |
+          if ! git diff --exit-code -- crates/dbg-capi/include; then
+            echo "::error::crates/dbg-capi/include/dbg.h is out of date; run cargo build -p dbg-capi and commit it"
+            exit 1
+          fi
+
+  firmware:
+    name: Firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned to a commit; only main saves the cache (see the rust job).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            firmware/probe-hs-boot -> target
+            firmware/probe-hs -> target
+            bench/stm32n6/firmware -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Each crate is its own workspace, with its own toolchain file, target and Cargo.lock.
+      - name: probe-hs-boot
+        working-directory: firmware/probe-hs-boot
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked -- -D warnings
+          cargo build --release --locked
+      - name: probe-hs
+        working-directory: firmware/probe-hs
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked -- -D warnings
+          cargo build --release --locked
+      - name: STM32N6 bench firmware
+        working-directory: bench/stm32n6/firmware
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked -- -D warnings
+          cargo build --release --locked
+      - name: probe-hs images
+        run: |
+          make -C firmware/pi-funprog images
+          mkdir -p "$RUNNER_TEMP/images"
+          cp firmware/pi-funprog/probe-hs-boot.bin firmware/pi-funprog/probe-hs.bin "$RUNNER_TEMP/images/"
+          cp firmware/probe-hs-boot/target/riscv32imafc-unknown-none-elf/release/probe-hs-boot "$RUNNER_TEMP/images/probe-hs-boot.elf"
+          cp firmware/probe-hs/target/riscv32imafc-unknown-none-elf/release/probe-hs "$RUNNER_TEMP/images/probe-hs.elf"
+          {
+            echo "### probe-hs images"
+            echo
+            echo "| File | Bytes |"
+            echo "|---|---|"
+            for f in probe-hs-boot.bin probe-hs.bin; do
+              echo "| $f | $(stat -c %s "$RUNNER_TEMP/images/$f") |"
+            done
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: probe-hs-firmware
+          path: ${{ runner.temp }}/images/*
+          if-no-files-found: error
+
+  app:
+    name: App
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install
+        working-directory: app
+        run: npm ci
+      # Before the build, which regenerates the file and so would hide a stale one.
+      - name: Generated API types are up to date
+        working-directory: app
+        run: npm run check:api
+      - name: Test
+        working-directory: app
+        run: npm test
+      - name: Type check and build
+        working-directory: app
+        run: npm run build
+
+  pi-funprog:
+    name: pi-funprog
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # minichlink, which the test drives, links against libusb and libudev.
+      - name: Install libusb and libudev headers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libusb-1.0-0-dev libudev-dev
+      - name: Build and test
+        run: make -C firmware/pi-funprog all test
+
+  all:
+    name: All checks
+    if: always()
+    needs: [fmt, rust, firmware, app, pi-funprog]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a required job ended with: $result"
+              exit 1
+            fi
+          done
