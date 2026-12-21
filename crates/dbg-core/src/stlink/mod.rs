@@ -21,8 +21,10 @@
 //!   port's `IDR` needs no opening, so that access ports can be scanned.
 //! - A `TAR` write followed by `DRW` reads or writes, through a MEM-AP whose `CSW` asks for
 //!   32-bit accesses with auto-increment, becomes one memory command instead of one
-//!   command per word. Writes to `CSW` stay on the host until an access needs them, since
-//!   memory commands carry `CSW` themselves.
+//!   command per word. Later `TAR` writes that continue at the next word, as at each 1 KiB
+//!   auto-increment boundary, join the same run, and a run goes in commands of up to
+//!   6 KiB, the probe's buffer. Writes to `CSW` stay on the host until an access needs
+//!   them, since memory commands carry `CSW` themselves.
 //! - A single access-port write is not checked by the probe before it answers; a batch
 //!   that ends with one reads `RDBUFF` afterwards so that a failed write is reported.
 //! - Not supported: ADIv6 access ports (the probe addresses access ports by number only),
@@ -175,8 +177,21 @@ const AP_TAR: u16 = 0x04;
 const AP_DRW: u16 = 0x0C;
 const AP_IDR: u16 = 0xFC;
 
-/// Largest memory command sent: the size of a MEM-AP auto-increment block.
-const MAX_MEMORY_BYTES: usize = 1024;
+/// Largest memory command sent: the probe's buffer for 16- and 32-bit memory commands.
+///
+/// In SWD mode the probe does not rely on `TAR` auto-increment across a 1 KiB boundary,
+/// so one memory command can cross several: the `TAR` writes a MEM-AP layer puts at each
+/// boundary are folded into the command (see [`StLink::memory_run`]).
+const MAX_MEMORY_BYTES: usize = 6144;
+
+/// SWD clock cycles allowed for each word of a memory command when sizing commands to
+/// the clock: three transfers of 46 cycles, for the `TAR` writes and `RDBUFF` reads the
+/// probe may add to each `DRW` access.
+const MEMORY_CYCLES_PER_WORD: u64 = 3 * 46;
+
+/// Longest a memory command is allowed to keep the probe busy, well inside the USB
+/// transport's timeout.
+const MEMORY_COMMAND_BUDGET_MS: u64 = 500;
 
 /// How often a command answered with WAIT is sent again, with a delay that doubles from
 /// 1 ms each time.
@@ -380,6 +395,21 @@ pub struct StLink<T> {
     /// Index, within the running batch, of a single access-port write that the probe has
     /// not yet confirmed.
     unconfirmed_write: Option<usize>,
+    /// SWD clock last set, in Hz; `None` until [`set_clock`](Probe::set_clock).
+    clock_hz: Option<u32>,
+}
+
+/// A run of `DRW` accesses that memory commands carry; see [`StLink::memory_run`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemoryRun {
+    apsel: u8,
+    csw: u32,
+    /// Address of the first word.
+    tar: u32,
+    reading: bool,
+    /// Operations of the batch the run takes, from its first `TAR` write to its last `DRW`
+    /// access.
+    len: usize,
 }
 
 impl<T: StLinkTransport> StLink<T> {
@@ -404,6 +434,7 @@ impl<T: StLinkTransport> StLink<T> {
             adiv6: false,
             aps: Box::new([ApState::default(); 256]),
             unconfirmed_write: None,
+            clock_hz: None,
         };
         link.version = link.read_version()?;
         if !link.version.is_supported() {
@@ -642,11 +673,16 @@ impl<T: StLinkTransport> StLink<T> {
         }
     }
 
-    /// If `ops` starts with a `TAR` write followed by `DRW` accesses that one memory
-    /// command can carry, returns the access port, its `CSW`, the address and the number of
-    /// `DRW` accesses.
-    fn memory_run(&self, ops: &[TransferOp]) -> Option<(u8, u32, u32, usize)> {
-        let (first, rest) = ops.split_first()?;
+    /// If `ops` starts with a `TAR` write followed by `DRW` accesses that memory commands
+    /// can carry (32-bit accesses with single auto-increment), returns that run.
+    ///
+    /// The run goes on through each later `TAR` write that points at the word after the
+    /// run so far and is followed by more `DRW` accesses in the same direction, which is
+    /// how a MEM-AP layer crosses a 1 KiB auto-increment boundary: the probe needs no
+    /// `TAR` write there (see [`MAX_MEMORY_BYTES`]), so the whole run can go in memory
+    /// commands of up to that size instead of one per 1 KiB.
+    fn memory_run(&self, ops: &[TransferOp]) -> Option<MemoryRun> {
+        let first = ops.first()?;
         if self.adiv6 || first.port != Port::Ap || self.ap_register(first.address) != AP_TAR {
             return None;
         }
@@ -659,37 +695,81 @@ impl<T: StLinkTransport> StLink<T> {
         if csw & 0x7 != 0b010 || (csw >> 4) & 0x3 != 0b01 || tar % 4 != 0 {
             return None;
         }
-        let reads = rest.first()?.is_read();
-        let count = rest
-            .iter()
-            .take_while(|op| {
-                op.port == Port::Ap
-                    && u16::from(op.address & 0xC) == AP_DRW
-                    && op.is_read() == reads
-            })
-            .count();
-        (count > 0).then_some((apsel, csw, tar, count))
+        let reading = ops.get(1)?.is_read();
+        let is_drw = |op: &TransferOp| {
+            op.port == Port::Ap && self.ap_register(op.address) == AP_DRW && op.is_read() == reading
+        };
+        let is_tar = |op: &TransferOp, value: u32| {
+            op.port == Port::Ap
+                && self.ap_register(op.address) == AP_TAR
+                && op.access == Access::Write(value)
+        };
+        let mut len = 1;
+        let mut next = tar;
+        loop {
+            let count = ops[len..].iter().take_while(|op| is_drw(op)).count();
+            if count == 0 {
+                break;
+            }
+            len += count;
+            let Some(after) = u32::try_from(4 * count)
+                .ok()
+                .and_then(|bytes| next.checked_add(bytes))
+            else {
+                break;
+            };
+            next = after;
+            match ops.get(len..len + 2) {
+                Some([t, d]) if is_tar(t, next) && is_drw(d) => len += 1,
+                _ => break,
+            }
+        }
+        (len > 1).then_some(MemoryRun {
+            apsel,
+            csw,
+            tar,
+            reading,
+            len,
+        })
     }
 
-    /// Runs `ops` (the `DRW` accesses of a run found by [`memory_run`](Self::memory_run))
-    /// as memory commands.
+    /// Bytes in one memory command: [`MAX_MEMORY_BYTES`], or less at a slow clock, so
+    /// that no command keeps the probe busy past [`MEMORY_COMMAND_BUDGET_MS`]; never less
+    /// than one 1 KiB block.
+    fn memory_command_bytes(&self) -> usize {
+        let Some(hz) = self.clock_hz else {
+            return MAX_MEMORY_BYTES;
+        };
+        let words = u64::from(hz) * MEMORY_COMMAND_BUDGET_MS / 1000 / MEMORY_CYCLES_PER_WORD;
+        let bytes = usize::try_from(4 * words).unwrap_or(MAX_MEMORY_BYTES);
+        bytes.clamp(1024, MAX_MEMORY_BYTES)
+    }
+
+    /// Runs `ops`, a run found by [`memory_run`](Self::memory_run), as memory commands.
+    ///
+    /// On failure, also returns how many of `ops` are done: those up to the first `DRW`
+    /// access of the command that failed. The first `TAR` write counts as done, since
+    /// every command carries the address.
     fn memory_command(
         &mut self,
-        apsel: u8,
-        csw: u32,
-        tar: u32,
+        run: MemoryRun,
         ops: &[TransferOp],
         reads: &mut Vec<u32>,
-    ) -> Answer<()> {
-        self.open_ap(apsel)?;
-        let csw_bytes = (csw >> 8).to_le_bytes();
-        let mut address = tar;
-        for chunk in ops.chunks(MAX_MEMORY_BYTES / 4) {
-            let len = (chunk.len() * 4) as u16;
+    ) -> std::result::Result<(), (usize, Failure)> {
+        // Where the DRW accesses are in `ops`; the TAR writes between them are carried by
+        // the commands' addresses.
+        let data: Vec<usize> = (1..ops.len())
+            .filter(|&i| self.ap_register(ops[i].address) == AP_DRW)
+            .collect();
+        self.open_ap(run.apsel).map_err(|e| (1, e))?;
+        let csw_bytes = (run.csw >> 8).to_le_bytes();
+        let mut address = run.tar;
+        for chunk in data.chunks(self.memory_command_bytes() / 4) {
+            let done = chunk[0];
+            let len = chunk.len() * 4;
             let [a0, a1, a2, a3] = address.to_le_bytes();
-            let [l0, l1] = len.to_le_bytes();
-            let reading = chunk[0].is_read();
-            let code = if reading {
+            let [l0, l1] = (len as u16).to_le_bytes();
+            let code = if run.reading {
                 cmd::READMEM_32BIT
             } else {
                 cmd::WRITEMEM_32BIT
@@ -703,35 +783,40 @@ impl<T: StLinkTransport> StLink<T> {
                 a3,
                 l0,
                 l1,
-                apsel,
+                run.apsel,
                 csw_bytes[0],
                 csw_bytes[1],
                 csw_bytes[2],
             ]);
-            if reading {
-                let mut data = vec![0u8; usize::from(len)];
-                self.transport.command(&command, &[], &mut data)?;
-                self.aps[usize::from(apsel)].csw_stale = true;
-                self.memory_status()?;
+            if run.reading {
+                let mut bytes = vec![0u8; len];
+                self.transport
+                    .command(&command, &[], &mut bytes)
+                    .map_err(|e| (done, e.into()))?;
+                self.aps[usize::from(run.apsel)].csw_stale = true;
+                self.memory_status().map_err(|e| (done, e))?;
                 reads.extend(
-                    data.as_chunks::<4>()
+                    bytes
+                        .as_chunks::<4>()
                         .0
                         .iter()
                         .map(|b| u32::from_le_bytes(*b)),
                 );
             } else {
-                let data: Vec<u8> = chunk
+                let bytes: Vec<u8> = chunk
                     .iter()
-                    .flat_map(|op| match op.access {
+                    .flat_map(|&i| match ops[i].access {
                         Access::Write(value) => value.to_le_bytes(),
                         Access::Read => [0; 4],
                     })
                     .collect();
-                self.transport.command(&command, &data, &mut [])?;
-                self.aps[usize::from(apsel)].csw_stale = true;
-                self.memory_status()?;
+                self.transport
+                    .command(&command, &bytes, &mut [])
+                    .map_err(|e| (done, e.into()))?;
+                self.aps[usize::from(run.apsel)].csw_stale = true;
+                self.memory_status().map_err(|e| (done, e))?;
             }
-            address = address.wrapping_add(u32::from(len));
+            address = address.wrapping_add(len as u32);
         }
         Ok(())
     }
@@ -746,14 +831,13 @@ impl<T: StLinkTransport> StLink<T> {
         while i < ops.len() {
             let op = ops[i];
             if op.port == Port::Ap
-                && let Some((apsel, csw, tar, count)) = self.memory_run(&ops[i..])
+                && let Some(run) = self.memory_run(&ops[i..])
             {
-                // The TAR write is part of the command, so a failure counts it as done.
-                self.memory_command(apsel, csw, tar, &ops[i + 1..i + 1 + count], reads)
-                    .map_err(|e| (i + 1, e))?;
-                // The memory command's status covers its writes.
+                self.memory_command(run, &ops[i..i + run.len], reads)
+                    .map_err(|(done, e)| (i + done, e))?;
+                // The memory commands' status covers their writes.
                 self.unconfirmed_write = None;
-                i += 1 + count;
+                i += run.len;
                 continue;
             }
             let value = match op.port {
@@ -832,6 +916,7 @@ impl<T: StLinkTransport> Probe for StLink<T> {
                 8,
             )
             .map_err(failed)?;
+            self.clock_hz = Some(chosen * 1000);
             Ok(chosen * 1000)
         } else {
             let offered: Vec<u32> = V2_SWD_CLOCKS.iter().map(|&(f, _)| f).collect();
@@ -843,6 +928,7 @@ impl<T: StLinkTransport> Probe for StLink<T> {
             let [d0, d1] = divisor.to_le_bytes();
             self.checked(&[cmd::DEBUG, cmd::SWD_SET_FREQ, d0, d1], &[], 2)
                 .map_err(failed)?;
+            self.clock_hz = Some(chosen * 1000);
             Ok(chosen * 1000)
         }
     }
@@ -1111,6 +1197,149 @@ mod tests {
                 cmd::GETLASTRWSTATUS2
             ]
         );
+    }
+
+    /// The memory commands sent since `before`: their code, address and length.
+    fn memory_commands(
+        dp: &mut DebugPort<StLink<StLinkSim<SimTarget>>>,
+        before: usize,
+    ) -> Vec<(u8, u32, u16)> {
+        dp.probe().transport().commands()[before..]
+            .iter()
+            .filter(|c| matches!(c[1], cmd::READMEM_32BIT | cmd::WRITEMEM_32BIT))
+            .map(|c| {
+                (
+                    c[1],
+                    u32::from_le_bytes([c[2], c[3], c[4], c[5]]),
+                    u16::from_le_bytes([c[6], c[7]]),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn runs_across_1kib_boundaries_share_a_memory_command() {
+        let mut dp = connected();
+        // 6 KiB from 512 bytes into a 1 KiB block: seven auto-increment runs.
+        let data: Vec<u32> = (0..1536u32).map(|i| i.wrapping_mul(0x0105_0709)).collect();
+        let before = dp.probe().transport().commands().len();
+        {
+            let mut mem = MemAp::new(&mut dp, ApAddress::V1(0));
+            mem.write_block_u32(0x2000_0200, &data).unwrap();
+            let mut back = vec![0; data.len()];
+            mem.read_block_u32(0x2000_0200, &mut back).unwrap();
+            assert_eq!(back, data);
+        }
+        assert_eq!(
+            memory_commands(&mut dp, before),
+            [
+                (cmd::WRITEMEM_32BIT, 0x2000_0200, 6144),
+                (cmd::READMEM_32BIT, 0x2000_0200, 6144)
+            ]
+        );
+        // Each word landed where it belongs, across every boundary.
+        let sim = dp.probe().transport().probe();
+        assert_eq!(sim.peek(0x2000_0400), data[128]);
+        assert_eq!(sim.peek(0x2000_19FC), data[1535]);
+    }
+
+    #[test]
+    fn memory_commands_stop_at_the_probe_buffer() {
+        let mut dp = connected();
+        let before = dp.probe().transport().commands().len();
+        let mut back = vec![0; 3584];
+        MemAp::new(&mut dp, ApAddress::V1(0))
+            .read_block_u32(0x2000_0000, &mut back)
+            .unwrap();
+        assert_eq!(
+            memory_commands(&mut dp, before),
+            [
+                (cmd::READMEM_32BIT, 0x2000_0000, 6144),
+                (cmd::READMEM_32BIT, 0x2000_1800, 6144),
+                (cmd::READMEM_32BIT, 0x2000_3000, 2048)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slow_clock_makes_memory_commands_shorter() {
+        let mut dp = connected();
+        assert_eq!(dp.probe().set_clock(200_000).unwrap(), 200_000);
+        let before = dp.probe().transport().commands().len();
+        let data: Vec<u32> = (0..1536u32).map(|i| i ^ 0x3C3C_0000).collect();
+        {
+            let mut mem = MemAp::new(&mut dp, ApAddress::V1(0));
+            mem.write_block_u32(0x2000_0000, &data).unwrap();
+            let mut back = vec![0; data.len()];
+            mem.read_block_u32(0x2000_0000, &mut back).unwrap();
+            assert_eq!(back, data);
+        }
+        // Half a second at 200 kHz is 724 words at 138 cycles each.
+        let lengths: Vec<u16> = memory_commands(&mut dp, before)
+            .iter()
+            .map(|&(_, _, len)| len)
+            .collect();
+        assert_eq!(lengths, [2896, 2896, 352, 2896, 2896, 352]);
+        // Never less than a 1 KiB block, however slow.
+        assert_eq!(dp.probe().set_clock(5_000).unwrap(), 5_000);
+        assert_eq!(dp.probe().memory_command_bytes(), 1024);
+    }
+
+    #[test]
+    fn runs_that_do_not_continue_get_their_own_commands() {
+        let mut dp = connected();
+        let ap = ApAddress::V1(0);
+        let words = |tar: u32, n: usize| {
+            std::iter::once(crate::adi::ApOp::write(0x4, tar))
+                .chain(std::iter::repeat_n(crate::adi::ApOp::read(0xC), n))
+        };
+        // 32-bit accesses with auto-increment.
+        dp.write_ap(ap, 0x0, 0x2300_0012).unwrap();
+        let before = dp.probe().transport().commands().len();
+        // A gap between the runs, then a run that goes back to an earlier address.
+        let ops: Vec<_> = words(0x2000_0000, 4)
+            .chain(words(0x2000_0020, 4))
+            .chain(words(0x2000_0000, 2))
+            .collect();
+        let mut reads = Vec::new();
+        dp.transfer_ap(ap, &ops, &mut reads).unwrap();
+        assert_eq!(reads.len(), 10);
+        assert_eq!(
+            memory_commands(&mut dp, before),
+            [
+                (cmd::READMEM_32BIT, 0x2000_0000, 16),
+                (cmd::READMEM_32BIT, 0x2000_0020, 16),
+                (cmd::READMEM_32BIT, 0x2000_0000, 8)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_emulated_probe_refuses_more_than_its_buffer() {
+        let mut dp = connected();
+        // Open the access port and set CSW through an ordinary read.
+        MemAp::new(&mut dp, ApAddress::V1(0))
+            .read_u32(0x2000_0000)
+            .unwrap();
+        let mut answer = vec![0u8; sim::MEMORY_BUFFER + 4];
+        let len = (sim::MEMORY_BUFFER as u16 + 4).to_le_bytes();
+        let command = block(&[
+            cmd::DEBUG,
+            cmd::READMEM_32BIT,
+            0x00,
+            0x00,
+            0x00,
+            0x20,
+            len[0],
+            len[1],
+            0,
+            0x00,
+            0x00,
+            0x23,
+        ]);
+        let link = dp.probe();
+        link.transport.command(&command, &[], &mut answer).unwrap();
+        assert!(link.memory_status().is_err());
     }
 
     #[test]

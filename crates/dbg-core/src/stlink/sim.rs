@@ -5,9 +5,10 @@
 //! [`StLinkSim`] answers the commands [`StLink`](super::StLink) sends the way an STLINK-V3
 //! (or, with [`StLinkSim::with_version`], an older ST-LINK) does: it enters and leaves SWD
 //! mode, writes `SELECT` itself for each register command, opens access ports with
-//! `INIT_AP` and refuses access ports that are not open, runs memory commands as `CSW`,
-//! `TAR` and `DRW` transfers, and keeps the status of the last memory command for
-//! `GETLASTRWSTATUS2`. Every command block it receives is kept, in order, for tests that
+//! `INIT_AP` and refuses access ports that are not open, runs memory commands of up to
+//! [`MEMORY_BUFFER`] bytes as `CSW`, `TAR` and `DRW` transfers, writing `TAR` again at
+//! each 1 KiB boundary so that a command may cross one, and keeps the status of the last
+//! memory command for `GETLASTRWSTATUS2`. Every command block it receives is kept, in order, for tests that
 //! count round trips.
 
 use std::collections::BTreeSet;
@@ -16,6 +17,9 @@ use dbg_proto::{Ack, TransferOp, Wire};
 
 use super::{StLinkTransport, cmd, mode, status};
 use crate::{Error, Probe, Result};
+
+/// Most bytes one 32-bit memory command moves: the probe's buffer.
+pub const MEMORY_BUFFER: usize = 6144;
 
 /// SWD clocks an STLINK-V3 offers, in kHz.
 const V3_CLOCKS: &[u32] = &[24_000, 8_000, 3_300, 1_000, 200, 50, 5];
@@ -148,25 +152,35 @@ impl<P: Probe> StLinkSim<P> {
             self.last_memory_status = status::BAD_AP_ERROR;
             return;
         }
+        if len > MEMORY_BUFFER {
+            // More than the probe's buffer holds.
+            self.last_memory_status = status::SWD_AP_ERROR;
+            return;
+        }
         let reading = block[1] == cmd::READMEM_32BIT;
         let mut ops = vec![
             TransferOp::dp_write(0x8, u32::from(apsel) << 24 | self.dp_bank),
             // 32-bit accesses, single auto-increment.
             TransferOp::ap_write(0x0, (csw_high << 8) | 0x12),
-            TransferOp::ap_write(0x4, address),
         ];
         for i in 0..len / 4 {
+            let at = address.wrapping_add(4 * i as u32);
+            // TAR first, and again at each 1 KiB boundary, where a MEM-AP's auto-increment
+            // may stop carrying: commands may cross boundaries in SWD mode.
+            if i == 0 || at.is_multiple_of(0x400) {
+                ops.push(TransferOp::ap_write(0x4, at));
+            }
             ops.push(if reading {
                 TransferOp::ap_read(0xC)
             } else {
-                let at = 4 * i;
+                let offset = 4 * i;
                 TransferOp::ap_write(
                     0xC,
                     u32::from_le_bytes([
-                        data_out[at],
-                        data_out[at + 1],
-                        data_out[at + 2],
-                        data_out[at + 3],
+                        data_out[offset],
+                        data_out[offset + 1],
+                        data_out[offset + 2],
+                        data_out[offset + 3],
                     ]),
                 )
             });
