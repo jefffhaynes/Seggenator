@@ -18,9 +18,14 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// How many of the last lines `dbg app` printed go into the error message.
 const TAIL_LINES: usize = 12;
+
+/// How long, after `dbg app` exits, the launcher waits for the rest of its output.
+const DRAIN_TIME: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     let log_path = state_dir().join("app.log");
@@ -54,24 +59,37 @@ fn main() -> ExitCode {
         }
     };
 
-    // `dbg app` prints its progress and errors on stderr. Every line goes to the log; the
-    // last few are kept for the error message. The debug server it may start logs to a file
-    // of its own, so this pipe closes when `dbg app` exits.
+    // `dbg app` prints its progress and errors on stderr. A thread copies every line to the
+    // log as it comes and passes it on, so that the last few can go into the error
+    // message. The launcher waits for `dbg app` itself rather than for the end of the
+    // pipe: a program `dbg app` started that holds on to the pipe's write end (such as a
+    // browser it opened, or on Windows any child that inherited the handle) would keep the
+    // pipe open long after `dbg app` exits. Once it has exited, what is still in the pipe
+    // has a moment to arrive.
+    let (lines_tx, lines_rx) = mpsc::channel::<String>();
+    let _reader = child.stderr.take().map(move |stderr| {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(file) = log.as_mut() {
+                    let _ = writeln!(file, "{line}");
+                }
+                eprintln!("{line}");
+                let _ = lines_tx.send(line);
+            }
+        })
+    });
+    let status = child.wait();
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
-    if let Some(stderr) = child.stderr.take() {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Some(file) = log.as_mut() {
-                let _ = writeln!(file, "{line}");
-            }
-            eprintln!("{line}");
-            if tail.len() == TAIL_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(line);
+    let deadline = Instant::now() + DRAIN_TIME;
+    // Ends when the pipe closes (the reader thread drops the sender) or at the deadline.
+    while let Ok(line) = lines_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if tail.len() == TAIL_LINES {
+            tail.pop_front();
         }
+        tail.push_back(line);
     }
 
-    match child.wait() {
+    match status {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         // No exit code means a signal stopped it, such as at logout: nothing to report.
         Ok(status) if status.code().is_none() => ExitCode::FAILURE,
