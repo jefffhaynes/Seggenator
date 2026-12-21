@@ -22,6 +22,9 @@
 //! - [`jtag`]: IEEE 1149.1 JTAG on the host: the TAP state machine, instruction and data
 //!   scans built on a probe's raw JTAG cycles ([`Probe::jtag_sequence`]), and discovery
 //!   of the devices on a scan chain. Other architectures' debug transports build on it.
+//! - [`riscv`]: RISC-V external debug: the Debug Module Interface over a JTAG DTM or
+//!   memory-mapped registers, and run control, registers, memory and triggers of the
+//!   harts behind a Debug Module.
 //! - [`adi`]: the Arm Debug Interface. [`DebugPort`](adi::DebugPort) handles the SWD
 //!   connect sequence, debug-port registers, power-up and `SELECT` banking for ADIv5 and
 //!   ADIv6; [`MemAp`](adi::MemAp) gives memory access through a MEM-AP.
@@ -52,6 +55,7 @@ pub mod jtag;
 pub mod memory;
 pub mod probe;
 pub mod recording;
+pub mod riscv;
 pub mod sim;
 pub mod stlink;
 pub mod swd;

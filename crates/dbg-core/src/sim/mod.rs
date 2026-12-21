@@ -39,7 +39,8 @@
 //! firmware, so that [`ProtocolProbe`](crate::ProtocolProbe) can be tested end to end.
 //!
 //! [`jtag::SimChain`] is a JTAG scan chain of simulated devices behind the [`Probe`]
-//! trait, for the host's JTAG layer.
+//! trait, for the host's JTAG layer. [`riscv::SimDtm`] is a RISC-V JTAG Debug Transport
+//! Module for such a chain, with a [`riscv::SimDebugModule`] and its harts behind it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -56,6 +57,7 @@ use crate::{Error, Result};
 
 pub mod chips;
 pub mod jtag;
+pub mod riscv;
 mod thumb;
 
 use chips::CoreConfig;

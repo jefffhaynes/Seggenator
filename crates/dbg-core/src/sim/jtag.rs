@@ -58,6 +58,10 @@ pub trait SimTap: fmt::Debug + Send {
 
     /// Test-Logic-Reset.
     fn reset(&mut self) {}
+
+    /// One TCK cycle in Run-Test/Idle, the time a device gets to act on an update before
+    /// the next scan.
+    fn idle(&mut self) {}
 }
 
 /// A device with BYPASS, an IDCODE register if it has an IDCODE, and optionally a
@@ -228,6 +232,11 @@ impl SimChain {
         self.cycles += 1;
         let mut tdo = true;
         match self.state {
+            TapState::RunTestIdle => {
+                for tap in &mut self.taps {
+                    tap.idle();
+                }
+            }
             TapState::CaptureIr => {
                 for (tap, shift) in self.taps.iter().zip(&mut self.shift) {
                     let value = tap.capture_ir();

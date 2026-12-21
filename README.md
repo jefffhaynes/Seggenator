@@ -461,7 +461,7 @@ What the project covers, as of 20 December 2026, for 46 reasons people reach for
 
 | Scenario | Hardware | Software |
 |---|---|---|
-| RISC-V and Espressif over JTAG | Yes | Planned |
+| RISC-V and Espressif over JTAG | Yes | Partly |
 | Arm over JTAG with several TAPs in the chain | Yes | Partly |
 | Cortex-A and Cortex-R | Yes | Gap |
 | FPGA configuration and boundary scan (SVF) | Yes | Gap |
