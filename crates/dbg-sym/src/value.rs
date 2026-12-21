@@ -60,7 +60,8 @@ impl Data {
             }
             Loc::Register(r) => {
                 let value = regs.and_then(|regs| regs.dwarf(*r)).ok_or_else(|| {
-                    format!("{} is not known in this frame", Registers::dwarf_name(*r))
+                    let arch = regs.map_or(Default::default(), |g| g.arch);
+                    format!("{} is not known in this frame", arch.dwarf_name(*r))
                 })?;
                 let mut bytes = value.to_le_bytes().to_vec();
                 bytes.resize(size.max(1) as usize, 0);

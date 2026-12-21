@@ -279,7 +279,6 @@ pub(crate) async fn backtrace(
     if !ses.is_halted(core) {
         return Err(ses.must_halt(core, "a backtrace"));
     }
-    crate::symbolic::require_unwindable(&ses, core)?;
     let image = ses.require_image("a backtrace")?;
     let max = p.max_frames.clamp(1, 64) as usize;
     let (frames, unwound) = crate::symbolic::backtrace(&ses, &image, core, max, p.locals).await?;

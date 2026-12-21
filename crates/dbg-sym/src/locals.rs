@@ -5,9 +5,10 @@ use serde_json::Value;
 
 use crate::eval::{self, FrameInputs, Loc};
 use crate::index::{DieRef, Index};
+use crate::regs::Arch;
 use crate::types::{self, TyRef};
 use crate::value::{Data, Decoder, Limits};
-use crate::{Frame, Memory, R, Registers, Symbols};
+use crate::{Frame, Memory, R, Symbols};
 
 /// One source-level frame at an address: the function executing there and its line. A
 /// call the compiler inlined gives a frame of its own, marked `inlined`, in front of the
@@ -302,7 +303,7 @@ impl Symbols {
         vars.into_iter()
             .map(|v| {
                 let type_name = types::name(&self.index, &v.ty);
-                let location = describe(&v.loc);
+                let location = describe(&v.loc, self.index.arch);
                 let value = match Data::fetch(
                     mem,
                     &v.loc,
@@ -335,11 +336,11 @@ impl Symbols {
     }
 }
 
-/// A location in words: an address, a register, or `computed`.
-pub(crate) fn describe(loc: &Loc) -> Option<String> {
+/// A location in words: an address, a register of an `arch` core, or `computed`.
+pub(crate) fn describe(loc: &Loc, arch: Arch) -> Option<String> {
     match loc {
         Loc::Memory(a) => Some(format!("{a:#010x}")),
-        Loc::Register(r) => Some(Registers::dwarf_name(*r)),
+        Loc::Register(r) => Some(arch.dwarf_name(*r)),
         Loc::Value(_) => Some("computed".into()),
         Loc::Unavailable(_) => None,
     }

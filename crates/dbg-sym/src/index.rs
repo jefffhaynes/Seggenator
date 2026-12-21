@@ -9,6 +9,7 @@ use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 use crate::R;
 use crate::error::{Error, Result};
 use crate::lines::{Row, Sequence};
+use crate::regs::Arch;
 
 /// A debugging information entry: which unit, and where in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,6 +82,8 @@ pub(crate) struct Index {
     pub segments: Vec<Segment>,
     pub entry: u64,
     pub has_debug_info: bool,
+    /// The register set of the cores the image is built for.
+    pub arch: Arch,
 }
 
 /// Addresses lld writes for code that the linker discarded.
@@ -117,7 +120,13 @@ impl Index {
             frame
         });
 
+        let arch = match file.architecture() {
+            object::Architecture::Riscv32 => Arch::RiscV32,
+            object::Architecture::Riscv64 => Arch::RiscV64,
+            _ => Arch::CortexM,
+        };
         let mut index = Index {
+            arch,
             data: data.clone(),
             dwarf,
             units: Vec::new(),

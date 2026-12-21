@@ -47,9 +47,9 @@ impl Snapshot {
             s.poke(hex(&region["address"]), &data);
         }
         for (name, value) in json["registers"].as_object().unwrap() {
-            s.regs.set(name, hex(value) as u32);
+            s.regs.set(name, hex(value));
         }
-        s.regs.msp = s.regs.sp();
+        s.regs.msp = s.regs.sp().map(|sp| sp as u32);
         s.regs.psp = Some(0);
         s
     }
@@ -385,19 +385,16 @@ fn exception_frames_unwind_to_the_faulting_code() {
         r.core[3].unwrap(),
         r.core[12].unwrap(),
         r.core[14].unwrap(),
-        r.pc().unwrap(),
+        r.core[15].unwrap(),
         r.xpsr.unwrap(),
     ];
     let bytes: Vec<u8> = stacked.iter().flat_map(|w| w.to_le_bytes()).collect();
-    mem.poke(u64::from(sp), &bytes);
+    mem.poke(sp, &bytes);
     let mut regs = r.clone();
     regs.set("sp", sp);
     regs.set("msp", sp);
     regs.set("lr", 0xFFFF_FFF9);
-    regs.set(
-        "pc",
-        s.functions_named("HardFault_Handler")[0].address as u32,
-    );
+    regs.set("pc", s.functions_named("HardFault_Handler")[0].address);
     regs.set("xpsr", (1 << 24) | 3);
 
     let unwound = s.unwind(&regs, &mut mem, 0);

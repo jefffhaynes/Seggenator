@@ -60,7 +60,7 @@ pub(crate) fn evaluate(
                     None => {
                         return Loc::Unavailable(format!(
                             "{} is not known in this frame",
-                            Registers::dwarf_name(register.0)
+                            index.arch.dwarf_name(register.0)
                         ));
                     }
                 }
