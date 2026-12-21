@@ -335,8 +335,11 @@ GDB's calls are a person's when `dbg gdb` runs at a terminal, and an app's other
 (`--as`). While GDB holds control, agents can still read memory, variables and RTT, but
 their run-control calls are refused; a person in the app can take control from an app's
 GDB at any time, and GDB says so in its console. Detaching, or closing GDB, takes GDB's
-breakpoints and watchpoints off the target and releases control. One GDB connects at a
-time, to core 0 of the session.
+breakpoints and watchpoints off the target and releases control. A detach lets the core
+run, and so does a connection that drops while GDB holds control, as when an IDE's Stop
+button ends the session, so the firmware is not left halted with no debugger attached;
+after GDB's `kill`, the core stays halted. One GDB connects at a time, to core 0 of the
+session.
 
 ### The app
 
