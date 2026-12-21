@@ -37,6 +37,9 @@
 //!
 //! [`FrameLoopback`] wraps any [`Probe`] in the wire protocol, playing the part of probe
 //! firmware, so that [`ProtocolProbe`](crate::ProtocolProbe) can be tested end to end.
+//!
+//! [`jtag::SimChain`] is a JTAG scan chain of simulated devices behind the [`Probe`]
+//! trait, for the host's JTAG layer.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -52,6 +55,7 @@ use crate::probe::{Probe, Transport};
 use crate::{Error, Result};
 
 pub mod chips;
+pub mod jtag;
 mod thumb;
 
 use chips::CoreConfig;

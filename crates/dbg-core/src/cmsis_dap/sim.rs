@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use dbg_proto::{Ack, Port, TransferOp, Wire};
 
 use super::{DapTransport, id, info};
+use crate::jtag::JtagRun;
 use crate::{Error, Probe, Result};
 
 /// A software CMSIS-DAP probe. See the [module docs](self).
@@ -65,7 +66,8 @@ impl<P: Probe> DapSim<P> {
         let payload: Vec<u8> = match which {
             info::PACKET_SIZE => self.packet_size.to_le_bytes().to_vec(),
             info::PACKET_COUNT => vec![self.packet_count],
-            info::CAPABILITIES => vec![0x01],
+            // SWD and JTAG.
+            info::CAPABILITIES => vec![0x03],
             info::PROTOCOL_VERSION => b"2.1.1".to_vec(),
             info::FIRMWARE_VERSION => b"0.1.0".to_vec(),
             info::PRODUCT => b"Simulated CMSIS-DAP".to_vec(),
@@ -115,6 +117,48 @@ impl<P: Probe> DapSim<P> {
             let _ = self.probe.write_targetsel(targetsel);
         }
         response
+    }
+
+    /// `DAP_JTAG_Sequence`, carried out on the inner probe's
+    /// [`jtag_sequence`](Probe::jtag_sequence).
+    fn jtag_sequence(&mut self, packet: &[u8]) -> Vec<u8> {
+        let failed = vec![id::JTAG_SEQUENCE, 0xFF];
+        let count = usize::from(*packet.get(1).unwrap_or(&0));
+        let mut at = 2;
+        let mut runs = Vec::with_capacity(count);
+        for _ in 0..count {
+            let Some(&info) = packet.get(at) else {
+                return failed;
+            };
+            at += 1;
+            let cycles = match usize::from(info & 0x3F) {
+                0 => 64,
+                n => n,
+            };
+            let bytes = cycles.div_ceil(8);
+            let Some(tdi) = packet.get(at..at + bytes) else {
+                return failed;
+            };
+            at += bytes;
+            runs.push(JtagRun::shift(
+                cycles,
+                info & 0x40 != 0,
+                tdi.to_vec(),
+                info & 0x80 != 0,
+            ));
+        }
+        match self.probe.jtag_sequence(&runs) {
+            Ok(tdo) => {
+                let mut response = vec![id::JTAG_SEQUENCE, 0x00];
+                for (run, data) in runs.iter().zip(tdo) {
+                    if run.capture {
+                        response.extend(data);
+                    }
+                }
+                response
+            }
+            Err(_) => failed,
+        }
     }
 
     fn transfer(&mut self, packet: &[u8]) -> Vec<u8> {
@@ -194,6 +238,7 @@ impl<P: Probe> DapSim<P> {
             id::DISCONNECT => Self::status(command, self.probe.disconnect()),
             id::TRANSFER => self.transfer(packet),
             id::SWD_SEQUENCE => self.swd_sequence(packet),
+            id::JTAG_SEQUENCE => self.jtag_sequence(packet),
             id::SWJ_CLOCK => {
                 let hz = packet
                     .get(1..5)

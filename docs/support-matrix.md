@@ -51,12 +51,12 @@ This is where people reach for a J-Link to rescue a board. Connect under reset w
 
 ## Other architectures and raw JTAG
 
-The probe firmware has a JTAG engine with raw sequences and scan chains of up to 8 devices, served through CMSIS-DAP, so OpenOCD can drive it. Our host core speaks SWD to Arm cores only.
+The probe firmware has a JTAG engine with raw sequences and scan chains of up to 8 devices, served through CMSIS-DAP, so OpenOCD can drive it. Our host core debugs Arm cores over SWD. Its JTAG layer (`dbg_core::jtag`) drives raw JTAG through any CMSIS-DAP probe, probe-hs included, and through a J-Link: it walks the TAP state machine, batches scans into one round trip, finds every TAP in a chain with its IDCODE and instruction length, and reaches one TAP with the others in BYPASS. Debug drivers that use it come next.
 
 | Scenario | Hardware | Software | What it takes |
 |---|---|---|---|
-| RISC-V and Espressif chips over JTAG: GD32VF103, SiFive cores, PolarFire SoC, ESP32 and ESP32-C3 or C6 when JTAG is on pins | Yes | Planned | The RISC-V debug spec comes after Cortex-M in the engine's plan. Until then OpenOCD can drive these chips through the firmware's CMSIS-DAP JTAG. Xtensa needs its own driver and isn't planned. |
-| Arm over JTAG on chips with more than one TAP in the chain, such as STM32's boundary-scan TAP ahead of the Cortex-M debug port | Yes | Partly | The firmware sets up chains of up to 8 TAPs through CMSIS-DAP's JTAG_Configure, which OpenOCD and pyOCD use. Our host connects over SWD only and doesn't configure a chain. |
+| RISC-V and Espressif chips over JTAG: GD32VF103, SiFive cores, PolarFire SoC, ESP32 and ESP32-C3 or C6 when JTAG is on pins | Yes | Planned | The RISC-V debug spec comes next in the engine's plan, on top of the host's JTAG layer, which already finds the debug transport's TAP. Until then OpenOCD can drive these chips through the firmware's CMSIS-DAP JTAG. Xtensa needs its own driver and isn't planned. |
+| Arm over JTAG on chips with more than one TAP in the chain, such as STM32's boundary-scan TAP ahead of the Cortex-M debug port | Yes | Partly | The firmware sets up chains of up to 8 TAPs through CMSIS-DAP's JTAG_Configure, which OpenOCD and pyOCD use. Our host's JTAG layer finds the chain and reaches the debug port with the boundary-scan TAP in BYPASS, but the JTAG-DP itself isn't driven yet, so the host still connects to Arm cores over SWD. |
 | Cortex-A and Cortex-R: STM32MP1, i.MX 8, Zynq, the Cortex-R5 cores in TI's AM62x | Yes | Gap | The core library is Cortex-M only. Needs Armv7-A/R and Armv8-A debug through the APB-AP, including AArch64. Large. |
 | FPGA configuration and boundary-scan board tests from SVF or XSVF files | Yes | Gap | No SVF player of our own. OpenOCD's svf command can drive the firmware's raw JTAG through CMSIS-DAP. |
 | Legacy ARM7 and ARM9 chips that need adaptive clocking | No | Gap | RTCK isn't wired on the 20-pin or the adapter, and no MCU pin is free for it. Low priority. |
