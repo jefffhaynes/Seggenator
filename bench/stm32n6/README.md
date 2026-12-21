@@ -101,4 +101,7 @@ fresh profile, and the test in `vscode/` starts the configuration a person would
 
 It checks that the launch stops at `main`, watches, the variables view and memory reads,
 a line breakpoint, pause and continue, step over, Cortex-Debug's reset button and stopping
-the session, and logs every debug adapter message to `logs/vscode-<time>.log`.
+the session, and logs every debug adapter message to `logs/vscode-<time>.log`. On the DK
+with VS Code 1.151.1, Cortex-Debug 1.12.1 and GDB 13.2, all eight checks pass. Stopping
+the session leaves the core halted, since Cortex-Debug drops the connection rather than
+detaching; the script resumes it and checks that the firmware runs.
