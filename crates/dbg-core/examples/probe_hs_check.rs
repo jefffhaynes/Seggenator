@@ -28,7 +28,8 @@ use dbg_core::proto::{TransferOp, Wire};
 use dbg_core::usb_dap::UsbDap;
 use dbg_core::{Probe, Result};
 
-/// pid.codes test IDs that probe-hs's firmware and bootloader enumerate with.
+/// The pid.codes test IDs that probe-hs's application enumerates with. (Its bootloader is
+/// `1209:0002`, which dfu-util talks to.)
 const VID: u16 = 0x1209;
 const PID: u16 = 0x0001;
 

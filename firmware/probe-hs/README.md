@@ -114,7 +114,8 @@ devices, IDCODE reads and raw sequences are implemented.
 
 ### Host interfaces
 
-One USB high-speed composite device (pid.codes test IDs `1209:0001`, to be replaced before boards leave the lab):
+One USB high-speed composite device (pid.codes test IDs `1209:0001`, to be replaced before boards leave the lab; the
+bootloader enumerates as `1209:0002`):
 
 | Function | Notes |
 |---|---|

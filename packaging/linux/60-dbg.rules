@@ -38,6 +38,8 @@ ATTR{idVendor}=="0483", ATTR{idProduct}=="3757", MODE="0660", GROUP="plugdev", T
 ATTR{idVendor}=="2e8a", ATTR{idProduct}=="000c", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 ATTR{idVendor}=="0d28", ATTR{idProduct}=="0204", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 ATTR{idVendor}=="1209", ATTR{idProduct}=="0001", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# The project's probe boards' USB DFU bootloader, for dfu-util.
+ATTR{idVendor}=="1209", ATTR{idProduct}=="0002", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
 # SEGGER J-Link, every model.
 ATTR{idVendor}=="1366", MODE="0660", GROUP="plugdev", TAG+="uaccess"

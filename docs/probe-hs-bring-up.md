@@ -114,7 +114,7 @@ wlink flash --address 0x08000000 probe-hs-boot.bin
 With only the bootloader in flash, it finds no application and stays in USB DFU mode:
 
 - [ ] **D1, the blue LED, is on steadily.**
-- [ ] **It enumerates as `1209:0001` "probe-hs bootloader"**, at high speed. On Linux, `lsusb -d 1209:0001` lists it
+- [ ] **It enumerates as `1209:0002` "probe-hs bootloader"**, at high speed. On Linux, `lsusb -d 1209:0002` lists it
   and `lsusb -t` shows its port at `480M`; `dfu-util -l` lists a DFU interface. On Windows, it appears in Device
   Manager (dfu-util needs a driver there; see [Known gaps](#known-gaps)).
 - If D1 is on but nothing enumerates, suspect USB: the D+/D- routing, the ESD array U2, or the 12 MHz crystal (the
@@ -125,11 +125,15 @@ With only the bootloader in flash, it finds no application and stays in USB DFU 
 Through the bootloader, which tests it too. From the Pi, with the probe plugged into it:
 
 ```sh
-sudo dfu-util -d 1209:0001 -D probe-hs.bin
+sudo dfu-util -d 1209:0002 -D probe-hs.bin
 ```
 
 - [ ] **dfu-util finishes without errors.** The bootloader then stays in DFU mode: **unplug the probe and plug it in
   again** to start the application (see [Known gaps](#known-gaps)).
+- If, once the application is on, the probe keeps dropping off USB and coming back every second or so, the application
+  is panicking during start-up: its panic handler resets the chip, which starts it again. **Hold BOOT while plugging
+  the probe in**, and the bootloader stays in DFU mode instead of starting it; then load a fixed image. On Linux,
+  `dmesg -w` shows each re-enumeration.
 
 If the DFU download fails, put the application on through the pads instead, and come back to DFU later:
 `./flash.sh -w probe-hs.bin 0x08008000 -b`, or `wlink flash --address 0x08008000 probe-hs.bin`.
@@ -153,11 +157,12 @@ After the replug the bootloader sees a valid application and starts it.
   that it runs. D2 is off: target power is off.
 - [ ] **Our tools see it.** `dbg list --probes` shows it among the debug probes, and `dbg call probe.list` lists it as
   `probe:hs-<serial>` with kind `cmsis-dap`.
-- [ ] **Linux only: access without sudo.** No udev rule ships yet. This one gives the logged-in user access to
-  both the application and the bootloader:
+- [ ] **Linux only: access without sudo.** dbg's udev rules (`packaging/linux/60-dbg.rules`, which the .deb, .rpm and
+  `install.sh` install) cover both the application and the bootloader. On a machine without dbg installed, such as
+  the Pi, this one does the same for the logged-in user:
 
   ```sh
-  echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="0001", MODE="0660", TAG+="uaccess"' \
+  echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="000[12]", MODE="0660", TAG+="uaccess"' \
     | sudo tee /etc/udev/rules.d/70-probe-hs.rules
   sudo udevadm control --reload-rules && sudo udevadm trigger
   ```
@@ -277,7 +282,7 @@ Nothing on the target headers yet.
   -c shutdown` should report one TAP with an Arm IDCODE.
 - **Other hosts.** `pyocd list` and OpenOCD's `cmsis-dap` driver should recognise it as a CMSIS-DAP v2 probe by its
   product string, with no configuration.
-- **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0001 -D probe-hs.bin`, then unplug and
+- **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0002 -D probe-hs.bin`, then unplug and
   replug: the new image runs.
 - **The interlock.** With target power on and a bench supply limited to 20 mA, raise VTREF to 5 V: Q5 turns the FETs
   off and the firmware drops `TPWR_EN` within about 10 ms, so D2 goes out.
@@ -290,18 +295,18 @@ What the firmware and tools don't do yet, which shows up during bring-up:
   declares itself manifestation-tolerant, and a USB reset in that state doesn't restart it (embassy-usb's DFU class
   restarts only from the manifest states). `dfu-util -R` doesn't help.
 - **On Windows, dfu-util has no driver for the bootloader**, nor for the application's DFU runtime interface: neither
-  carries WinUSB descriptors yet. Bind WinUSB to "probe-hs bootloader" once with [Zadig](https://zadig.akeo.ie/), or
-  do DFU updates from Linux or the Pi. `probe-hs-check bootloader` enters the bootloader on any system, because it
+  carries WinUSB descriptors yet. Bind WinUSB to "probe-hs bootloader" (`1209:0002`) once with
+  [Zadig](https://zadig.akeo.ie/), or do DFU updates from Linux or the Pi. The bootloader has a product ID of its own,
+  so that binding leaves the application's drivers alone. `probe-hs-check bootloader` enters the bootloader on any system, because it
   goes through the CMSIS-DAP interface.
-- **No udev rule ships** for Linux; step 4 has one.
 - **The bootloader isn't write-protected** (the option bytes aren't set yet), so a wrong address in `flash.sh` or
   `wlink` can overwrite it; the test pads always recover the board.
 - **dbg doesn't read probe-hs's voltages or switch its target power**: `probe.list` shows no VTREF for it, and there
   is no power call. `probe-hs-check` does both until dbg-proto and the host learn the vendor commands.
 - **The SWD sampling point** chosen with vendor command `0x83` lasts until the next `DAP_Connect` or `DAP_SWJ_Clock`,
   which go back to the default for the clock.
-- **The bootloader and the application share the test USB IDs** `1209:0001`, which must be replaced by an allocated
-  pair before boards leave the lab.
+- **The application (`1209:0001`) and the bootloader (`1209:0002`) use pid.codes test IDs**, which anyone may use
+  while testing but which aren't unique. They must be replaced by an allocated pair before boards leave the lab.
 
 ## Record for each board
 
