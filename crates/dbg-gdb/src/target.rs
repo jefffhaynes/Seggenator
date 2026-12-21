@@ -8,7 +8,8 @@ use dbg_api::methods::chip::{ChipDetail, CoreInfo};
 pub(crate) struct Reg {
     /// GDB's name for it.
     pub name: String,
-    /// Width in bits: 32, or 64 for the double-precision `d` registers.
+    /// Width in bits: 32, or 64 for the double-precision `d` registers of a Cortex-M and
+    /// for every register of an RV64 hart.
     pub bits: u32,
     /// The debug API's registers that hold it, least significant first: one, or the two
     /// single-precision halves of a `d` register.
@@ -21,6 +22,29 @@ pub(crate) struct Reg {
 impl Reg {
     pub fn bytes(&self) -> usize {
         (self.bits / 8) as usize
+    }
+
+    /// Bytes of each of the debug API's registers in [`api`](Self::api).
+    pub fn api_bytes(&self) -> usize {
+        self.bytes() / self.api.len().max(1)
+    }
+}
+
+/// GDB's names for the RISC-V integer registers `x0` to `x31`: their ABI names, which
+/// the debug API takes too.
+const RISCV_GPRS: [&str; 32] = [
+    "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
+    "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4",
+    "t5", "t6",
+];
+
+/// The register width of a RISC-V hart, from its architecture as chip.info names it
+/// (`rv32` or `rv64`); `None` for any other core.
+fn riscv_xlen(arch: &str) -> Option<u32> {
+    match arch {
+        "rv32" => Some(32),
+        "rv64" => Some(64),
+        _ => None,
     }
 }
 
@@ -35,22 +59,39 @@ pub(crate) struct Target {
     pub regs: Vec<Reg>,
     /// The target description, `target.xml`.
     pub description: String,
-    /// The memory map.
-    pub memory_map: String,
+    /// The memory map, or `None` when nothing about the memory is known. GDB refuses
+    /// addresses outside a map it is given, so an empty one would shut it out of memory.
+    pub memory_map: Option<String>,
 }
 
 impl Target {
     /// The target behind `chip`, serving the core with index `core`.
     pub fn new(chip: &ChipDetail, core: u8) -> Option<Target> {
         let info = chip.cores.iter().find(|c| c.index == core)?.clone();
-        let regs = registers(&info);
+        let (regs, description, memory_map) = match riscv_xlen(&info.arch) {
+            Some(xlen) => {
+                let regs = riscv_registers(xlen);
+                let description = riscv_description(&regs, xlen);
+                (regs, description, memory_map(chip, &[]))
+            }
+            None => {
+                let regs = registers(&info);
+                let description = description(&regs);
+                (regs, description, memory_map(chip, &ARCHITECTURE_WINDOWS))
+            }
+        };
         Some(Target {
             chip: chip.name.clone(),
-            description: description(&regs),
-            memory_map: memory_map(chip),
+            description,
+            memory_map,
             core: info,
             regs,
         })
+    }
+
+    /// Whether the core is a Cortex-M, whose programs start from a vector table.
+    pub fn is_arm(&self) -> bool {
+        riscv_xlen(&self.core.arch).is_none()
     }
 
     /// The registers the `g` packet carries, in order.
@@ -104,6 +145,42 @@ fn registers(core: &CoreInfo) -> Vec<Reg> {
         regs.push(plain("fpscr", false));
     }
     regs
+}
+
+/// The registers of a RISC-V hart: `x0` to `x31` and `pc`, in the numbering GDB's RISC-V
+/// support expects. Floating-point registers and CSRs are left out; the debug API reads
+/// them by name.
+fn riscv_registers(xlen: u32) -> Vec<Reg> {
+    RISCV_GPRS
+        .iter()
+        .chain(&["pc"])
+        .map(|name| Reg {
+            name: (*name).to_owned(),
+            bits: xlen,
+            api: vec![(*name).to_owned()],
+            in_g: true,
+        })
+        .collect()
+}
+
+/// The target description of a RISC-V hart, numbered in the order of `regs`.
+fn riscv_description(regs: &[Reg], xlen: u32) -> String {
+    let mut xml = format!(
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE target SYSTEM \"gdb-target.dtd\">\n<target version=\"1.0\">\n  <architecture>riscv:rv{xlen}</architecture>\n  <feature name=\"org.gnu.gdb.riscv.cpu\">\n"
+    );
+    for (num, r) in regs.iter().enumerate() {
+        let ty = match r.name.as_str() {
+            "sp" | "gp" | "tp" | "s0" => "data_ptr",
+            "ra" | "pc" => "code_ptr",
+            _ => "int",
+        };
+        xml.push_str(&format!(
+            "    <reg name=\"{}\" bitsize=\"{}\" regnum=\"{num}\" type=\"{ty}\" group=\"general\"/>\n",
+            r.name, r.bits
+        ));
+    }
+    xml.push_str("  </feature>\n</target>\n");
+    xml
 }
 
 /// The target description. Registers are numbered in the order they appear, which is the
@@ -160,16 +237,17 @@ const FLASH_BLOCK: u64 = 0x400;
 const ARCHITECTURE_WINDOWS: [(u64, u64); 2] = [(0x4000_0000, 0x6000_0000), (0xE000_0000, 1 << 32)];
 
 /// The memory map: the chip's regions as `chip.info` lists them, plus the architecture's
-/// peripheral and system windows where the chip lists nothing, and nothing else. Flash
-/// and ROM are listed as such, so that GDB loads flash with vFlash packets and uses
-/// hardware breakpoints there; RAM and peripherals are RAM to GDB.
+/// peripheral and system windows (`windows`) where the chip lists nothing, and nothing
+/// else; `None` when that leaves nothing. Flash and ROM are listed as such, so that GDB
+/// loads flash with vFlash packets and uses hardware breakpoints there; RAM and
+/// peripherals are RAM to GDB.
 ///
 /// GDB refuses to touch addresses outside the map, so its stack unwinder's stray reads of
 /// garbage addresses never reach the target. That matters on chips whose model leaves out
 /// memory that is unsafe to read, such as the STM32N6's SRAM banks that need power first,
 /// where one read can stall the bus until a power cycle. `set mem
 /// inaccessible-by-default off` in GDB reaches the rest.
-fn memory_map(chip: &ChipDetail) -> String {
+fn memory_map(chip: &ChipDetail, windows: &[(u64, u64)]) -> Option<String> {
     const TOP: u64 = 1 << 32;
     let mut regions: Vec<(&str, u64, u64)> = chip
         .memory
@@ -184,15 +262,18 @@ fn memory_map(chip: &ChipDetail) -> String {
         })
         .filter(|(_, start, end)| end > start)
         .collect();
-    let mut windows = Vec::new();
-    for (start, end) in ARCHITECTURE_WINDOWS {
-        windows.extend(
+    let mut gaps = Vec::new();
+    for &(start, end) in windows {
+        gaps.extend(
             uncovered(start, end, &regions)
                 .into_iter()
                 .map(|(s, e)| ("peripheral", s, e)),
         );
     }
-    regions.extend(windows);
+    regions.extend(gaps);
+    if regions.is_empty() {
+        return None;
+    }
     regions.sort_by_key(|&(_, start, _)| start);
     let mut xml = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE memory-map PUBLIC \"+//IDN gnu.org//DTD GDB Memory Map V1.0//EN\" \"http://sourceware.org/gdb/gdb-memory-map.dtd\">\n<memory-map>\n",
@@ -220,7 +301,7 @@ fn memory_map(chip: &ChipDetail) -> String {
         cursor = end;
     }
     xml.push_str("</memory-map>\n");
-    xml
+    Some(xml)
 }
 
 /// The parts of `[start, end)` that none of `regions` covers.
@@ -323,7 +404,7 @@ mod tests {
     #[test]
     fn the_memory_map_lists_only_the_chips_regions() {
         let t = Target::new(&chip("armv7e-m", true), 0).unwrap();
-        let map = &t.memory_map;
+        let map = t.memory_map.as_deref().unwrap();
         assert!(map.contains("<memory type=\"flash\" start=\"0x8000000\" length=\"0x100000\">"));
         assert!(map.contains("<property name=\"blocksize\">0x400</property>"));
         assert!(map.contains("<memory type=\"rom\" start=\"0x1fff0000\" length=\"0x7800\"/>"));
@@ -347,7 +428,7 @@ mod tests {
             start: Addr(0x4800_0000),
             size: 0x1000,
         });
-        let map = Target::new(&c, 0).unwrap().memory_map;
+        let map = Target::new(&c, 0).unwrap().memory_map.unwrap();
         for region in [
             "<memory type=\"ram\" start=\"0x40000000\" length=\"0x8000000\"/>",
             "<memory type=\"ram\" start=\"0x48000000\" length=\"0x1000\"/>",
@@ -367,11 +448,46 @@ mod tests {
             start: Addr(0x2001_0000),
             size: 0x2_0000,
         });
-        let map = Target::new(&c, 0).unwrap().memory_map;
+        let map = Target::new(&c, 0).unwrap().memory_map.unwrap();
         assert!(
             map.contains("<memory type=\"ram\" start=\"0x20020000\" length=\"0x10000\"/>"),
             "{map}"
         );
+    }
+
+    #[test]
+    fn a_riscv_hart_has_its_integer_registers_and_pc() {
+        let mut c = chip("rv32", false);
+        c.memory.retain(|m| m.kind == "ram");
+        let t = Target::new(&c, 0).unwrap();
+        assert!(!t.is_arm());
+        let names: Vec<&str> = t.regs.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names.len(), 33);
+        assert_eq!(
+            (names[0], names[2], names[10], names[32]),
+            ("zero", "sp", "a0", "pc")
+        );
+        assert!(t.regs.iter().all(|r| r.bits == 32 && r.in_g));
+        assert!(
+            t.description
+                .contains("<architecture>riscv:rv32</architecture>")
+        );
+        assert!(t.description.contains("org.gnu.gdb.riscv.cpu"));
+        assert!(
+            t.description
+                .contains("<reg name=\"pc\" bitsize=\"32\" regnum=\"32\" type=\"code_ptr\"")
+        );
+        // Only the chip's own regions: the Cortex-M windows mean nothing on RISC-V.
+        let map = t.memory_map.unwrap();
+        assert_eq!(map.matches("<memory ").count(), 1, "{map}");
+
+        let mut c = chip("rv64", false);
+        c.memory.clear();
+        let t = Target::new(&c, 0).unwrap();
+        assert!(t.regs.iter().all(|r| r.bits == 64));
+        assert!(t.description.contains("riscv:rv64"));
+        // Nothing known about memory: no map, so that GDB does not refuse every address.
+        assert!(t.memory_map.is_none());
     }
 
     #[test]

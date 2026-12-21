@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dbg_api::{Api, ApiResult, Call, ClientInfo, ClientKind, ErrorKind};
+use dbg_engine::sim::riscv::{SimDebugModule, SimHart};
 use dbg_engine::sim::{SimChip, SimTarget, Stm32F4Sim};
 use dbg_engine::{Engine, EngineConfig};
 use dbg_server::sim::{Demo, Scenario};
@@ -1294,4 +1295,86 @@ async fn fault_catching_can_be_turned_off_at_open() {
     .await
     .unwrap();
     assert_eq!(read_demcr(&server, &agent).await & VECTOR_CATCH, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_riscv_hart_is_debugged_by_register_name_with_64_bit_values() {
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let sim = engine.add_riscv_simulator(SimDebugModule::new(vec![SimHart::rv64()]));
+    let server = Server::new(engine, ServerConfig::default());
+    let agent = agent();
+
+    let opened = call(&server, &agent, "session.open", json!({"connect": "halt"}))
+        .await
+        .unwrap();
+    assert_eq!(opened["state"]["run"], "halted", "{opened}");
+    let chip = call(&server, &agent, "chip.info", json!({})).await.unwrap();
+    assert_eq!(chip["cores"][0]["arch"], "rv64", "{chip}");
+    assert_eq!(chip["debug"]["breakpoints"], 4, "{chip}");
+
+    let written = call(
+        &server,
+        &agent,
+        "core.write_register",
+        json!({"name": "a0", "value": "0x123456789abcdef0"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(written["new"], "0x123456789abcdef0", "{written}");
+    assert_eq!(
+        sim.module.lock().unwrap().hart(0).gprs[10],
+        0x1234_5678_9ABC_DEF0
+    );
+    let regs = call(
+        &server,
+        &agent,
+        "core.registers",
+        json!({"names": ["a0", "pc", "mstatus"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        regs["registers"][0]["value"], "0x123456789abcdef0",
+        "{regs}"
+    );
+    assert_eq!(regs["registers"][1]["value"], "0x80000000", "{regs}");
+
+    // A Cortex-M register name is refused with the hart's own names as the hint.
+    let e = call(
+        &server,
+        &agent,
+        "core.registers",
+        json!({"names": ["primask2"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::InvalidParams, "{e:?}");
+    assert!(e.hint.unwrap_or_default().contains("ABI name"));
+
+    // Memory through the system bus.
+    call(
+        &server,
+        &agent,
+        "mem.write",
+        json!({"address": "0x80000040", "hex": "01020304"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sim.module
+            .lock()
+            .unwrap()
+            .read_memory(0x8000_0040, 4)
+            .unwrap(),
+        [1, 2, 3, 4]
+    );
+
+    // The call stack is not unwound on RISC-V yet, and says so.
+    let e = call(&server, &agent, "core.backtrace", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unsupported, "{e:?}");
 }

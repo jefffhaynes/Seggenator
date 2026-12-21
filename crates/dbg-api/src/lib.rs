@@ -48,7 +48,7 @@ pub use method::{Method, MethodInfo};
 pub use reply::{Next, Reply, ResourceRef};
 pub use state::{HaltReason, ImageStatus, Location, RunState, State};
 pub use tier::Tier;
-pub use values::{Addr, Word};
+pub use values::{Addr, RegValue, Word};
 
 /// Version of the API schema. Bumped on every change to a method, type or error kind:
 /// minor for additions, major for anything a client could notice.

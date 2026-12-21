@@ -7,7 +7,6 @@
 //! become events even when no client asked.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -31,9 +30,6 @@ pub(crate) type BoxProbe = Box<dyn Probe + Send>;
 /// A CMSIS-DAP packet transport the worker owns.
 pub(crate) type BoxTransport = Box<dyn dbg_core::cmsis_dap::DapTransport + Send>;
 
-/// Work sent to the worker. It runs with exclusive use of the target.
-pub(crate) type Job = Box<dyn FnOnce(&mut Context) + Send>;
-
 /// State shared between a session's handles and its worker.
 #[derive(Debug)]
 pub(crate) struct Shared {
@@ -56,8 +52,8 @@ struct CoreTrack {
     watchpoints: Vec<Option<Watchpoint>>,
 }
 
-/// Everything the worker thread owns.
-pub(crate) struct Context {
+/// Everything the worker thread of a Cortex-M session owns.
+pub(crate) struct ArmContext {
     pub target: Target<BoxProbe>,
     pub info: TargetInfo,
     pub session: SessionId,
@@ -95,9 +91,9 @@ fn halfword_overlap(address: u64, len: u64, at: u64) -> impl Iterator<Item = (us
     })
 }
 
-impl std::fmt::Debug for Context {
+impl std::fmt::Debug for ArmContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Context")
+        f.debug_struct("ArmContext")
             .field("session", &self.session)
             .finish_non_exhaustive()
     }
@@ -114,7 +110,7 @@ pub(crate) struct AttachSetup {
     pub leave_halted: bool,
 }
 
-impl Context {
+impl ArmContext {
     pub fn new(
         target: Target<BoxProbe>,
         info: TargetInfo,
@@ -191,40 +187,25 @@ impl Context {
         Ok(())
     }
 
-    /// Runs jobs until every session handle is dropped or the session is closed, polling
-    /// the cores in between.
-    /// `poll_interval` of `None` turns background polling off: the cores are only read
-    /// when a call asks, which keeps replayed sessions deterministic.
-    pub fn run(mut self, jobs: Receiver<Job>, poll_interval: Option<Duration>) {
-        let polling = poll_interval.is_some();
-        let poll_interval = poll_interval.unwrap_or(Duration::from_secs(3600));
-        let idle_interval = poll_interval.max(Duration::from_millis(100)) * 5;
-        let mut last_poll = Instant::now();
-        loop {
-            let waiting = if self.lost.is_some() || !polling {
-                Duration::from_secs(3600)
-            } else if self.cores.iter().any(|c| c.run != RunState::Halted) {
-                poll_interval
-            } else {
-                idle_interval
-            };
-            // Poll on schedule even when jobs keep arriving (an RTT reader sends them
-            // back to back), or halts would go unnoticed while clients are busy.
-            match jobs.recv_timeout(waiting.saturating_sub(last_poll.elapsed())) {
-                Ok(job) => job(&mut self),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-            if polling && self.lost.is_none() && last_poll.elapsed() >= waiting {
-                let _ = self.poll();
-                last_poll = Instant::now();
-            }
-        }
-        if self.lost.is_none() {
-            self.detach();
-        }
+    /// Whether an earlier transfer lost the probe.
+    pub fn is_lost(&self) -> bool {
+        self.lost.is_some()
+    }
+
+    /// Whether every core is halted, so that polling can slow down.
+    pub fn all_halted(&self) -> bool {
+        self.cores.iter().all(|c| c.run == RunState::Halted)
+    }
+
+    /// Marks the session closed and says so, once the worker has let the target go.
+    pub fn finish(&mut self) {
         self.mark_detached();
         self.emit(EventKind::SessionClosed);
+    }
+
+    /// The attached chip, as the session describes it.
+    pub fn info(&self) -> &TargetInfo {
+        &self.info
     }
 
     /// Whether closing the session leaves halted cores halted.
@@ -692,9 +673,11 @@ impl Context {
             (CoreRegister::Basepri, 0),
             (CoreRegister::Faultmask, 0),
         ] {
-            let present = self.info.cores[0].registers.iter().any(|r| r.0 == register);
+            let present = self.info.cores[0]
+                .registers
+                .contains(&Register::Arm(register));
             if present {
-                self.write_register(CoreId(0), Register(register), value)?;
+                self.write_register(CoreId(0), Register::Arm(register), value)?;
             }
         }
         self.ram_image = Some(table);
@@ -844,10 +827,15 @@ impl Context {
     ) -> Result<Vec<RegisterValue>> {
         let index = self.core_index(core)?;
         self.require_halted(index)?;
+        let arm = regs
+            .iter()
+            .map(|r| arm_register(*r))
+            .collect::<Result<Vec<CoreRegister>>>()?;
         self.with_core(index, |c| {
             regs.iter()
-                .map(|r| {
-                    c.read_core_reg(r.0).map(|v| RegisterValue {
+                .zip(arm)
+                .map(|(r, a)| {
+                    c.read_core_reg(a).map(|v| RegisterValue {
                         register: *r,
                         value: u64::from(v),
                     })
@@ -859,11 +847,12 @@ impl Context {
     pub fn write_register(&mut self, core: CoreId, reg: Register, value: u64) -> Result<()> {
         let index = self.core_index(core)?;
         self.require_halted(index)?;
+        let arm = arm_register(reg)?;
         let value = u32::try_from(value).map_err(|_| {
             Error::InvalidArgument(format!("{value:#x} does not fit a 32-bit register"))
         })?;
-        self.with_core(index, |c| c.write_core_reg(reg.0, value))?;
-        if reg.0 == CoreRegister::Pc {
+        self.with_core(index, |c| c.write_core_reg(arm, value))?;
+        if arm == CoreRegister::Pc {
             self.cores[index].pc = Some(u64::from(value));
             self.publish();
         }
@@ -1534,11 +1523,11 @@ impl Context {
             .and_then(|mut m| m.write_u32(u64::from(cortex_m::regs::VTOR), table));
         result.map_err(|e| self.fail(e, u64::from(cortex_m::regs::VTOR), 4))?;
         let core = CoreId(0);
-        self.write_register(core, Register(CoreRegister::Control), 0)?;
-        self.write_register(core, Register(CoreRegister::Msp), u64::from(stack))?;
-        self.write_register(core, Register(CoreRegister::Lr), 0xFFFF_FFFF)?;
-        self.write_register(core, Register(CoreRegister::Xpsr), 1 << 24)?;
-        self.write_register(core, Register(CoreRegister::Pc), u64::from(entry))?;
+        self.write_register(core, Register::Arm(CoreRegister::Control), 0)?;
+        self.write_register(core, Register::Arm(CoreRegister::Msp), u64::from(stack))?;
+        self.write_register(core, Register::Arm(CoreRegister::Lr), 0xFFFF_FFFF)?;
+        self.write_register(core, Register::Arm(CoreRegister::Xpsr), 1 << 24)?;
+        self.write_register(core, Register::Arm(CoreRegister::Pc), u64::from(entry))?;
         Ok(())
     }
 
@@ -1564,6 +1553,12 @@ impl Context {
         }
         Ok(fault_report(core, locked_up, &state))
     }
+}
+
+/// The Cortex-M register `reg` names.
+fn arm_register(reg: Register) -> Result<CoreRegister> {
+    reg.arm()
+        .ok_or_else(|| Error::InvalidArgument(format!("`{reg}` is not a Cortex-M register")))
 }
 
 fn fault_kind(kind: fault::FaultKind) -> FaultKind {

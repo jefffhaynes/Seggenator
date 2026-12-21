@@ -126,7 +126,7 @@ impl Error {
             Error::ProbeLost(_) => {
                 "Check the USB connection, then open a new session.".into()
             }
-            Error::NoTarget(_) => "Check that the target is powered, that SWDIO, SWCLK and GND are connected, and try a lower clock or connecting under reset.".into(),
+            Error::NoTarget(_) => "Check that the target is powered, that SWDIO, SWCLK and GND are connected (TMS, TCK, TDI, TDO and GND for JTAG), and try a lower clock or connecting under reset. For a RISC-V chip, open the session with chip `riscv`.".into(),
             Error::TargetNotPowered { .. } => {
                 "Power the target, or enable target power on the probe if it has that.".into()
             }

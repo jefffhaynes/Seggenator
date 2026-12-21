@@ -870,6 +870,14 @@ impl SimDtm {
         }
     }
 
+    /// A DTM like [`new`](Self::new) in front of a module that is already shared, such as
+    /// with a test that inspects it.
+    pub fn with_module(module: SharedModule, idcode: u32) -> Self {
+        let mut dtm = Self::new(SimDebugModule::new(Vec::new()), idcode);
+        dtm.module = module;
+        dtm
+    }
+
     /// Makes each DMI operation take `cycles` Run-Test/Idle cycles, while `dtmcs.idle`
     /// suggests only `hint`.
     pub fn with_required_idle(mut self, cycles: usize, hint: u8) -> Self {

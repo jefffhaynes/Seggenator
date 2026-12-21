@@ -42,6 +42,15 @@ pub enum Error {
     /// The address cannot be reached through this path.
     #[error("address {0:#x} is out of range")]
     AddressOutOfRange(u64),
+    /// A memory access faulted: nothing answers at the address, or the bus or the core
+    /// refused the access.
+    #[error("memory access at {address:#x} faulted: {reason}")]
+    MemoryFault {
+        /// An address in the access that faulted.
+        address: u64,
+        /// What went wrong, as the target reported it.
+        reason: String,
+    },
     /// An argument is outside the range the operation accepts.
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),

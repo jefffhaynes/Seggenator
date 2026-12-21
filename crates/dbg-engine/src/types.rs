@@ -9,6 +9,7 @@ use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dbg_core::cortex_m::CoreRegister;
+use dbg_core::riscv::Register as RiscvRegister;
 use serde::{Deserialize, Serialize};
 
 /// Stable identifier of a probe, such as `hs-3F2A11`: a short kind prefix and the
@@ -170,17 +171,19 @@ pub struct GuardedRange {
 pub struct CoreInfo {
     /// Index.
     pub id: CoreId,
-    /// Name within the chip, such as `core0`.
+    /// Name within the chip, such as `core0`, or `hart0` on RISC-V.
     pub name: String,
-    /// Core type, such as `Cortex-M4`.
+    /// Core type, such as `Cortex-M4`, or the ISA a RISC-V hart reports, such as
+    /// `RV32IMAC`.
     pub core_type: String,
-    /// Architecture, such as `armv7e-m`.
+    /// Architecture, such as `armv7e-m`, or `rv32` or `rv64`.
     pub arch: String,
-    /// The raw `CPUID` register.
+    /// The raw `CPUID` register; 0 on RISC-V.
     pub cpuid: u32,
     /// Whether it has a floating-point unit.
     pub has_fpu: bool,
-    /// Number of hardware breakpoints.
+    /// Number of hardware breakpoints. A RISC-V hart's breakpoints and watchpoints share
+    /// its triggers, and both fields give how many it has.
     pub breakpoints: u8,
     /// Number of data watchpoints.
     pub watchpoints: u8,
@@ -191,13 +194,16 @@ pub struct CoreInfo {
 /// The attached chip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetInfo {
-    /// Chip name, such as `nRF52840`, or `Cortex-M4 (unknown chip)`.
+    /// Chip name, such as `nRF52840`, `Cortex-M4 (unknown chip)` or
+    /// `RV32IMAC (unknown chip)`.
     pub chip: String,
-    /// Family key, such as `nrf52`, when the chip was recognised.
+    /// Family key, such as `nrf52`, when the chip was recognised; `riscv` for RISC-V
+    /// targets.
     pub family: Option<String>,
     /// Silicon vendor, when the chip was recognised.
     pub vendor: Option<String>,
-    /// `DPIDR` of the debug port.
+    /// `DPIDR` of the debug port; for a RISC-V target, the JTAG IDCODE of its debug
+    /// transport.
     pub dpidr: u32,
     /// The cores.
     pub cores: Vec<CoreInfo>,
@@ -329,44 +335,117 @@ pub struct ResetReport {
     pub restarted_from: Option<u64>,
 }
 
-/// A core register, written in JSON as its lowercase name: `r0`, `sp`, `pc`, `xpsr`,
-/// `msp`, `psp`, `primask`, `basepri`, `faultmask`, `control`, `fpscr`, `s0` to `s31`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Register(pub CoreRegister);
+/// A core register, written in JSON as its lowercase name.
+///
+/// Cortex-M cores have `r0` to `r12`, `sp`, `lr`, `pc`, `xpsr`, `msp`, `psp`, `primask`,
+/// `basepri`, `faultmask`, `control`, `fpscr` and `s0` to `s31`. RISC-V harts have `x0` to
+/// `x31` under their ABI names (`zero`, `ra`, `sp`, `a0` and so on; `x5` and `fp` work
+/// too), `pc`, `f0` to `f31` where the hart has floating point, and CSRs by name (`mstatus`,
+/// `mcause`) or number (`csr0x342`).
+///
+/// A name both architectures use parses as the Cortex-M register; a session on a RISC-V
+/// hart takes it by name, so `sp`, `pc` and `s0` mean the hart's own, and `lr` means `ra`.
+/// For the same reason two registers are equal, and hash and sort, by name: `sp` parsed
+/// from a client's request equals the `sp` in a RISC-V core's register list.
+#[derive(Clone, Copy, Debug)]
+pub enum Register {
+    /// A Cortex-M core register.
+    Arm(CoreRegister),
+    /// A RISC-V hart register.
+    RiscV(RiscvRegister),
+}
 
 impl Register {
     /// The program counter.
-    pub const PC: Self = Self(CoreRegister::Pc);
+    pub const PC: Self = Self::Arm(CoreRegister::Pc);
     /// The current stack pointer.
-    pub const SP: Self = Self(CoreRegister::Sp);
-    /// The link register.
-    pub const LR: Self = Self(CoreRegister::Lr);
+    pub const SP: Self = Self::Arm(CoreRegister::Sp);
+    /// The link register (`ra` on RISC-V).
+    pub const LR: Self = Self::Arm(CoreRegister::Lr);
     /// The program status register.
-    pub const XPSR: Self = Self(CoreRegister::Xpsr);
+    pub const XPSR: Self = Self::Arm(CoreRegister::Xpsr);
     /// The main stack pointer.
-    pub const MSP: Self = Self(CoreRegister::Msp);
+    pub const MSP: Self = Self::Arm(CoreRegister::Msp);
     /// The process stack pointer.
-    pub const PSP: Self = Self(CoreRegister::Psp);
+    pub const PSP: Self = Self::Arm(CoreRegister::Psp);
+
+    /// The register's name, as JSON writes it.
+    pub fn name(&self) -> String {
+        match self {
+            Register::Arm(r) => r.name(),
+            Register::RiscV(r) => r.name(),
+        }
+    }
+
+    /// The Cortex-M register this names, if any.
+    pub fn arm(self) -> Option<CoreRegister> {
+        match self {
+            Register::Arm(r) => Some(r),
+            Register::RiscV(r) => r.name().parse().ok(),
+        }
+    }
+
+    /// The RISC-V register this names, if any.
+    pub fn riscv(self) -> Option<RiscvRegister> {
+        match self {
+            Register::RiscV(r) => Some(r),
+            Register::Arm(CoreRegister::Lr) => Some(RiscvRegister::Gpr(1)),
+            Register::Arm(r) => RiscvRegister::from_name(&r.name()),
+        }
+    }
+}
+
+impl PartialEq for Register {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Register::Arm(a), Register::Arm(b)) => a == b,
+            (Register::RiscV(a), Register::RiscV(b)) => a.name() == b.name(),
+            _ => self.name() == other.name(),
+        }
+    }
+}
+
+impl Eq for Register {}
+
+impl std::hash::Hash for Register {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name().hash(state);
+    }
+}
+
+impl PartialOrd for Register {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Register {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.name().cmp(&other.name())
+    }
 }
 
 impl fmt::Display for Register {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0.name())
+        f.write_str(&self.name())
     }
 }
 
 impl FromStr for Register {
     type Err = crate::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse::<CoreRegister>()
-            .map(Register)
-            .map_err(|_| crate::Error::InvalidArgument(format!("`{s}` is not a register name")))
+        if let Ok(r) = s.parse::<CoreRegister>() {
+            return Ok(Register::Arm(r));
+        }
+        RiscvRegister::from_name(s)
+            .map(Register::RiscV)
+            .ok_or_else(|| crate::Error::InvalidArgument(format!("`{s}` is not a register name")))
     }
 }
 
 impl Serialize for Register {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0.name())
+        serializer.serialize_str(&self.name())
     }
 }
 
@@ -382,7 +461,7 @@ impl<'de> Deserialize<'de> for Register {
 pub struct RegisterValue {
     /// The register.
     pub register: Register,
-    /// Its value. Cortex-M registers are 32 bits wide.
+    /// Its value. Cortex-M and RV32 registers are 32 bits wide, RV64 registers 64.
     pub value: u64,
 }
 

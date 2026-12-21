@@ -257,6 +257,13 @@ pub mod trigger {
     pub const TYPE_MCONTROL6: u8 = 6;
     /// `action` 1: enter debug mode.
     pub const ACTION_DEBUG: u64 = 1 << 12;
+    /// The `action` field.
+    pub const ACTION_MASK: u64 = 0xF << 12;
+    /// Where the `match` field starts: 0 matches the address exactly, 1 a naturally
+    /// aligned power-of-two range encoded in `tdata2`.
+    pub const MATCH_SHIFT: u32 = 7;
+    /// The `match` field.
+    pub const MATCH_MASK: u64 = 0xF << 7;
     /// Match in M-mode.
     pub const M: u64 = 1 << 6;
     /// Match in S-mode.

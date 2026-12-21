@@ -112,6 +112,61 @@ impl JsonSchema for Word {
     }
 }
 
+/// A core register's value: 32 bits on Cortex-M cores and RV32 harts, 64 bits on RV64
+/// harts.
+///
+/// Serialized as a hex string with at least eight digits, such as `"0x20000400"`. Accepted
+/// as a hex string, a decimal string or a JSON integer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RegValue(pub u64);
+
+impl fmt::Display for RegValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:#010x}", self.0)
+    }
+}
+
+impl From<u32> for RegValue {
+    fn from(value: u32) -> Self {
+        RegValue(u64::from(value))
+    }
+}
+
+impl From<u64> for RegValue {
+    fn from(value: u64) -> Self {
+        RegValue(value)
+    }
+}
+
+impl Serialize for RegValue {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for RegValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(IntVisitor("a register value such as \"0x20000400\""))
+            .map(RegValue)
+    }
+}
+
+impl JsonSchema for RegValue {
+    fn schema_name() -> Cow<'static, str> {
+        "RegValue".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A register value, 32 bits wide (64 on RV64 harts): a hex string such as \"0x20000400\", or an integer.",
+            "anyOf": [
+                {"type": "string", "pattern": "^(0[xX][0-9a-fA-F]{1,16}|[0-9]+)$"},
+                {"type": "integer", "minimum": 0}
+            ]
+        })
+    }
+}
+
 /// Parses an unsigned integer written as `0x…` hex or as decimal.
 pub fn parse_int(text: &str) -> Option<u64> {
     let t = text.trim().replace('_', "");

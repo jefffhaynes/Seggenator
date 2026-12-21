@@ -266,13 +266,13 @@ fn csrs_by_program_buffer_where_abstract_access_stops_at_gprs() {
     module.write_register(Register::Pc, RAM).unwrap();
     module.step().unwrap();
     assert_eq!(module.read_register(Register::Pc).unwrap(), RAM + 4);
-    module
-        .set_trigger(0, RAM + 8, TriggerKind::Execute)
-        .unwrap();
-    assert_eq!(
-        module.trigger(0).unwrap(),
-        Some((TriggerKind::Execute, RAM + 8))
-    );
+    let breakpoint = Trigger {
+        kind: TriggerKind::Execute,
+        address: RAM + 8,
+        len: 1,
+    };
+    module.set_trigger(0, &breakpoint).unwrap();
+    assert_eq!(module.trigger(0).unwrap(), Some(breakpoint));
 }
 
 #[test]
@@ -362,13 +362,31 @@ fn memory_on_a_64_bit_hart_through_the_program_buffer() {
 fn unmapped_memory_is_an_error_that_clears() {
     let mut module = direct(rv32());
     let e = module.read_u32(0x4000_0000).unwrap_err();
-    assert!(e.to_string().contains("nothing there"), "{e}");
+    assert!(
+        matches!(
+            e,
+            Error::MemoryFault {
+                address: 0x4000_0000,
+                ..
+            }
+        ),
+        "{e}"
+    );
     assert_eq!(module.read_u32(RAM).unwrap(), 0);
 
     let mut module = direct(rv32().without_system_bus());
     module.halt().unwrap();
     let e = module.write_u32(0x4000_0000, 1).unwrap_err();
-    assert!(e.to_string().contains("0x40000000"), "{e}");
+    assert!(
+        matches!(
+            e,
+            Error::MemoryFault {
+                address: 0x4000_0000,
+                ..
+            }
+        ),
+        "{e}"
+    );
     module.write_u32(RAM, 7).unwrap();
     assert_eq!(module.read_u32(RAM).unwrap(), 7);
 }
@@ -384,28 +402,44 @@ fn addresses_past_the_bus_are_out_of_range() {
 }
 
 #[test]
-fn triggers_halt_on_addresses() {
+fn triggers_halt_on_addresses_and_ranges() {
     let (mut module, sim) = over_jtag(SimDtm::new(rv32(), GD32VF_DTM));
     module.halt().unwrap();
     assert_eq!(module.trigger_count().unwrap(), 4);
-    module
-        .set_trigger(0, RAM + 0x200, TriggerKind::Execute)
-        .unwrap();
-    module
-        .set_trigger(1, RAM + 0x1000, TriggerKind::Store)
-        .unwrap();
+    let breakpoint = Trigger {
+        kind: TriggerKind::Execute,
+        address: RAM + 0x200,
+        len: 1,
+    };
+    let watchpoint = Trigger {
+        kind: TriggerKind::Store,
+        address: RAM + 0x1000,
+        len: 8,
+    };
+    module.set_trigger(0, &breakpoint).unwrap();
+    module.set_trigger(1, &watchpoint).unwrap();
     let (tdata1, tdata2) = sim.lock().unwrap().hart(0).trigger(0);
     assert_eq!(tdata2, RAM + 0x200);
     // mcontrol, dmode, action 1, M, S and U, execute.
     assert_eq!(tdata1, 0x2800_105C);
-    assert_eq!(
-        module.trigger(1).unwrap(),
-        Some((TriggerKind::Store, RAM + 0x1000))
-    );
+    // An 8-byte range: match 1, with tdata2's low bits marking the size.
+    let (tdata1, tdata2) = sim.lock().unwrap().hart(0).trigger(1);
+    assert_eq!((tdata1 >> 7) & 0xF, 1);
+    assert_eq!(tdata2, RAM + 0x1003);
+    assert_eq!(module.trigger(0).unwrap(), Some(breakpoint));
+    assert_eq!(module.trigger(1).unwrap(), Some(watchpoint));
     module.clear_trigger(1).unwrap();
     assert_eq!(module.trigger(1).unwrap(), None);
     assert!(matches!(
-        module.set_trigger(4, RAM, TriggerKind::Load),
+        module.set_trigger(4, &breakpoint),
+        Err(Error::InvalidArgument(_))
+    ));
+    let misaligned = Trigger {
+        address: RAM + 4,
+        ..watchpoint
+    };
+    assert!(matches!(
+        module.set_trigger(1, &misaligned),
         Err(Error::InvalidArgument(_))
     ));
     module.resume().unwrap();
@@ -413,6 +447,26 @@ fn triggers_halt_on_addresses() {
     module.wait_for_halt().unwrap();
     assert_eq!(module.halt_cause().unwrap(), HaltCause::Trigger);
     assert_eq!(module.read_register(Register::Pc).unwrap(), RAM + 0x200);
+}
+
+#[test]
+fn acknowledging_a_reset_clears_have_reset() {
+    let mut module = direct(rv32());
+    module.reset(false).unwrap();
+    assert!(!module.status().unwrap().have_reset);
+    module.halt().unwrap();
+    // A reset the debugger did not ask for, as from a watchdog.
+    module
+        .dmi()
+        .write(dm::DMCONTROL, dmcontrol::DMACTIVE | dmcontrol::NDMRESET)
+        .unwrap();
+    module
+        .dmi()
+        .write(dm::DMCONTROL, dmcontrol::DMACTIVE)
+        .unwrap();
+    assert!(module.status().unwrap().have_reset);
+    module.acknowledge_reset().unwrap();
+    assert!(!module.status().unwrap().have_reset);
 }
 
 #[test]

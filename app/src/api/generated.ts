@@ -449,7 +449,7 @@ export type CoreWriteRegister = {
   /** The session. May be left out when exactly one session is open. */
   session?: SessionHandle | null;
   /** New value. */
-  value: Word;
+  value: RegValue;
 };
 
 /** Debug features of the target and probe together. */
@@ -1233,7 +1233,7 @@ export type Register = {
   /** What the value points at, such as "pid_update+0x12 (pid.c:88)" for PC and LR, or "g_buffer+0x40" for an address inside a variable. */
   points_to?: string | null;
   /** Value. */
-  value: Word;
+  value: RegValue;
 };
 
 /**
@@ -1261,16 +1261,19 @@ export type RegisterWrittenReply = {
   /** Register name. */
   name: string;
   /** Value now. */
-  new: Word;
+  new: RegValue;
   /** Calls that would likely help next, most useful first. Callers may ignore them. */
   next?: Next[];
   /** Value before. */
-  old: Word;
+  old: RegValue;
   /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
   state?: State | null;
   /** One or two plain sentences saying what happened, for people and agents alike. */
   summary: string;
 };
+
+/** A register value, 32 bits wide (64 on RV64 harts): a hex string such as "0x20000400", or an integer. */
+export type RegValue = string | number;
 
 /**
  * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
@@ -1700,7 +1703,7 @@ export type SessionLoadImage = {
 export type SessionOpen = {
   /** Halt the core when it takes any fault, so that the fault and the state that led to it can be examined and core.run_until can stop on it. While the session is open the firmware's own fault handlers then never run, such as a panic handler that logs over RTT or recovery through a watchdog reset; pass false for firmware that relies on them. Left out: true. */
   catch_faults?: boolean | null;
-  /** Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names. */
+  /** Chip name, such as "STM32F407VG" or "nRF52840". Left out, the chip is detected from its debug registers. Chips outside the built-in families (STM32F4, STM32N6, nRF52 and RP2040) are described by CMSIS-Packs: chip.search finds their names. "riscv" opens a RISC-V chip over JTAG, with each hart of its Debug Module as a core. */
   chip?: string | null;
   /** How to connect: "attach" leaves the core running, "halt" halts it where it is, "reset_halt" resets it and halts at the reset vector. */
   connect?: ConnectMode;

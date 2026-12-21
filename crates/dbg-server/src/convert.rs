@@ -71,7 +71,7 @@ fn core_error_kind(e: &dbg_core::Error) -> ErrorKind {
         E::Flash(_) | E::FlashAlgorithm { .. } => ErrorKind::TargetNotResponding,
         E::Timeout(_) => ErrorKind::Timeout,
         E::Unaligned { .. } | E::InvalidArgument(_) => ErrorKind::InvalidParams,
-        E::AddressOutOfRange(_) => ErrorKind::OutOfRange,
+        E::AddressOutOfRange(_) | E::MemoryFault { .. } => ErrorKind::OutOfRange,
         E::Unsupported(_) => ErrorKind::Unsupported,
     }
 }

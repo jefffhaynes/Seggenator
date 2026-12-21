@@ -53,9 +53,11 @@
 #![warn(missing_docs)]
 
 mod blocking;
+mod context;
 mod engine;
 mod error;
 mod image;
+mod riscv;
 mod session;
 mod types;
 #[cfg(feature = "usb")]
@@ -67,7 +69,8 @@ pub use dbg_core::recording::Recording;
 /// CMSIS-Pack reading, for looking chips up the way [`SessionOptions::packs`] does.
 pub use dbg_pack as packs;
 pub use engine::{
-    BUILT_IN_FAMILIES, Engine, EngineConfig, SessionOptions, Simulator, built_in_family,
+    BUILT_IN_FAMILIES, Engine, EngineConfig, RiscvSimulator, SessionOptions, Simulator,
+    built_in_family, is_riscv,
 };
 pub use error::{Error, Result};
 pub use image::FlashImage;
@@ -80,4 +83,10 @@ pub mod sim {
         Nrf52Sim, Rp2040Sim, RunMode, SharedSim, SimChip, SimFlash, SimTarget, SimWdt, Stm32F4Sim,
         XipState,
     };
+
+    /// The RISC-V simulator: a Debug Module and its harts, for
+    /// [`Engine::add_riscv_simulator`](crate::Engine::add_riscv_simulator).
+    pub mod riscv {
+        pub use dbg_core::sim::riscv::{SharedModule, SimDebugModule, SimHart};
+    }
 }

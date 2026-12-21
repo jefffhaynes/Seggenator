@@ -269,6 +269,15 @@ impl Ses {
         Ok(engine::CoreId(index))
     }
 
+    /// Whether `core` is a RISC-V hart rather than a Cortex-M core.
+    pub fn is_riscv(&self, core: engine::CoreId) -> bool {
+        self.engine
+            .target()
+            .cores
+            .get(usize::from(core.0))
+            .is_some_and(|c| c.arch.starts_with("rv"))
+    }
+
     /// The run state of a core, from the engine's latest poll.
     pub fn core_state(&self, core: engine::CoreId) -> Option<engine::CoreState> {
         self.engine.state().cores.into_iter().find(|c| c.id == core)

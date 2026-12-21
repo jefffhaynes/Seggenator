@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dbg_api::{Api, ApiResult, Call, ClientInfo, ClientKind, ErrorKind, SessionHandle};
+use dbg_engine::sim::riscv::{SimDebugModule, SimHart};
 use dbg_engine::{Engine, EngineConfig};
 use dbg_gdb::GdbServer;
 use dbg_server::sim::{Demo, Scenario};
@@ -659,4 +660,85 @@ async fn gdb_loads_into_ram_and_restarts_without_a_reset_on_the_stm32n6() {
     let sim = sim.sim.lock();
     assert_eq!(sim.resets, 0);
     assert!(!sim.reset_asserted());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gdb_debugs_a_simulated_riscv_hart() {
+    let engine = Engine::new(EngineConfig {
+        usb: false,
+        ..Default::default()
+    });
+    let sim = engine.add_riscv_simulator(SimDebugModule::new(vec![SimHart::rv32()]));
+    let server = Arc::new(Server::new(engine, ServerConfig::default()));
+    let me = gdb_client();
+    let opened = call(&server, &me, "session.open", json!({})).await.unwrap();
+    let session: SessionHandle = serde_json::from_value(opened["session"].clone()).unwrap();
+    let api: Arc<dyn Api> = server.clone();
+    let gdb_server = GdbServer::new(api, me, session).await.unwrap();
+    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(async move { gdb_server.serve_connection(theirs).await });
+    let mut gdb = Gdb {
+        stream: ours,
+        buffer: Vec::new(),
+        acks: true,
+        console: String::new(),
+    };
+    let supported = gdb.request("qSupported:swbreak+;hwbreak+").await;
+    assert!(supported.contains("qXfer:memory-map:read+"), "{supported}");
+
+    // A RISC-V target description, and a memory map of the simulator's RAM alone: the
+    // Cortex-M peripheral and system windows do not apply.
+    let xml = gdb.request("qXfer:features:read:target.xml:0,3fff").await;
+    assert!(
+        xml.contains("<architecture>riscv:rv32</architecture>"),
+        "{xml}"
+    );
+    assert!(xml.contains("org.gnu.gdb.riscv.cpu"), "{xml}");
+    let map = gdb.request("qXfer:memory-map:read::0,3fff").await;
+    assert!(
+        map.contains(r#"<memory type="ram" start="0x80000000" length="0x10000"/>"#),
+        "{map}"
+    );
+    assert_eq!(map.matches("<memory ").count(), 1, "{map}");
+
+    // Attaching halts the hart.
+    let stop = gdb.request("?").await;
+    assert!(stop.starts_with("T05"), "{stop}");
+    assert!(sim.module.lock().unwrap().hart(0).halted());
+
+    // x0 to x31 and pc, 32 bits each.
+    const PC: usize = 32;
+    let g = gdb.request("g").await;
+    assert_eq!(g.len(), 33 * 8, "{g}");
+    assert_eq!(gdb.register(PC).await, 0x8000_0000);
+    assert_eq!(gdb.request("Pa=78563412").await, "OK");
+    assert_eq!(sim.module.lock().unwrap().hart(0).gprs[10], 0x1234_5678);
+    assert_eq!(gdb.register(10).await, 0x1234_5678);
+
+    assert_eq!(gdb.request("M80000100,4:efbeadde").await, "OK");
+    assert_eq!(gdb.read(0x8000_0100, 4).await, [0xef, 0xbe, 0xad, 0xde]);
+
+    // The simulated hart advances four bytes a step.
+    let stop = gdb.request("vCont;s:1").await;
+    assert!(stop.starts_with("T05"), "{stop}");
+    assert_eq!(gdb.register(PC).await, 0x8000_0004);
+
+    // Breakpoints go to the hart's triggers. Continuing, then hitting one, stops GDB.
+    let at = 0x8000_0200u64;
+    assert_eq!(gdb.request(&format!("Z0,{at:x},4")).await, "OK");
+    gdb.send(b"vCont;c").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(run_state(&server).await, "running");
+    assert_eq!(breakpoints(&server).await, [at]);
+    sim.module.lock().unwrap().hit(0, at, 2);
+    let stop = gdb.reply().await;
+    assert!(stop.starts_with("T05"), "{stop}");
+    assert_eq!(gdb.register(PC).await, at);
+    assert_eq!(gdb.request(&format!("z0,{at:x},4")).await, "OK");
+
+    assert_eq!(gdb.request("D").await, "OK");
+    assert!(breakpoints(&server).await.is_empty());
+    assert_eq!(run_state(&server).await, "running");
+    drop(gdb);
+    served.await.unwrap().unwrap();
 }

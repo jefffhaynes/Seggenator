@@ -16,8 +16,9 @@
 //! - Memory, as [`MemoryAccess`]: through System Bus Access where the module has it, which
 //!   works while harts run, and otherwise through load and store instructions in the
 //!   program buffer of a halted hart.
-//! - Hardware triggers (`mcontrol` and `mcontrol6`) as breakpoints and watchpoints, and
-//!   making `ebreak` halt the hart, for software breakpoints.
+//! - Hardware triggers (`mcontrol` and `mcontrol6`) on an address or an aligned
+//!   power-of-two range, as breakpoints and watchpoints, and making `ebreak` halt the
+//!   hart, for software breakpoints.
 
 pub mod dmi;
 pub mod regs;
@@ -209,13 +210,13 @@ impl HartStatus {
 /// What a trigger matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TriggerKind {
-    /// Fetching the instruction at the address: a hardware breakpoint.
+    /// Fetching an instruction in the range: a hardware breakpoint.
     Execute,
-    /// Loads from the address.
+    /// Loads from the range.
     Load,
-    /// Stores to the address.
+    /// Stores to the range.
     Store,
-    /// Loads from or stores to the address.
+    /// Loads from or stores to the range.
     Access,
 }
 
@@ -235,6 +236,54 @@ impl TriggerKind {
             trigger::LOAD => Some(TriggerKind::Load),
             trigger::STORE => Some(TriggerKind::Store),
             b if b == trigger::LOAD | trigger::STORE => Some(TriggerKind::Access),
+            _ => None,
+        }
+    }
+}
+
+/// An address trigger that halts the hart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Trigger {
+    /// What it matches.
+    pub kind: TriggerKind,
+    /// First address of the range.
+    pub address: u64,
+    /// Length of the range in bytes: 1, or a power of two that `address` is aligned to.
+    /// A range longer than 1 byte uses the trigger's naturally-aligned power-of-two
+    /// match, which not every hart has.
+    pub len: u64,
+}
+
+impl Trigger {
+    /// The `match` field and `tdata2` value that make a trigger cover the range.
+    fn encode(&self) -> Result<(u64, u64)> {
+        if self.len == 1 {
+            return Ok((0, self.address));
+        }
+        if !self.len.is_power_of_two() || !self.address.is_multiple_of(self.len) {
+            return Err(Error::InvalidArgument(
+                "a trigger range is 1 byte or a power of two that its address is aligned to",
+            ));
+        }
+        Ok((1, self.address | ((self.len >> 1) - 1)))
+    }
+
+    /// Decodes the `match` field and `tdata2` of a trigger set to halt on `kind`.
+    fn decode(kind: TriggerKind, match_field: u64, tdata2: u64) -> Option<Self> {
+        match match_field {
+            0 => Some(Self {
+                kind,
+                address: tdata2,
+                len: 1,
+            }),
+            1 => {
+                let len = 2u64.checked_pow(tdata2.trailing_ones() + 1)?;
+                Some(Self {
+                    kind,
+                    address: tdata2 & !(len - 1),
+                    len,
+                })
+            }
             _ => None,
         }
     }
@@ -594,6 +643,14 @@ impl<D: Dmi> DebugModule<D> {
         waited
     }
 
+    /// Clears the selected hart's `havereset` flag, so that the next reset shows in
+    /// [`HartStatus::have_reset`] again.
+    pub fn acknowledge_reset(&mut self) -> Result<()> {
+        self.dmi
+            .write(dm::DMCONTROL, self.control(dmcontrol::ACKHAVERESET))?;
+        self.dmi.write(dm::DMCONTROL, self.control(0))
+    }
+
     /// Polls `dmstatus` until `done` accepts it, returning the accepted value.
     fn wait(&mut self, what: &'static str, mut done: impl FnMut(u32) -> bool) -> Result<u32> {
         let start = Instant::now();
@@ -925,29 +982,40 @@ impl<D: Dmi> DebugModule<D> {
         Ok(count)
     }
 
-    /// Sets trigger `slot` to halt the selected hart on `kind` at `address`, in every
-    /// privilege mode. The hart must be halted.
-    pub fn set_trigger(&mut self, slot: usize, address: u64, kind: TriggerKind) -> Result<()> {
+    /// Sets trigger `slot` to halt the selected hart on `trigger`, in every privilege
+    /// mode. The hart must be halted.
+    pub fn set_trigger(&mut self, slot: usize, trigger: &Trigger) -> Result<()> {
         if slot >= self.trigger_count()? {
             return Err(Error::InvalidArgument("no trigger with that index"));
         }
+        let (match_field, tdata2) = trigger.encode()?;
         let xlen = self.xlen()?;
         self.write_csr(csr::TSELECT, slot as u64)?;
         let kind_type = self.trigger_type(xlen)?;
         let control = trigger::header(kind_type, xlen)
             | trigger::ACTION_DEBUG
+            | (match_field << trigger::MATCH_SHIFT)
             | trigger::M
             | trigger::S
             | trigger::U
-            | kind.bits();
+            | trigger.kind.bits();
         self.write_csr(csr::TDATA1, 0)?;
-        self.write_csr(csr::TDATA2, address)?;
+        self.write_csr(csr::TDATA2, tdata2)?;
         self.write_csr(csr::TDATA1, control)?;
-        let wanted = trigger::ACTION_DEBUG | kind.bits();
+        // The fields are WARL: a trigger that can't match this way keeps other values.
+        let checked = trigger::ACTION_MASK | trigger::MATCH_MASK | 0x7;
         let got = self.read_csr(csr::TDATA1)?;
-        if got & (0xF << 12 | 0x7) != wanted || trigger::type_of(got, xlen) != kind_type {
+        if got & checked != control & checked || trigger::type_of(got, xlen) != kind_type {
             self.write_csr(csr::TDATA1, 0)?;
-            return Err(Error::Unsupported("that kind of match on this trigger"));
+            return Err(Error::Unsupported(
+                "that kind of match on this hart's triggers",
+            ));
+        }
+        if self.read_csr(csr::TDATA2)? != tdata2 {
+            self.write_csr(csr::TDATA1, 0)?;
+            return Err(Error::Unsupported(
+                "that address range on this hart's triggers",
+            ));
         }
         Ok(())
     }
@@ -974,8 +1042,8 @@ impl<D: Dmi> DebugModule<D> {
     }
 
     /// What trigger `slot` of the selected hart halts on, if it is set to halt on an
-    /// address. The hart must be halted.
-    pub fn trigger(&mut self, slot: usize) -> Result<Option<(TriggerKind, u64)>> {
+    /// address range. The hart must be halted.
+    pub fn trigger(&mut self, slot: usize) -> Result<Option<Trigger>> {
         if slot >= self.trigger_count()? {
             return Err(Error::InvalidArgument("no trigger with that index"));
         }
@@ -984,14 +1052,19 @@ impl<D: Dmi> DebugModule<D> {
         let control = self.read_csr(csr::TDATA1)?;
         let kind_type = trigger::type_of(control, xlen);
         if !matches!(kind_type, trigger::TYPE_MCONTROL | trigger::TYPE_MCONTROL6)
-            || control & (0xF << 12) != trigger::ACTION_DEBUG
+            || control & trigger::ACTION_MASK != trigger::ACTION_DEBUG
         {
             return Ok(None);
         }
         let Some(kind) = TriggerKind::from_bits(control) else {
             return Ok(None);
         };
-        Ok(Some((kind, self.read_csr(csr::TDATA2)?)))
+        let match_field = (control & trigger::MATCH_MASK) >> trigger::MATCH_SHIFT;
+        Ok(Trigger::decode(
+            kind,
+            match_field,
+            self.read_csr(csr::TDATA2)?,
+        ))
     }
 
     /// Turns trigger `slot` of the selected hart off. The hart must be halted.
@@ -1144,16 +1217,17 @@ impl<D: Dmi> DebugModule<D> {
             0 => Ok(()),
             code => {
                 self.dmi.write(dm::SBCS, sbcs::SBERROR)?;
-                let what = match code {
-                    1 => "timed out",
-                    2 => "hit an address with nothing there",
-                    3 => "was misaligned",
-                    4 => "used a size the bus does not support",
-                    _ => "failed",
+                let reason = match code {
+                    1 => "the system bus access timed out",
+                    2 => "nothing answers at that address on the system bus",
+                    3 => "the system bus access was misaligned",
+                    4 => "the system bus does not support that access size",
+                    _ => "the system bus access failed",
                 };
-                Err(Error::Target(format!(
-                    "a system bus access in the range starting at {address:#x} {what}"
-                )))
+                Err(Error::MemoryFault {
+                    address,
+                    reason: reason.into(),
+                })
             }
         }
     }
@@ -1220,9 +1294,10 @@ impl<D: Dmi> DebugModule<D> {
 /// Turns a failed program-buffer memory access into an error naming the address.
 fn memory_error(e: CommandError, doing: &str, address: u64) -> Error {
     match e {
-        CommandError::Exception => Error::Target(format!(
-            "{doing} memory at {address:#x} raised an exception on the hart"
-        )),
+        CommandError::Exception => Error::MemoryFault {
+            address,
+            reason: format!("{doing} it raised an exception on the hart"),
+        },
         other => other.into(),
     }
 }

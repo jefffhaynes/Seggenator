@@ -8,15 +8,22 @@ use std::time::Duration;
 
 use dbg_core::cmsis_dap::CmsisDap;
 use dbg_core::cmsis_dap::sim::DapSim;
+use dbg_core::jtag::JtagChain;
+use dbg_core::proto::Wire;
 use dbg_core::recording::{Recorder, Recording, Replay};
+use dbg_core::riscv::DebugModule;
+use dbg_core::riscv::dmi::JtagDtm;
+use dbg_core::sim::jtag::SimChain;
+use dbg_core::sim::riscv::{SharedModule, SimDebugModule, SimDtm};
 use dbg_core::sim::{SharedSim, SimChip, SimTarget};
 use dbg_core::target::{self, AttachOptions, Target};
 use tokio::sync::{broadcast, oneshot};
 
+use crate::context::{Context, Machine};
 use crate::error::{Error, Result};
 use crate::session::{Session, SessionInner};
 use crate::types::*;
-use crate::worker::{AttachSetup, BoxProbe, BoxTransport, Context, Shared};
+use crate::worker::{AttachSetup, BoxProbe, BoxTransport, Shared};
 
 /// Engine settings.
 #[derive(Clone, Debug)]
@@ -50,6 +57,10 @@ pub struct SessionOptions {
     /// [`packs`](Self::packs), then those installed in the CMSIS pack root
     /// ([`dbg_pack::pack_root`]). A device found in a pack listed in `packs` wins over a
     /// built-in family, so a pack can stand in for the built-in support.
+    ///
+    /// `riscv` (or `RISC-V`) opens a RISC-V target over JTAG instead: the Debug Module
+    /// behind the first RISC-V debug transport on the scan chain, with each of its harts
+    /// as a core. Its memory map is not known, and flash programming is not available.
     pub chip: Option<String>,
     /// CMSIS-Packs to look the chip up in before the installed ones: `.pack` files,
     /// unpacked packs, `.pdsc` files, or directories of packs.
@@ -93,6 +104,22 @@ impl Default for SessionOptions {
     }
 }
 
+/// A simulated probe with a RISC-V target behind it, registered with
+/// [`Engine::add_riscv_simulator`].
+///
+/// [`module`](Self::module) gives the test direct access to the simulated Debug Module:
+/// its harts' registers and memory, and making a running hart halt as a trigger would.
+#[derive(Clone, Debug)]
+pub struct RiscvSimulator {
+    /// The probe id to pass to [`Engine::open`].
+    pub id: ProbeId,
+    /// The simulated Debug Module and its harts.
+    pub module: SharedModule,
+}
+
+/// IDCODE of the simulated RISC-V debug transport.
+const SIM_RISCV_IDCODE: u32 = 0x1000_0001;
+
 /// A simulated probe registered with [`Engine::add_simulator`].
 ///
 /// [`sim`](Self::sim) gives the test direct access to the simulated target: poke and peek
@@ -127,6 +154,7 @@ pub(crate) struct EngineInner {
 #[derive(Debug, Default)]
 struct Registry {
     simulators: BTreeMap<ProbeId, SharedSim>,
+    riscv_simulators: BTreeMap<ProbeId, SharedModule>,
     replays: BTreeMap<ProbeId, Recording>,
     sessions: BTreeMap<SessionId, Session>,
     /// Probes in use: by an open or opening session, or by a closed session whose worker
@@ -217,6 +245,21 @@ impl Engine {
         Simulator { id, sim }
     }
 
+    /// Registers a simulated probe with a RISC-V Debug Module behind it, over JTAG, and
+    /// returns its handle. A session on it opens the RISC-V target without naming a
+    /// chip. It is described as a chip named `Simulated RISC-V` with the module's RAM:
+    /// 64 KiB at `0x8000_0000`, unless the test added more.
+    pub fn add_riscv_simulator(&self, module: SimDebugModule) -> RiscvSimulator {
+        let mut registry = self.inner.registry();
+        let id = ProbeId(format!("sim-{}", registry.next_simulator));
+        registry.next_simulator += 1;
+        let module: SharedModule = Arc::new(Mutex::new(module));
+        registry
+            .riscv_simulators
+            .insert(id.clone(), Arc::clone(&module));
+        RiscvSimulator { id, module }
+    }
+
     /// Registers a recorded session as a probe. Opening it replays the recording: the
     /// session's calls must send exactly the recorded commands. Background polling is off
     /// for replayed sessions, so that the traffic does not depend on timing.
@@ -246,6 +289,11 @@ impl Engine {
                 .simulators
                 .keys()
                 .map(|id| local(id, "Simulated probe", ProbeKind::Simulated));
+            let riscv_sims = registry
+                .riscv_simulators
+                .keys()
+                .map(|id| local(id, "Simulated RISC-V probe", ProbeKind::Simulated));
+            let sims = sims.chain(riscv_sims);
             let replays = registry
                 .replays
                 .keys()
@@ -328,15 +376,19 @@ impl Engine {
     ) -> Result<BoxProbe> {
         let transport: BoxTransport = match descriptor.kind {
             ProbeKind::Simulated => {
-                let sim = self
-                    .inner
-                    .registry()
-                    .simulators
-                    .get(&descriptor.id)
-                    .cloned()
-                    .ok_or_else(|| Error::ProbeNotFound(descriptor.id.clone()))?;
+                let registry = self.inner.registry();
                 // Simulators speak CMSIS-DAP with full-speed packets, like a basic probe.
-                Box::new(DapSim::new(sim, 64, 4))
+                if let Some(module) = registry.riscv_simulators.get(&descriptor.id) {
+                    let dtm = SimDtm::with_module(Arc::clone(module), SIM_RISCV_IDCODE);
+                    Box::new(DapSim::new(SimChain::new(vec![Box::new(dtm)]), 64, 4))
+                } else {
+                    let sim = registry
+                        .simulators
+                        .get(&descriptor.id)
+                        .cloned()
+                        .ok_or_else(|| Error::ProbeNotFound(descriptor.id.clone()))?;
+                    Box::new(DapSim::new(sim, 64, 4))
+                }
             }
             ProbeKind::Replay => {
                 let recording = self
@@ -398,13 +450,18 @@ impl Engine {
         let probe = self.open_probe(&descriptor, &options)?;
         // A simulator without a chip model gets a made-up chip description; one with a
         // model is identified like real hardware.
-        let simulated = descriptor.kind == ProbeKind::Simulated
-            && self
-                .inner
-                .registry()
-                .simulators
-                .get(&descriptor.id)
-                .is_some_and(|sim| matches!(sim.lock().chip(), SimChip::Generic));
+        let (simulated, riscv_simulator) = {
+            let registry = self.inner.registry();
+            let simulated = descriptor.kind == ProbeKind::Simulated;
+            let riscv = simulated && registry.riscv_simulators.contains_key(&descriptor.id);
+            let generic = simulated
+                && registry
+                    .simulators
+                    .get(&descriptor.id)
+                    .is_some_and(|sim| matches!(sim.lock().chip(), SimChip::Generic));
+            (generic || riscv, riscv)
+        };
+        let riscv = riscv_simulator || options.chip.as_deref().is_some_and(is_riscv);
         let poll = match descriptor.kind {
             ProbeKind::Replay => None,
             _ if options.record.is_some() => None,
@@ -429,15 +486,15 @@ impl Engine {
         std::thread::Builder::new()
             .name(format!("dbg-session-{id}"))
             .spawn(move || {
-                let attached = attach(probe, simulated, &options);
-                let (target, probe_info, info) = match attached {
+                let attached = attach(probe, simulated, riscv, &options);
+                let (machine, probe_info, info) = match attached {
                     Ok(v) => v,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
                         return;
                     }
                 };
-                let mut ctx = Context::new(target, info.clone(), id, thread_shared, events);
+                let mut ctx = Context::new(machine, info, id, thread_shared, events);
                 let setup = AttachSetup {
                     halt: options.halt,
                     catch_faults: options.catch_faults,
@@ -451,6 +508,7 @@ impl Engine {
                     let _ = ready_tx.send(Err(e));
                     return;
                 }
+                let info = ctx.info().clone();
                 if ready_tx.send(Ok((probe_info, info))).is_err() {
                     return;
                 }
@@ -489,12 +547,14 @@ impl Engine {
     }
 }
 
-/// Opens the target behind `probe` and describes it. Runs on the session thread.
+/// Opens the target behind `probe` and describes it: the RISC-V target on its JTAG chain
+/// with `riscv`, the Arm one over SWD otherwise. Runs on the session thread.
 fn attach(
     mut probe: BoxProbe,
     simulated: bool,
+    riscv: bool,
     options: &SessionOptions,
-) -> Result<(Target<BoxProbe>, ProbeInfo, TargetInfo)> {
+) -> Result<(Machine, ProbeInfo, TargetInfo)> {
     let raw = probe.info()?;
     let details = probe.details();
     let caps = raw.capabilities;
@@ -512,6 +572,10 @@ fn attach(
         },
         clock_hz: options.clock_hz,
     };
+    if riscv {
+        let (dm, info) = attach_riscv(probe, &probe_info, simulated, options)?;
+        return Ok((Machine::RiscV(dm), probe_info, info));
+    }
     let attach_options = AttachOptions {
         clock_hz: options.clock_hz,
         chip: options.chip.clone(),
@@ -540,7 +604,80 @@ fn attach(
         }];
     }
     let info = target_info(&description);
-    Ok((target, probe_info, info))
+    Ok((Machine::Arm(target), probe_info, info))
+}
+
+/// Whether `chip`, as [`SessionOptions::chip`] names it, asks for a RISC-V target.
+pub fn is_riscv(chip: &str) -> bool {
+    matches!(
+        chip.trim().to_ascii_lowercase().as_str(),
+        "riscv" | "risc-v"
+    )
+}
+
+/// Opens the RISC-V Debug Module on `probe`'s JTAG chain and describes the target as far
+/// as it can before the harts are examined; the worker's setup fills in each hart's ISA
+/// and triggers. `simulated` describes the simulator's chip and RAM.
+fn attach_riscv(
+    mut probe: BoxProbe,
+    probe_info: &ProbeInfo,
+    simulated: bool,
+    options: &SessionOptions,
+) -> Result<(crate::riscv::RiscvDebug, TargetInfo)> {
+    if !probe_info.capabilities.jtag {
+        return Err(Error::Unsupported(
+            "RISC-V targets are reached over JTAG, which this probe does not offer".into(),
+        ));
+    }
+    if let Some(hz) = options.clock_hz {
+        probe.set_clock(hz)?;
+    }
+    probe.connect(Wire::Jtag)?;
+    let mut chain = JtagChain::new(probe);
+    let scan = chain.scan_chain()?;
+    let mut dtm = JtagDtm::find(chain, &scan)?;
+    let idcode = dtm.idcode()?;
+    let dm = DebugModule::attach(dtm)?;
+    let cores = (0..dm.hart_count())
+        .map(|i| CoreInfo {
+            id: CoreId(i as u8),
+            name: format!("hart{i}"),
+            core_type: "RISC-V".into(),
+            arch: "riscv".into(),
+            cpuid: 0,
+            has_fpu: false,
+            breakpoints: 0,
+            watchpoints: 0,
+            registers: Vec::new(),
+        })
+        .collect();
+    let memory = if simulated {
+        vec![MemoryRegion {
+            name: "RAM".into(),
+            kind: MemoryKind::Ram,
+            start: 0x8000_0000,
+            size: 0x1_0000,
+            erase_size: None,
+        }]
+    } else {
+        Vec::new()
+    };
+    let info = TargetInfo {
+        // Left empty for the worker's setup to name after the first hart's ISA.
+        chip: if simulated {
+            "Simulated RISC-V".into()
+        } else {
+            String::new()
+        },
+        family: Some("riscv".into()),
+        vendor: idcode.manufacturer_name().map(Into::into),
+        dpidr: idcode.0,
+        cores,
+        memory,
+        guarded: Vec::new(),
+        source: None,
+    };
+    Ok((dm, info))
 }
 
 /// The CMSIS-Pack description of the chip named `chip`, unless a built-in family covers
@@ -623,7 +760,7 @@ fn target_info(d: &target::TargetDescription) -> TargetInfo {
                 watchpoints: c.watchpoints,
                 registers: dbg_core::cortex_m::CoreRegister::all(c.arch, c.has_fpu)
                     .into_iter()
-                    .map(Register)
+                    .map(Register::Arm)
                     .collect(),
             })
             .collect(),
