@@ -38,6 +38,14 @@ use hal::rcc::{
     PllMul, PllPreDiv, PllSource, Sysclk,
 };
 use hal::time::Hertz;
+
+/// pid.codes' vendor ID for open hardware.
+const VID: u16 = 0x1209;
+/// A pid.codes test product ID, which anyone may use in private testing but which is not
+/// unique: boards that leave the lab need an allocated one. It differs from the
+/// application's (`0x0001`), so that a host keeps separate driver bindings for the two,
+/// such as WinUSB bound to the bootloader with Zadig for dfu-util.
+const PID: u16 = 0x0002;
 use hal::usb::EndpointDataBuffer512;
 use hal::usbhs::Driver;
 use hal::{bind_interrupts, pac, peripherals, usbhs};
@@ -209,7 +217,7 @@ async fn main(spawner: Spawner) {
     let buffers = BUFFERS.init([EndpointDataBuffer512::default()]);
     let driver = Driver::new(p.USBHS, Irqs, p.PB7, p.PB6, buffers);
 
-    let mut config = embassy_usb::Config::new(0x1209, 0x0001);
+    let mut config = embassy_usb::Config::new(VID, PID);
     config.manufacturer = Some("Seggenator");
     config.product = Some("probe-hs bootloader");
     config.max_speed = UsbDeviceSpeed::High;

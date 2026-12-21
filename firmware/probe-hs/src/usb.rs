@@ -38,9 +38,11 @@ pub type EpIn = <UsbDriver as embassy_usb::driver::Driver<'static>>::EndpointIn;
 /// An OUT endpoint.
 pub type EpOut = <UsbDriver as embassy_usb::driver::Driver<'static>>::EndpointOut;
 
-/// pid.codes test vendor ID.
+/// pid.codes' vendor ID for open hardware.
 pub const VID: u16 = 0x1209;
-/// pid.codes test product ID.
+/// A pid.codes test product ID, which anyone may use in private testing but which is not
+/// unique: boards that leave the lab need an allocated one. The bootloader enumerates as
+/// `0x0002`, so that a host keeps separate driver bindings for the two.
 pub const PID: u16 = 0x0001;
 /// Manufacturer string.
 pub const MANUFACTURER: &str = "Seggenator";
