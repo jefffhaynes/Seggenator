@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::client::ClientInfo;
 use crate::error::{ApiError, ApiResult, ErrorKind};
-use crate::handle::ConfirmationHandle;
+use crate::handle::{ConfirmationHandle, SessionHandle};
 use crate::method::Method;
 use crate::tier::Tier;
 
@@ -198,6 +198,10 @@ pub struct CallInfo<'a> {
     pub ctx: &'a Ctx,
     /// Parameters as sent.
     pub params: &'a Value,
+    /// The session whose control [`Hooks::before`] took or renewed for the call, for
+    /// [`Hooks::after`] to end the call there. The parameters may not name the session, and
+    /// what they mean can change while the call runs, as sessions open and close.
+    pub session: std::sync::OnceLock<SessionHandle>,
 }
 
 /// Checks and records around every call a [`Router`] runs: policy, leases, the journal.
@@ -290,6 +294,7 @@ impl<S: Clone + Send + Sync + 'static> Router<S> {
                         tier: typed.tier(),
                         ctx: &ctx,
                         params: &params,
+                        session: std::sync::OnceLock::new(),
                     };
                     if let Err(refusal) = hooks.before(&state, &info).await {
                         let outcome = Err(refusal);

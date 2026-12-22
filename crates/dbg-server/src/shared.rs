@@ -78,6 +78,13 @@ impl Inner {
         self.map().get(&handle.0).cloned()
     }
 
+    /// Whether `handle` is a session that is still listed although its probe stopped
+    /// answering, so that nothing can be done with it but close it.
+    pub fn is_dead(&self, handle: SessionHandle) -> bool {
+        self.find_session(handle)
+            .is_some_and(|s| !s.engine.is_open())
+    }
+
     pub fn insert_session(&self, ses: Arc<Ses>) {
         self.map().insert(ses.handle.0, ses);
     }
