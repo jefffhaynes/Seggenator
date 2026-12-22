@@ -19,6 +19,7 @@ pub mod probe;
 pub mod record;
 pub mod resource;
 pub mod rtt;
+pub mod server;
 pub mod session;
 pub mod sym;
 pub mod var;

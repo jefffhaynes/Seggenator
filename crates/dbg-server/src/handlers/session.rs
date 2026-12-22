@@ -200,6 +200,12 @@ pub(crate) async fn open(
     p: SessionOpen,
 ) -> ApiResult<Reply<SessionOpened>> {
     let _opening = shared.opening.lock().await;
+    if *shared.stopping.borrow() {
+        return Err(
+            ApiError::new(ErrorKind::Transport, "the debug server is stopping")
+                .hint("Connect again in a moment; every dbg command starts a new debug server when none is running."),
+        );
+    }
     let probe = pick_probe(&shared, p.probe).await?;
     let mut existing = shared
         .sessions()

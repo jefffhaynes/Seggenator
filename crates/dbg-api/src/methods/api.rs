@@ -25,6 +25,10 @@ pub struct Description {
     pub api_version: String,
     /// Server name and version.
     pub server: String,
+    /// The server's program file was replaced since the server started: it runs an older
+    /// build than the one installed.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub outdated: bool,
     /// The calling client, as the server sees it.
     pub client: ClientInfo,
     /// The methods, by name.

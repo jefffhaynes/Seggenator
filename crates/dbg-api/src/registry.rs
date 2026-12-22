@@ -53,6 +53,7 @@ pub static METHODS: &[MethodInfo] = &[
     MethodInfo::of::<confirm::ConfirmGrant>(),
     MethodInfo::of::<confirm::ConfirmList>(),
     MethodInfo::of::<resource::ResourceRead>(),
+    MethodInfo::of::<server::ServerStop>(),
 ];
 
 /// The method named `name`.

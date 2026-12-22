@@ -274,3 +274,133 @@ fn mcp_serves_tools_that_reach_the_daemon() {
     let _ = child.wait();
     assert!(Path::new(&daemon.socket).exists());
 }
+
+/// A copy of `dbg` in a folder of its own, and the debug servers its commands start there.
+struct Installed {
+    dir: PathBuf,
+}
+
+impl Installed {
+    fn new(name: &str) -> Installed {
+        let dir = std::env::temp_dir().join(format!("dbg-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = Installed { dir };
+        installed.install();
+        installed
+    }
+
+    fn program(&self) -> PathBuf {
+        self.dir.join("dbg")
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.join("dbgd.sock")
+    }
+
+    /// Puts a new copy of `dbg` in place of the one there, as an installer does.
+    fn install(&self) {
+        let new = self.dir.join("dbg.new");
+        std::fs::copy(DBG, &new).unwrap();
+        // The copy may have the original's modification time; an update has its own.
+        std::fs::File::options()
+            .write(true)
+            .open(&new)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+        std::fs::rename(&new, self.program()).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(self.program())
+            .env("DBG_ENDPOINT", self.socket())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// Whether the debug server that answers runs an older program than the installed one,
+    /// and what `dbg call` said beside its answer.
+    fn outdated(&self) -> (bool, String) {
+        let out = self.run(&["call", "api.describe", "--json"]);
+        let about = parse(&out);
+        assert!(out.status.success(), "{about}");
+        (
+            about["outdated"] == true,
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        let _ = self.run(&["daemon", "--stop"]);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn updating_dbg_replaces_the_debug_server_left_running_once_nothing_uses_it() {
+    let dbg = Installed::new("update");
+    let (outdated, said) = dbg.outdated();
+    assert!(!outdated && said.is_empty(), "{said}");
+    // Nothing changed, so the server stays.
+    let (outdated, said) = dbg.outdated();
+    assert!(!outdated && said.is_empty(), "{said}");
+
+    // A program connected to the old server, such as the app, keeps it running.
+    let app = std::os::unix::net::UnixStream::connect(dbg.socket()).unwrap();
+    dbg.install();
+    let (outdated, said) = dbg.outdated();
+    assert!(outdated, "{said}");
+    assert!(
+        said.contains("one other connected client") && said.contains("dbg daemon --stop"),
+        "{said}"
+    );
+    let out = dbg.run(&["daemon", "--stop"]);
+    assert!(!out.status.success(), "{out:?}");
+
+    drop(app);
+    let started = Instant::now();
+    let said = loop {
+        let (outdated, said) = dbg.outdated();
+        if !outdated {
+            break said;
+        }
+        // The server notices the closed connection a moment later.
+        assert!(started.elapsed() < Duration::from_secs(10), "{said}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(said.contains("stopped a debug server"), "{said}");
+
+    let out = dbg.run(&["daemon", "--stop"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!dbg.socket().exists());
+    let out = dbg.run(&["call", "api.describe", "--no-start"]);
+    assert!(!out.status.success(), "the server is gone: {out:?}");
+}
+
+#[test]
+fn a_debug_server_started_by_hand_is_not_replaced() {
+    let dbg = Installed::new("by-hand");
+    let mut child = Command::new(dbg.program())
+        .args(["daemon", "--no-usb", "--endpoint"])
+        .arg(dbg.socket())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while !dbg.socket().exists() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    dbg.install();
+    let (outdated, said) = dbg.outdated();
+    assert!(outdated && said.contains("started by hand"), "{said}");
+    let out = dbg.run(&["daemon", "--stop"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(child.wait().unwrap().success());
+}

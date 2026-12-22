@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use dbg_api::rpc::{Endpoint, RpcClient};
-use dbg_api::{ApiError, ClientKind, registry};
+use dbg_api::{ApiError, ClientKind, ErrorKind, registry};
 use serde_json::{Value, json};
 
 /// Options shared by the commands that talk to the daemon.
@@ -79,6 +79,17 @@ pub struct DaemonArgs {
     /// the packs installed in the CMSIS pack root.
     #[arg(long, value_name = "PATH")]
     pack: Vec<PathBuf>,
+    /// Stop the debug server that is running instead of starting one, such as before or
+    /// after updating dbg. The next dbg command that needs one starts it again.
+    #[arg(long)]
+    stop: bool,
+    /// With --stop: stop it even while sessions are open or other programs use it. Only at
+    /// an interactive terminal.
+    #[arg(long, requires = "stop")]
+    force: bool,
+    /// Set by the dbg commands that start a debug server because none is running.
+    #[arg(long, hide = true)]
+    background: bool,
 }
 
 /// Who a call is attributed to.
@@ -147,6 +158,10 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
+    if args.stop {
+        return stop(args);
+    }
+    let program = dbg_server::ProgramFile::current();
     runtime()?.block_on(async move {
         let endpoint = args
             .endpoint
@@ -168,8 +183,12 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
             }
             Some(SimScenario::Stm32f4) => {
                 let dir = std::env::temp_dir().join(format!("dbg-demo-{}", std::process::id()));
-                let demo = Demo::stm32f4(engine.clone(), Scenario::Demo, &dir)
-                    .map_err(|e| format!("cannot write the simulated board's firmware to {}: {e}", dir.display()))?;
+                let demo = Demo::stm32f4(engine.clone(), Scenario::Demo, &dir).map_err(|e| {
+                    format!(
+                        "cannot write the simulated board's firmware to {}: {e}",
+                        dir.display()
+                    )
+                })?;
                 Some(demo)
             }
         };
@@ -187,25 +206,36 @@ pub fn daemon(args: DaemonArgs) -> Result<ExitCode, String> {
                 lease_idle: Duration::from_secs(args.lease_idle),
                 images,
                 packs: args.pack,
+                process: Some(dbg_server::ServerProcess {
+                    background: args.background,
+                    program,
+                }),
                 ..Default::default()
             },
         );
         eprintln!("dbgd: listening on {endpoint}");
         let api: Arc<dyn dbg_api::Api> = Arc::new(server.clone());
-        let on_gone = server.clone();
+        let (on_came, on_gone) = (server.clone(), server.clone());
+        let came = move |id| on_came.client_connected(id);
         let served = tokio::select! {
-            r = endpoint.serve_with(api, move |id| on_gone.client_gone(id)) => r.map_err(|e| e.to_string()),
+            r = endpoint.serve_with(api, came, move |id| on_gone.client_gone(id)) => {
+                r.map_err(|e| (e.kind() != std::io::ErrorKind::AddrInUse, e.to_string()))
+            }
             () = stop_signal() => Ok(()),
+            () = server.stopped() => Ok(()),
         };
-        eprintln!("dbgd: closing sessions");
-        server.shutdown().await;
-        drop(demo);
+        // Nothing listens from here on. The socket goes first, because another debug server
+        // can take its place as soon as this one stops answering. One that belongs to a
+        // server that was already running stays.
         #[cfg(unix)]
-        {
+        if !matches!(served, Err((false, _))) {
             let Endpoint::Unix(path) = &endpoint;
             let _ = std::fs::remove_file(path);
         }
-        served.map(|()| ExitCode::SUCCESS)
+        eprintln!("dbgd: closing sessions");
+        server.shutdown().await;
+        drop(demo);
+        served.map(|()| ExitCode::SUCCESS).map_err(|(_, e)| e)
     })
 }
 
@@ -229,7 +259,7 @@ pub(crate) async fn stop_signal() {
 /// Connects to the daemon, starting one in the background if none answers.
 pub(crate) async fn connect(c: &Connect) -> Result<RpcClient, String> {
     let endpoint = c.endpoint();
-    if let Ok(client) = endpoint.connect().await {
+    if let Some(client) = connect_current(&endpoint, !c.no_start).await {
         return Ok(client);
     }
     if c.no_start {
@@ -247,6 +277,142 @@ pub(crate) async fn connect(c: &Connect) -> Result<RpcClient, String> {
     Err(format!(
         "started `dbg daemon` but it is not answering on {endpoint}; see its log next to the socket"
     ))
+}
+
+/// Connects to the debug server on `endpoint`, or returns `None` when none answers.
+///
+/// One left over from before dbg was updated is stopped first when nothing uses it and
+/// `replace` allows, and `None` returned, so that the caller starts the new version. One
+/// that is in use is left running, with a warning.
+pub(crate) async fn connect_current(endpoint: &Endpoint, replace: bool) -> Option<RpcClient> {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let client = endpoint.connect().await.ok()?;
+    let Some(server) = left_over(&client).await else {
+        return Some(client);
+    };
+    let why = if replace {
+        match client
+            .request("server.stop", json!({"background_only": true}))
+            .await
+        {
+            Ok(_) => {
+                if wait_until_gone(&client).await {
+                    eprintln!("dbg: stopped {server}");
+                    return None;
+                }
+                "it did not stop when asked".to_owned()
+            }
+            // Servers from before server.stop existed.
+            Err(e) if e.kind == ErrorKind::MethodNotFound => "it can't be asked to stop".to_owned(),
+            Err(e) => e.message,
+        }
+    } else {
+        "--no-start was given".to_owned()
+    };
+    WARNED.call_once(|| {
+        eprintln!(
+            "dbg: warning: still using {server}, because {why}; some calls may fail. Stop it with \
+             `dbg daemon --stop` (or end its process) and run this again"
+        );
+    });
+    Some(client)
+}
+
+/// What a debug server that is older than this program is, in words, or `None` for one that
+/// is not older.
+async fn left_over(client: &RpcClient) -> Option<String> {
+    let about = client
+        .request("api.describe", json!({"namespace": "api"}))
+        .await
+        .ok()?;
+    let name = about.get("server")?.as_str()?;
+    let theirs = version_in(name)?;
+    let ours = version_in(env!("CARGO_PKG_VERSION"))?;
+    if theirs < ours {
+        return Some(format!(
+            "the debug server of an older version ({name}; this is dbg {})",
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
+    let replaced = about.get("outdated").and_then(Value::as_bool) == Some(true);
+    (theirs == ours && replaced).then(|| {
+        format!("a debug server ({name}) that was running before its program file was replaced")
+    })
+}
+
+/// The version at the end of a server's name, such as "dbgd 0.1.0".
+fn version_in(name: &str) -> Option<[u64; 3]> {
+    let version = name.split_whitespace().last()?;
+    let mut numbers = version
+        .split(['-', '+'])
+        .next()?
+        .split('.')
+        .map(|n| n.parse().ok());
+    let version = [numbers.next()??, numbers.next()??, numbers.next()??];
+    numbers.next().is_none().then_some(version)
+}
+
+/// Waits for a server that was asked to stop to end, which closes the connection, and
+/// returns whether it did.
+async fn wait_until_gone(client: &RpcClient) -> bool {
+    let deadline = std::time::Instant::now() + STOP_TIMEOUT;
+    while std::time::Instant::now() < deadline {
+        let asked = client.request("api.describe", json!({"namespace": "api"}));
+        match tokio::time::timeout(STOP_TIMEOUT, asked).await {
+            Ok(Err(e)) if e.kind == ErrorKind::Transport => return true,
+            _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+    false
+}
+
+/// How long a server that was asked to stop has to close its sessions and end.
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `dbg daemon --stop`: stops the debug server that is running, if one is.
+fn stop(args: DaemonArgs) -> Result<ExitCode, String> {
+    if args.force && !interactive() {
+        return Err(
+            "`--force` ends what others are doing, so it needs an interactive terminal".into(),
+        );
+    }
+    let endpoint = args
+        .endpoint
+        .as_deref()
+        .map_or_else(Endpoint::default_for_user, Endpoint::parse);
+    runtime()?.block_on(async move {
+        let Ok(client) = endpoint.connect().await else {
+            println!("No debug server is running on {endpoint}.");
+            return Ok(ExitCode::SUCCESS);
+        };
+        let kind = if interactive() {
+            ClientKind::Person
+        } else {
+            ClientKind::Agent
+        };
+        identify(&client, kind, "dbg daemon --stop").await?;
+        match client
+            .request("server.stop", json!({"force": args.force}))
+            .await
+        {
+            Ok(_) if wait_until_gone(&client).await => {
+                println!("Stopped the debug server on {endpoint}.");
+                Ok(ExitCode::SUCCESS)
+            }
+            Ok(_) => Err(format!(
+                "the debug server on {endpoint} was asked to stop but is still running after {} s",
+                STOP_TIMEOUT.as_secs()
+            )),
+            Err(e) if e.kind == ErrorKind::MethodNotFound => Err(format!(
+                "the debug server on {endpoint} is from an older version, which can't be asked \
+                 to stop; end its `dbg daemon` process instead"
+            )),
+            Err(e) => {
+                print_error(&e, false);
+                Ok(ExitCode::FAILURE)
+            }
+        }
+    })
 }
 
 /// Starts `dbg daemon` detached from this terminal, logging next to its socket.
@@ -271,6 +437,7 @@ pub(crate) fn start_daemon(endpoint: &Endpoint) -> Result<(), String> {
         .arg("daemon")
         .arg("--endpoint")
         .arg(endpoint.to_string())
+        .arg("--background")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log);

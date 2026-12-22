@@ -478,6 +478,8 @@ export type DescriptionReply = {
   methods: MethodSummary[];
   /** Calls that would likely help next, most useful first. Callers may ignore them. */
   next?: Next[];
+  /** The server's program file was replaced since the server started: it runs an older build than the one installed. */
+  outdated?: boolean;
   /** Server name and version. */
   server: string;
   /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
@@ -1647,6 +1649,30 @@ export type RunOutcomeReply = {
 /** Run state of one core. */
 export type RunState = "running" | "halted" | "sleeping" | "locked_up" | "in_reset" | "detached" | "unknown";
 
+/** Stop the debug server, such as after installing another version of it. Every dbg command starts a new one when it needs it. Refused while a session is open or another client is connected, unless a person forces it. */
+export type ServerStop = {
+  /** Stop only a server that a dbg command started in the background, not one that a person started with options of their own. */
+  background_only?: boolean;
+  /** Stop even while sessions are open or other clients are connected. The sessions are closed and their targets run on. Only a person may ask for this. */
+  force?: boolean;
+};
+
+/**
+ * A successful answer: a plain summary, the method's own fields, the session's state, and likely follow-up calls.
+ *
+ * On the wire the method's fields sit beside `summary`, `state` and `next` in one object.
+ */
+export type ServerStoppingReply = {
+  /** Calls that would likely help next, most useful first. Callers may ignore them. */
+  next?: Next[];
+  /** The sessions that are closed with it. */
+  sessions: SessionHandle[];
+  /** Where the target is now: run state, PC as function and line, halt reason, VTREF. Present on every answer about a session, so a caller never spends a call asking. */
+  state?: State | null;
+  /** One or two plain sentences saying what happened, for people and agents alike. */
+  summary: string;
+};
+
 /** Close a session and release the probe. Breakpoints this server set are removed and the core is left running unless `resume` is false. Other clients sharing the session lose it. */
 export type SessionClose = {
   /** Resume the core before detaching, if it is halted. */
@@ -2248,6 +2274,8 @@ export interface Methods {
   "confirm.list": { params: ConfirmList; result: PendingConfirmationsReply };
   /** Read a slice of a dbg:// resource. Tier: observe. */
   "resource.read": { params: ResourceRead; result: ResourceSliceReply };
+  /** Stop the debug server. Tier: control. */
+  "server.stop": { params: ServerStop; result: ServerStoppingReply };
 }
 
 /** A method's name. */
@@ -2303,4 +2331,5 @@ export const METHOD_INFO: Record<MethodName, { tier: Tier; summary: string; idem
   "confirm.grant": { tier: "observe", summary: "Grant or refuse a pending confirmation (people only).", idempotent: false },
   "confirm.list": { tier: "observe", summary: "List confirmations waiting for a person.", idempotent: true },
   "resource.read": { tier: "observe", summary: "Read a slice of a dbg:// resource.", idempotent: true },
+  "server.stop": { tier: "control", summary: "Stop the debug server.", idempotent: true },
 };

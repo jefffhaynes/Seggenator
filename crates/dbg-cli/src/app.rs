@@ -209,6 +209,8 @@ async fn serve(args: AppArgs) -> Result<ExitCode, String> {
             start: !args.no_start,
             starting: Arc::default(),
         };
+        // A server left over from before dbg was updated makes way for the new one.
+        drop(crate::server::connect_current(&daemon.endpoint, daemon.start).await);
         // Reach the server now, so a problem shows here rather than as a blank window.
         drop(daemon.open().await?);
         eprintln!("dbg app: using the debug server on {}", daemon.endpoint);
