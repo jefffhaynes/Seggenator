@@ -20,6 +20,7 @@ use tokio::time::Instant;
 
 use crate::condition::{Op, compare, number};
 use crate::convert::engine_error;
+use crate::events::now_us;
 use crate::session::Ses;
 use crate::shared::Shared;
 use crate::stepping::TempBreakpoints;
@@ -446,6 +447,7 @@ async fn run(
     ctx: &Ctx,
 ) -> ApiResult<(Stop, Duration)> {
     let caller = ctx.client.id;
+    let began_us = now_us();
     // The caller controls the session now: the lease check before the call gave it control.
     // If it loses control while waiting (a person takes over, or the caller disconnects),
     // the wait ends at once, so the call never acts for a client that no longer controls
@@ -521,6 +523,11 @@ async fn run(
                     ApiError::new(dseg_api::ErrorKind::ProbeDisconnected, event.summary)
                         .hint("Check the cable and the target's power, then open a new session."),
                 );
+            }
+            // The event pump can report what happened before this call late, such as the
+            // reset of a core.reset that has just returned. That is not what it waits for.
+            if event.time_us < began_us {
+                continue;
             }
             if event.kind == EventKind::Reset && std::mem::take(&mut releases_reset) {
                 continue;
