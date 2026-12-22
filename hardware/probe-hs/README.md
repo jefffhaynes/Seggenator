@@ -2,7 +2,7 @@
 
 The next tier up from [probe-lite](../probe-lite/): a two-layer, 64 × 38 mm board aimed at what SEGGER's J-Link
 BASE and PLUS do. It has 480 Mbit/s USB, SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying),
-SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.28 at 1,000 boards and $4.05 for
+SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.51 at 1,000 boards and $4.51 for
 one. Every fitted part is on the top side, so JLCPCB can assemble it in one pass. Four M2 holes inside the
 outline hold it in a 3D-printed case, and a green LED shows when target power is on.
 
@@ -12,14 +12,18 @@ The design is a native Waffle EDA project: open `probe-hs.waffle` in Waffle 0.8.
 
 ![The routed board, rendered by Waffle: top copper red, bottom copper blue, the GND pours shaded](docs/board.png)
 
-**Status: designed, quoted, not ordered.** The schematic passes Waffle's ERC, and the routed board passes Waffle's
-board check against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). Waffle's JLCPCB job makes the
-gerbers, drill, BOM and placement files, and JLCPCB quoted $51.69 for five assembled boards (see
-[Ordering](#ordering)). A pre-order review found and fixed a crystal footprint that put the crystal on the wrong
-pads, and the placement file's rotations, which differ from JLCPCB's footprints for 15 parts (see
-[Ordering](#ordering)). The firmware is in [`firmware/probe-hs`](../../firmware/probe-hs/): it builds, but no
-board has run it yet. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the checklist for the
-first boards.
+**Status: Rev A ordered from JLCPCB in December 2026; Rev B designed, not ordered.** Rev A, as ordered, is this
+folder as of commit `a5bc049`. A review after ordering found that Rev A's target-power interlock can't work: a
+target with its own supply above 3.3 V lifts the MCU's 3.3 V rail past its 4.0 V maximum while target power is
+on (see [Target power](#target-power)). On Rev A, switch target power on only for a target with no supply of its
+own. Rev B, the design in this folder now, gives target power its own regulator and a load switch instead, and
+changes nothing else. Its schematic passes Waffle's ERC, and the routed board passes Waffle's board check
+against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). Waffle's JLCPCB job makes the gerbers,
+drill, BOM and placement files (see [Ordering](#ordering)). An earlier pre-order review found and fixed a crystal
+footprint that put the crystal on the wrong pads, and the placement file's rotations, which differ from
+JLCPCB's footprints for 12 parts. The firmware is in [`firmware/probe-hs`](../../firmware/probe-hs/): it builds,
+but no board has run it yet. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the checklist
+for the first boards.
 
 ## The target: J-Link BASE and PLUS
 
@@ -49,11 +53,11 @@ models.
 | Clock | 12 MHz crystal (YXC X322512MSB4SI, a JLCPCB basic part) with 33 pF load capacitors |
 | Target I/O | six Nexperia 74LVC1T45GW single-bit translators, 1.2 to 5.5 V: SWCLK/TCK, SWDIO/TMS, TDI (and VCOM TX), TDO/SWO, VCOM RX, nTRST |
 | Target connectors | Arm's 10-pin Cortex Debug (1.27 mm keyed box header, SMD) and J-Link's 20-pin (2.54 mm keyed box header, through-hole), both fitted |
-| Target power | 3.3 V out on VTREF through two back-to-back P-FETs with a soft start, an interlock that turns it off if VTREF is driven above about 3.6 V, and a green LED (see [Target power](#target-power)) |
+| Target power | 3.3 V out on VTREF from a regulator of its own (U10) through a TI TPS22917 load switch (U11) with a soft start and reverse-current blocking, and a green LED (see [Target power](#target-power)) |
 | Target reset | open-drain pull-down (2N7002) |
 | Sensing | VTREF and nRESET halved into ADC pins (nRESET through 1 MΩ + 1 MΩ with a 10 nF filter) |
 | USB | USB-C receptacle (USB 2.0 pins), 5.1 kΩ Rd on each CC, USBLC6-2SC6 ESD array on D+, D- and VBUS |
-| Supply | AMS1117-3.3, 1 A, SOT-223 |
+| Supply | two AMS1117-3.3s, 1 A, SOT-223: U1 for the probe, U10 for target power |
 | Other | BOOT button (read by firmware), a blue status LED, five test pads for first programming with a WCH-LinkE (SWDIO, SWCLK, NRST, 3.3 V, GND), four M2 mounting holes |
 
 The 10-pin header follows Arm's Cortex Debug pinout: 1 VTREF, 2 SWDIO/TMS, 3 GND, 4 SWCLK/TCK, 5 GND, 6 SWO/TDO,
@@ -97,33 +101,52 @@ DC3-2.54-20PAS, C2977593, $0.12 for one, $0.08 from 160) takes the 20-way 2.54 m
 ST-Link/V2 use, so their 20-to-10-pin adapters work too, and it feeds the [target adapter](../target-adapter/)
 for STM32's STDC14, TI's 14-pin, Arm's 20-pin 1.27 mm, Raspberry Pi's 3-pin JST-SH and loose jumper wires.
 
-**The LDO.** High-speed USB and the 144 MHz core draw more than probe-lite's 200 mA XC6206 should carry with a
-target on top. The AMS1117-3.3 is a basic part rated 1 A; staying inside a USB 2.0 port's 500 mA leaves about
-300 mA for the target. At 350 mA it drops 1.7 V and dissipates 0.6 W, which a SOT-223 handles with its copper
-tab.
+**The LDOs.** High-speed USB and the 144 MHz core draw more than probe-lite's 200 mA XC6206 should carry. The
+AMS1117-3.3 is a basic part rated 1 A, and Rev B has two: U1 for the probe and U10 for target power alone, so a
+target can't reach the MCU's supply whatever it does. Staying inside a USB 2.0 port's 500 mA leaves about 300 mA
+for the target. At 300 mA U10 drops 1.7 V and dissipates about 0.5 W; Waffle's thermal map puts its junction at
+about 61 °C in 25 °C still air, on the board's copper (warmer inside the case). Both are specified down to no
+load, so U10 needs no minimum load while target power is off. Rev A had only U1, which fed target power too.
+
+**The load switch.** TI's TPS22917DBVR (LCSC C2681320, $0.37 for one and $0.19 at 1,000, an extended part):
+about 90 mΩ at 3.3 V, an ON pin that takes the MCU's 3.3 V logic, a soft start set by one capacitor, and reverse
+blocking, so while it is off a powered target can't feed back into U10 (under 1 µA). One SOT-23-6 and a capacitor
+replace Rev A's two P-FETs, the N-FET that drove them and their three resistors and capacitor.
 
 **ESD.** The USBLC6-2SC6 is made for high-speed USB lines; a probe gets plugged and unplugged far more often
 than most boards.
 
 ## Target power
 
-Q1 and Q2 (AO3401A P-FETs, sources joined, so neither body diode can feed through) switch the 3.3 V rail onto
-VTREF. Q3 (2N7002), driven by TPWR_EN, pulls their gates down through R20 (10 kΩ); R19 and C19 between gate and
-source give the soft start, and R21 (100 kΩ) holds TPWR_EN low while the MCU is in reset.
+U10, an AMS1117-3.3 of its own (C25 on its input, C24 on its output), makes TPWR_IN from VBUS, and U11 (TPS22917)
+switches TPWR_IN onto VTREF when TPWR_EN is high. C26 decouples U11's input, C27 (1 nF, from CT to its input)
+sets the soft start, a few milliseconds to full voltage (TI gives 4 ms at 5 V), and U11's output discharge pin is
+left open, so VTREF isn't pulled down when power goes off. R21 (100 kΩ) holds TPWR_EN low while the MCU is in
+reset.
 
-- **Interlock.** Q5 (SS8550, PNP) has its emitter on VTREF and its base held at about 3.0 V by R29 (100 kΩ to
-  3.3 V) and R30 (1 MΩ to GND). If the target side drives VTREF above about 3.6 V while target power is on, for
-  example a target running from its own 5 V, Q5 turns on and pulls the FETs' gates up to VTREF, so both turn off
-  whatever TPWR_EN says and the target can't push current back into the probe's 3.3 V rail.
-- **No current limit.** The FETs pass whatever the target draws, up to what the AMS1117 and the USB port give. A
-  short on VTREF pulls the 3.3 V rail down, the MCU browns out and resets, and R21 then turns target power off.
-  Smaller overloads aren't caught in hardware. Firmware can see them roughly, to about ±10 mA, as the drop across
-  the two FETs: VTREF read on its sense pin against the 3.3 V rail.
+- **A target with its own supply.** Nothing a target does to VTREF reaches the MCU's 3.3 V rail: U10 is a
+  separate regulator, and the only other parts on VTREF are the six translators' target-side supply pins, the
+  100 kΩ pull-ups on the target lines, their decoupling capacitors and the 100 kΩ + 100 kΩ sense divider into the ADC (5 V on VTREF puts 2.5 V on the
+  ADC pin). While target power is off, U11 blocks current from VTREF back into TPWR_IN (under 1 µA). If a target
+  with a higher supply comes up while target power is on, it lifts TPWR_IN through U11 until the firmware sees
+  VTREF above 3.5 V and drops TPWR_EN, within about 10 ms. U11 also cuts itself off if the reverse current
+  reaches about 0.5 A. A target on a 3.3 V supply of its own simply runs in parallel with U10 until firmware
+  turns target power off.
+- **No current limit** beyond U10's own, about 1 A (U11 has none). A short on VTREF loads only U10, which limits
+  at about 1 A, and the firmware turns power off when VTREF stays under 3.0 V, after about 20 ms at power-on or
+  within about 10 ms later. The probe's own 3.3 V rail doesn't see it, though a weak USB port can sag for those
+  milliseconds. Smaller overloads aren't caught: the ADC doesn't see U10's output, so the drop across U11 can't
+  be read (Rev A could read the drop across its FETs, to about ±10 mA).
 - **The green LED.** D2 (KT-0805G, LCSC C2297) and R31 (1 kΩ) hang off TPWR_EN, so the LED lights whenever
-  firmware turns target power on, at about 0.5 to 1 mA. It shows the request, not the output: if the interlock
-  has turned the FETs off, the LED stays lit until firmware drops TPWR_EN. Firmware should drop TPWR_EN whenever
-  VTREF reads above 3.5 V with power on. If the LED is too dim behind a case, R31 can be 470 Ω (C25117, already on
-  the BOM as R4) for about twice the current.
+  firmware turns target power on, at about 0.5 to 1 mA. It shows the request, not the output. If the LED is too
+  dim behind a case, R31 can be 470 Ω (C25117, already on the BOM as R4) for about twice the current.
+- **Rev A** switched the MCU's own 3.3 V rail onto VTREF through two P-FETs, Q1 and Q2 (AO3401A, sources joined),
+  driven by Q3 (2N7002) with a soft start from R19, R20 and C19. Its interlock, Q5 (SS8550, PNP, emitter on
+  VTREF), had its base held at about 3.0 V from that same 3.3 V rail by R29 and R30. A target driving VTREF to
+  5 V therefore pulls the whole rail up through the FETs, to about 4.9 V, the base rises with it, and Q5 never
+  turns on: the MCU sits past its 4.0 V absolute maximum until the firmware drops TPWR_EN, up to about 10 ms
+  later. On Rev A the firmware's checks are the only protection, so switch target power on only for a target
+  with no supply of its own.
 - **The nRESET sense divider** is 1 MΩ + 1 MΩ (R25, R26), so it loads a target's reset pull-up by under 2 µA,
   with C23 (10 nF) across the lower leg as a filter (about 5 ms).
 - **Raspberry Pi's 3-pin port** on the [target adapter](../target-adapter/) has no VTREF pin. Switching target
@@ -137,7 +160,8 @@ board's top-left corner, X right, Y down, mm) they are at (2.5, 10.6), (45.75, 7
 3.5 mm of a hole's centre on either side, so each takes a 7 mm heat-set insert boss in the case, an M2 pan or socket
 head (3.8 mm) and a 5 mm washer. The closest parts: the USB-C at 3.58 mm from (2.5, 10.6); the 10-pin header's
 body at 3.68 mm from (45.75, 7.5); the 10-pin header's body at 3.53 mm and the 20-pin header's body at 3.55 mm
-from (50.6, 27.35), which sits between them; and nothing within 9 mm of (3, 35).
+from (50.6, 27.35), which sits between them; and U10's body at 4.65 mm from (3, 35) (Rev A had nothing within
+9 mm of it).
 
 For the case: the 20-pin box header is 8.6 mm tall (ZHOURI's drawing; allow 9), the 10-pin header 4.9 mm and the
 USB-C 3.3 mm; every other part is 1.8 mm or less. Both LEDs need a window or a light pipe in the lid: the blue
@@ -146,22 +170,23 @@ status LED D1 at (29.3, 7.0) and the green target-power LED D2 at (29.3, 35.0). 
 
 ## Cost
 
-Parts at JLCPCB's prices on 19 December 2026 (LCSC part pages):
+Rev B's parts at JLCPCB's prices on 21 December 2026, each line at the price break for its quantity:
 
 | Boards | Parts per board |
 |---|---|
-| 1 | $4.05 |
-| 10 | $3.55 |
-| 100 | $2.77 |
-| 1,000 | $2.28 |
+| 1 | $4.51 |
+| 10 | $4.01 |
+| 100 | $3.03 |
+| 1,000 | $2.51 |
 
-Before the board itself, assembly, and attrition. The MCU is 43% of it. These figures predate the target-power
-interlock, the reset filter and the green LED, which are all basic parts and add a few cents. 75 parts are fitted
-(74 by JLCPCB and the 20-pin header by hand), of 27 part types;
-seven types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the USB ESD
-array, the translators, the USB-C receptacle, the two box headers and the blue LED. The rest are basic parts. The 20-pin
-header is through-hole, so it adds JLCPCB's through-hole assembly step (or one hand-soldered part). Every fitted part
-carries its LCSC number in the `LCSC #` parameter.
+Before the board itself, assembly, and attrition, and with the 20-pin header included. The MCU is 36 to 39% of
+it. Rev B's target power adds about $0.43 a board for one and $0.23 at 1,000 over Rev A's, most of it the load
+switch and the second regulator. 72 parts are fitted (71 by JLCPCB and the 20-pin header by hand), of 27 part
+types; eight types are JLCPCB "extended" parts, which add a loading fee per order (about $3 each): the MCU, the
+USB ESD array, the translators, the USB-C receptacle, the two box headers, the blue LED and, new in Rev B, the
+load switch. The rest are basic parts. The 20-pin header is through-hole, so it adds JLCPCB's through-hole
+assembly step (or one hand-soldered part). Every fitted part carries its LCSC number in the `LCSC #`
+parameter.
 
 **Stock and cost check (19 December 2026).** Every part is in JLCPCB's stock. The target series resistors were
 33 Ω, but JLCPCB's basic 33 Ω 0402 (C25105) became pre-order only, with a 10,000-piece minimum, so four of them
@@ -256,8 +281,9 @@ target side only listens, target power is off, and reset is released. Rules for 
    start of flash. From then on the host tool updates the probe over USB: it sends a "reboot to update" command,
    the firmware leaves a flag in RAM and resets, and the bootloader sees the flag and stays in update mode.
    Holding BOOT while plugging in is only for recovery, if the main firmware is broken.
-6. **Target power.** Read VTREF before turning TPWR_EN on, and drop TPWR_EN if VTREF goes above 3.5 V (the
-   interlock has already cut the power, but the green LED follows TPWR_EN).
+6. **Target power.** Read VTREF before turning TPWR_EN on, and drop TPWR_EN if VTREF goes above 3.5 V or below
+   3.0 V. On Rev B a higher target supply can't reach the MCU's rail, but it holds TPWR_IN up through U11 until
+   TPWR_EN drops; on Rev A this check is the only protection the MCU has (see [Target power](#target-power)).
 
 ### VCOM
 
@@ -277,7 +303,8 @@ pin: there, firmware can receive on the SWO line instead (USART1 on PA8), when S
 
 As with probe-lite, the project was built through Waffle's own MCP server with the project open in Waffle, so
 each step was saved with Waffle's editing commands and redrawn in the open window. `PinHeader_1x07_P2.54mm` in
-`libraries/` is unused (the 20-pin header replaced it) and can be deleted in Waffle. The two box headers' library
+`libraries/` is unused (the 20-pin header replaced it) and can be deleted in Waffle, and so are `AO3401A` and
+`PNP transistor, SOT-23` since Rev B (Rev A's target-power FETs and interlock). The two box headers' library
 files keep their first names (`PinHeader_2x05_P1.27mm_SMD`, `PinHeader_2x10_P2.54mm_Vertical`); the footprints in
 them are now named `IDC-Header_...`.
 
@@ -307,12 +334,13 @@ outlines) but true to size, which is what the case needs, and as our own work th
 licence like the rest of the design. Hong Cheng's drawing doesn't number J2's pins, so its key slot follows the
 footprint; ZHOURI's marks pin 1 on the slot side, as J3's footprint has it.
 
-**Placement.** USB-C at the left edge with the ESD array beside it and the LDO above. The MCU sits in the
+**Placement.** USB-C at the left edge with the ESD array beside it, the probe's LDO above and target power's
+LDO (U10) below. The MCU sits in the
 middle-left, turned so the pins that feed the translators face right, with its crystal below-left and its
 decoupling capacitors in a ring just clear of the pins. The six translators run down a column at 5 mm pitch,
 ordered nTRST, VCOM RX, TDI, TDO, SWDIO, SWCLK from the top so their lines from the MCU don't cross. The 10-pin
-header is right of them, turned so its signal row faces the translators, with the target power and reset FETs
-below it, and the 20-pin box header runs along the right edge. The BOOT button is near the bottom edge under the
+header is right of them, turned so its signal row faces the translators, with the target-power switch U11 and
+the reset FET below it, and the 20-pin box header runs along the right edge. The BOOT button is near the bottom edge under the
 MCU; the 3.3 V and GND test pads are at the top edge by the LDO, and the SWDIO, SWCLK and NRST pads beside the
 MCU. The blue status LED is at the top edge and the green target-power LED straight below it at the bottom edge,
 so one style of light pipe serves both; the mounting holes are in the gaps the parts leave (see
@@ -322,46 +350,50 @@ so one style of light pipe serves both; the mounting holes are in the gaps the p
 with a 0.15 mm gap as a differential pair: about 15 mm from the USB-C through the ESD array to the MCU, with the
 two lines 1 mm apart in length. It isn't impedance-controlled: 90 Ω on a 1.6 mm 2-layer board would take tracks
 about 2.4 mm wide, so it is kept short instead. Then the signals at 0.2 mm (0.15 mm where they leave the QFN)
-and the power nets (VBUS, +3V3, TPWR_S, VTREF) at 0.4 mm, necking to 0.2 mm at small pads, and GND last, with a
+and the power nets (VBUS, +3V3, VTREF, and Rev A's TPWR_S) at 0.4 mm, necking to 0.2 mm at small pads, and GND last, with a
 GND pour on both sides and five thermal vias in the MCU's exposed pad. A few lines were drawn by hand where the
 router boxed itself in: the MCU's 3.3 V pins to their capacitors, VTREF_SENSE, BOOT (out between pins 4 and 6
 and down through two vias to the button) and nTRST, which the router first sent 70 mm round the regulator and
 now drops through a via beside the MCU to run 25 mm on the bottom. The router also put vias inside SMD pads;
 every one was moved just outside, so the only vias left in pads are the five thermal vias in the MCU's exposed
-pad. The board has 130 vias (0.6 mm, 0.3 mm drill) and 404 tracks.
+pad. Rev B's target-power parts were placed and routed by hand in Waffle: TPWR_IN runs 0.4 mm on the bottom
+along the board's lower edge from U10 to U11, 1 mm wide from U10's tab to C24. The board has 133 vias (0.6 mm,
+0.3 mm drill) and 397 tracks.
 
 ## Checks
 
-From Waffle 0.8.6, on the board as it is now (holes and green LED included):
+From Waffle 0.8.6, on Rev B as it is now:
 
-- **ERC:** passes, 0 errors and 3 warnings: NRST, TPWR_G and TPWR_ILK have no driving source. NRST has the MCU's
-  internal pull-up and a capacitor; TPWR_G and TPWR_ILK are driven by resistors and transistors, which Waffle
-  doesn't count as drivers.
+- **ERC:** passes, 0 errors and 1 warning: NRST has no driving source. It has the MCU's internal pull-up and a
+  capacitor. (Rev A had two more, TPWR_G and TPWR_ILK, nets of the switch Rev B removed.)
 - **Schematic layout:** the render was checked for text overlapping text or wires (0 found), and Waffle's
   netlist matches the board net for net (its board update finds nothing to change).
 - **DRC:** 0 violations of the 17 JLCPCB 2-layer rules, every connection routed.
+- **Target power:** from the netlist, no part joins VTREF or TPWR_IN to the MCU's 3.3 V rail except the six
+  translators (VCCA on 3.3 V, VCCB on VTREF, which is how they translate). Waffle's IPC-2152 current check, with
+  0.5 A on TPWR_IN and VTREF and 0.6 A on VBUS, passes every track, the warmest rising 1.7 °C; its thermal map
+  with U10 dissipating 0.51 W (300 mA) puts U10's junction at about 61 °C in 25 °C still air.
 - **Package orientation:** every footprint's pads were matched against the EasyEDA footprint that JLCPCB uses for
   its LCSC part (pad numbers, or pin names for the LEDs and transistors). All match apart from the crystal (fixed,
   see Land patterns) and the rotation each package starts at (see [Ordering](#ordering)). The 10-pin header's
   LCSC part (C56143520) has no EasyEDA footprint; check its pin 1 in JLCPCB's placement preview.
 - **Board check** (Waffle's combined ERC, DRC and DFM against the JLCPCB 2-layer preset): 0 errors. The
   warnings:
-  - 78 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
-  - 43 places where silkscreen touches a via's or pad's mask opening (the fab trims it).
-  - 113 corners under 90°: 47 "acid trap" notes where a track meets another at 45°, and 66 joins at 45°, mostly
+  - 75 designators at 0.8 mm, under JLCPCB's 1 mm recommendation, so that they fit between 0402 parts.
+  - 35 places where silkscreen touches a via's or pad's mask opening (the fab trims it).
+  - 112 corners under 90°: 48 "acid trap" notes where a track meets another at 45°, and 64 joins at 45°, mostly
     where a pad's stub meets a longer run or the pour. JLCPCB's etching handles 45°.
-  - 14 solder mask webs under 0.1 mm, where a via sits next to a pad (C5, C6, C11, R6, R25, R28, R30, TP2, U6,
-    U8, U9) or two vias sit side by side. The fab opens the mask across the gap; the copper clearances are
-    met.
+  - 13 solder mask webs under 0.1 mm, where a via sits next to a pad (C5, C6, C11, R6, R25, R28, TP2, U6, U8,
+    U9) or two vias sit side by side. The fab opens the mask across the gap; the copper clearances are met.
   - 9 starved thermals: GND pads that reach the pour through 1 of their 4 spokes (C12, C15, C17, C18, C22, R26,
     U2 and U7 pin 2, and J1's A1). Each is also joined to GND by a track or a via.
   - 4 annular rings at JLCPCB's 0.2 mm minimum: the USB-C's shield slots (HRO's pads).
   - The 5 thermal vias in the MCU's exposed pad, which are meant to be there (unfilled; JLCPCB can plug them).
   - Hints: the USB pair runs 11.8 mm uncoupled of the 12 mm the rule allows (the USB-C's crossover and the ESD
     array's pin spacing split it) with 1 mm of length mismatch; two crosstalk hints (VCOM_RX_A beside VCOM_TX for
-    8.5 mm, TGT_SWCLK beside TGT_SWDIO for 15 mm); C1 is 13 mm from the ESD array's VBUS pin; 7 narrow necks in
-    the top GND pour; and 23 places where a signal crosses a gap in the pour or changes layer without a GND via
-    nearby.
+    8.5 mm, TGT_SWCLK beside TGT_SWDIO for 15 mm); the nearest VBUS capacitor (now U10's C25) is 9.2 mm from the
+    ESD array's VBUS pin; 7 narrow necks in the top GND pour; and 21 places where a signal crosses a gap in the
+    pour or changes layer without a GND via nearby.
 - **Judged and left:** C6, the 100 nF on the MCU's I/O supply (pin 6), is 4.7 mm from the pin; there is no free
   spot closer on the top side. The test pad TP3 (NRST) overlaps its neighbours' courtyards by up to about 1 mm;
   their copper is clear, and a probe tip still lands on the pad. Moving TP3 to the bottom side would clear them
@@ -370,7 +402,8 @@ From Waffle 0.8.6, on the board as it is now (holes and green LED included):
 ## Ordering
 
 Waffle's output folder, `probe-hs-outputs/`, isn't in git. In Waffle, run the **JLCPCB order** output job
-(revision A); it writes the gerber and drill zip, the BOM, the placement file and order notes. Then run
+(revision B; Rev A was ordered from revision A); it writes the gerber and drill zip, the BOM, the placement file
+and order notes. Then run
 `python tools/jlc_upload.py probe-hs-outputs/jobs/<the job's folder>`, which writes
 `BOM-probe-hs-JLC-upload.csv` and `CPL-probe-hs-JLC-upload.csv` beside Waffle's files. Upload those two and
 `probe-hs-Gerber.zip`, not Waffle's own BOM and placement file. The script:
@@ -378,37 +411,42 @@ Waffle's output folder, `probe-hs-outputs/`, isn't in git. In Waffle, run the **
 - writes the designator ranges out in full (`C8-C22` as `C8,C9,…,C22`): JLCPCB's BOM check reads `C8-C22` as one
   designator and reports that it doesn't exist;
 - leaves out the 20-pin header J3 (soldered by hand; it is through-hole) and the five test pads TP1 to TP5 (bare
-  pads with no part), which leaves 74 parts of 26 types;
-- turns 15 parts to JLCPCB's footprints, whose zero angle differs from Waffle's: +180° for the SOT-23s Q1 to Q5
-  and the regulator U1 (SOT-223), and −90° for the USB ESD array U2 (SOT-23-6), the MCU U3 (QFN-28) and the six
-  translators U4 to U9 (SOT-363). The LEDs, passives, button and crystal need no change. Each angle was found by
-  fitting our pads onto JLCPCB's footprint for the LCSC part;
+  pads with no part), which leaves 71 parts of 26 types;
+- turns 12 parts to JLCPCB's footprints, whose zero angle differs from Waffle's: +180° for the reset FET Q4
+  (SOT-23), the regulators U1 and U10 (SOT-223) and the load switch U11 (SOT-23-6), and −90° for the USB ESD
+  array U2 (SOT-23-6), the MCU U3 (QFN-28) and the six translators U4 to U9 (SOT-363). The LEDs, passives, button
+  and crystal need no change. Each angle was found by fitting our pads onto JLCPCB's footprint for the LCSC part,
+  so the script keys them by LCSC number: U2 and U11 share our SOT-23-6, but JLCPCB's footprints for their two
+  parts start 90° apart. (Rev A's upload also turned its SOT-23s Q1 to Q3 and Q5 by +180°.);
 - moves J1, the USB-C, 0.11 mm toward its pins, to JLCPCB's footprint origin (X 4.721 mm instead of 4.61 mm).
 
-The quote on 19 December 2026, for five boards (2 layers, 1.6 mm, lead-free HASL, Economic assembly on the top
-side, J3 left off), was $54.68 before shipping: board $3.20, setup $8.24, stencil $1.55, parts $20.16, six
+Rev A was ordered on the quote of 19 December 2026, for five boards (2 layers, 1.6 mm, lead-free HASL, Economic
+assembly on the top side, J3 left off), $54.68 before shipping: board $3.20, setup $8.24, stencil $1.55, parts $20.16, six
 extended-part loading fees $18.54, assembly $2.08, nitrogen reflow $0.91. The blue LED accounts for $3.31 of it
 (its loading fee and parts). JLCPCB's placement check ("Confirm Parts Placement", about $0.45) is worth adding
 when ordering, because JLCPCB has no footprint for J2 to show in its preview. An earlier quote put UPS shipping at
-$26.19. Economic assembly is only offered once the finish isn't OSP (the default).
+$26.19. Economic assembly is only offered once the finish isn't OSP (the default). A Rev B order adds the load
+switch's loading fee (about $3) and its part, and drops Rev A's switch parts.
 
 ## Next steps
 
-- JLCPCB's placement preview was checked on 19 December 2026 with the upload files: pin 1 of every part the
+- JLCPCB's placement preview was checked on 19 December 2026 with Rev A's upload files: pin 1 of every part the
   script turns and both LEDs' polarity are right. It has no footprint for the 10-pin header J2, so add the
-  placement check when ordering.
-- Bring up the first boards with [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md); the firmware,
-  written to the [Firmware notes](#firmware-notes), is in [`firmware/probe-hs`](../../firmware/probe-hs/).
+  placement check when ordering. Before ordering Rev B, check pin 1 of U10 and U11 in the preview the same way.
+- Bring up the Rev A boards with [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md), without testing
+  the interlock; the firmware, written to the [Firmware notes](#firmware-notes), is in
+  [`firmware/probe-hs`](../../firmware/probe-hs/).
 
 ## Known limits
 
-- Not built or tested.
+- Not built or tested: Rev A is ordered, Rev B isn't.
+- Rev A's target-power interlock doesn't work (see [Target power](#target-power)).
 - The USB pair isn't impedance-controlled (see Routing). It is short, which is what makes that tolerable at
   480 Mbit/s, but a 4-layer board would do it properly.
 - Download speed and the SWD clock ceiling depend on firmware that hasn't run on a board yet.
 - No ROM bootloader by pin (see Firmware notes, rule 5).
 - VCOM RX is only on the 20-pin header (and the adapter's STDC14); on the 10-pin header it has to share the SWO pin.
-- Target power is 3.3 V only, about 300 mA, with no current limit beyond the regulator's and the USB port's
+- Target power is 3.3 V only, about 300 mA, with no current limit beyond U10's, about 1 A, and the USB port's
   (see [Target power](#target-power)).
 - The green LED shows that firmware asked for target power, not that the target has it.
 - Left for a later revision: a current limit on target power (a resettable fuse would cost 0.1 to 0.3 V), 5 V on

@@ -19,11 +19,17 @@
 //!
 //! # Target power
 //!
-//! `TPWR_EN` (PB12) switches the probe's 3.3 V onto VTREF through Q1/Q2. The firmware only
-//! turns it on when VTREF reads below [`VTREF_ABSENT_MV`] (no other supply on the target's
-//! rail), and turns it off again if VTREF doesn't settle near 3.3 V, which would mean a
-//! short or a heavy load. The board's interlock (Q5) blocks the switch in hardware when
-//! VTREF is already powered; the firmware check is the first line.
+//! `TPWR_EN` (PB12, active high on both revisions) puts 3.3 V on VTREF. On Rev B it turns on a
+//! load switch (U11, TPS22917) fed by a regulator of its own (U10), so a target with a higher
+//! supply can't reach the MCU's 3.3 V rail, and the switch blocks reverse current while off.
+//! On Rev A it switches the MCU's own 3.3 V rail through two P-FETs (Q1/Q2), and the board's
+//! interlock (Q5) can't work: it takes its reference from that same rail. On Rev A these
+//! checks are therefore the only protection.
+//!
+//! The firmware only turns power on when VTREF reads below [`VTREF_ABSENT_MV`] (no other
+//! supply on the target's rail), turns it off again if VTREF doesn't settle near 3.3 V,
+//! which would mean a short or a heavy load, and [`monitor`] turns it off if VTREF later
+//! leaves that range, for a short or for a target that drives its own, higher, supply.
 
 use ch32_hal::pac;
 use embassy_time::{Duration, Timer, block_for};
@@ -35,8 +41,9 @@ use crate::gpio::Mode;
 pub const VTREF_ABSENT_MV: u16 = 300;
 /// After switching power on, VTREF must reach this within [`POWER_SETTLE`].
 pub const VTREF_POWERED_MIN_MV: u16 = 3_000;
-/// With power on, VTREF above this means the interlock (Q5) has cut the FETs because the
-/// target drives its own, higher, supply.
+/// With power on, VTREF above this means the target drives its own, higher, supply, and
+/// [`monitor`] turns power off. (The name comes from Rev A's interlock, Q5, which was meant
+/// to cut the FETs at about 3.6 V but can't.)
 pub const VTREF_INTERLOCK_MV: u16 = 3_500;
 /// Time allowed for the target's rail to come up.
 pub const POWER_SETTLE: Duration = Duration::from_millis(20);
@@ -158,8 +165,10 @@ pub fn set_target_power_blocking(on: bool) -> Result<(), PowerError> {
 }
 
 /// Watches VTREF while the probe powers the target and switches off on a sag (a short
-/// after power-up) or a rise (the interlock tripped; dropping `TPWR_EN` also puts out the
-/// green LED, which follows it). Runs forever.
+/// after power-up) or a rise (the target drives its own, higher, supply). Dropping
+/// `TPWR_EN` also puts out the green LED, which follows it. Checks every 10 ms, so on
+/// Rev A a 5 V target holds the MCU's rail above its 4.0 V maximum for up to that long.
+/// Runs forever.
 pub async fn monitor() -> ! {
     loop {
         Timer::after(Duration::from_millis(10)).await;

@@ -34,7 +34,7 @@ This is where people reach for a J-Link to rescue a board. Connect under reset w
 |---|---|---|---|
 | Connect under reset, when firmware turns off the SWD pins or sleeps at once | Yes | Exists | The host holds reset through the connect and halts the core before any firmware runs, checked against the simulator. |
 | Mass-erase and unlock read-protected chips: STM32 RDP, nRF APPROTECT through CTRL-AP, Kinetis MDM-AP, Microchip SAM DSU, NXP LPC55 debug mailbox, STM32H5 debug authentication | Yes | Partly | Mass erase of main flash works on STM32F4 and nRF52, behind a person's confirmation, but neither removes read protection: it does not lower STM32 RDP or erase nRF52 APPROTECT through the CTRL-AP. Per-family unlock routines are planned as one protect call; none is written. |
-| Power a bare board from the probe, or power-cycle a hung one | Partly | Partly | 3.3 V at about 300 mA, with a hardware interlock that cuts it if the target drives VTREF above about 3.6 V. No current limit and no 5 V on pin 19. The firmware switches it with a vendor command and refuses while VTREF is present; the host has no power call yet (planned). |
+| Power a bare board from the probe, or power-cycle a hung one | Partly | Partly | 3.3 V at about 300 mA. Rev A switches the MCU's own 3.3 V rail and its interlock can't work, so use it only for a target with no supply of its own; Rev B gives target power its own regulator and a load switch, so a target's supply can't reach the probe's rail. No current limit (Rev B's regulator limits at about 1 A) and no 5 V on pin 19. The firmware switches it with a vendor command and refuses while VTREF is present; the host has no power call yet (planned). |
 
 ## Chip families with quirks
 
@@ -90,9 +90,9 @@ These need hardware Rev A doesn't have. Current sensing stayed off Rev A because
 
 | Scenario | Hardware | Software | What it takes |
 |---|---|---|---|
-| Measure target current and energy for battery products, lined up with the code, as Nordic's PPK2 and ST's STLINK-V3PWR do | No | Gap | A shunt and amplifier on the target supply, on a later board. Firmware can flag rough overloads, to about ±10 mA, from the drop across the power FETs. |
+| Measure target current and energy for battery products, lined up with the code, as Nordic's PPK2 and ST's STLINK-V3PWR do | No | Gap | A shunt and amplifier on the target supply, on a later board. On Rev A, firmware could flag rough overloads, to about ±10 mA, from the drop across the power FETs; Rev B's separate target regulator leaves no such drop to read. |
 | Debug mains-powered or motor-control boards at a different ground potential | No | Gap | Isolation is costed in the probe-hs README (about $1.80 at 1,000) but not designed. Its delay slows the SWD round trip, so firmware must delay sampling to match. |
-| Survive mistakes: probe power switched into a self-powered 5 V board, ESD on the target pins | Partly | Exists | A hardware interlock cuts target power if the target drives VTREF above about 3.6 V, and the firmware refuses to switch power on while VTREF is present. There is no current limit: a short browns the probe out, which turns power off. The target lines have 22 Ω series resistors (220 Ω on TDI, 1 kΩ on nTRST) and the translators' ESD rating, with no TVS array. |
+| Survive mistakes: probe power switched into a self-powered 5 V board, ESD on the target pins | Partly | Exists | The firmware refuses to switch power on while VTREF is present and drops it within about 10 ms if VTREF leaves 3.0 to 3.5 V. On Rev A that is the only guard: its hardware interlock can't work, so a 5 V target that comes up while target power is on lifts the MCU's 3.3 V rail past its 4.0 V maximum until the firmware acts, and a short on VTREF browns the probe out. Rev B gives target power a regulator of its own, apart from the MCU's, with a load switch that blocks reverse current while off, so neither reaches the MCU's rail; a short loads only that regulator, which limits at about 1 A. The target lines have 22 Ω series resistors (220 Ω on TDI, 1 kΩ on nTRST) and the translators' ESD rating, with no TVS array. |
 
 ## Beyond what J-Link does
 
