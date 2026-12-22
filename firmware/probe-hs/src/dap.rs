@@ -278,19 +278,22 @@ impl Dap {
                     return (req.len(), 2);
                 }
                 let data = &req[2..2 + bytes];
-                if probe.mode() == Mode::Jtag {
-                    for (i, chunk) in data.chunks(4).enumerate() {
-                        let mut word = 0u32;
-                        for (j, b) in chunk.iter().enumerate() {
-                            word |= u32::from(*b) << (8 * j);
-                        }
-                        let n = (bits - i * 32).min(32) as u32;
-                        probe.jtag.tms_sequence(word, n);
-                    }
-                } else {
-                    probe.swd.sequence(data, bits);
-                }
                 resp[1] = OK;
+                match probe.mode() {
+                    // The pins are released and SPI1 is off, so there is nothing to clock.
+                    Mode::Off => resp[1] = ERROR,
+                    Mode::Swd => probe.swd.sequence(data, bits),
+                    Mode::Jtag => {
+                        for (i, chunk) in data.chunks(4).enumerate() {
+                            let mut word = 0u32;
+                            for (j, b) in chunk.iter().enumerate() {
+                                word |= u32::from(*b) << (8 * j);
+                            }
+                            let n = (bits - i * 32).min(32) as u32;
+                            probe.jtag.tms_sequence(word, n);
+                        }
+                    }
+                }
                 (2 + bytes, 2)
             }
             id::SWD_CONFIGURE if !short(2) => {
@@ -561,6 +564,11 @@ impl Dap {
             resp[1] = ERROR;
             return (req.len(), 2);
         };
+        // Without a session in this mode SPI1 is off and SWDIO is not the probe's.
+        if probe.mode() != Mode::Swd {
+            resp[1] = ERROR;
+            return (end, 2);
+        }
         let mut rin = 2;
         let mut rout = 2;
         for _ in 0..req[1] {
@@ -586,6 +594,11 @@ impl Dap {
             resp[1] = ERROR;
             return (req.len(), 2);
         };
+        // Without a session in this mode the pins are not JTAG's.
+        if probe.mode() != Mode::Jtag {
+            resp[1] = ERROR;
+            return (end, 2);
+        }
         let mut rin = 2;
         let mut rout = 2;
         for _ in 0..req[1] {
