@@ -292,7 +292,7 @@ impl Trigger {
 /// A failed abstract command, from `abstractcs.cmderr`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommandError {
-    /// A command was written while another was running.
+    /// A register of the running command was touched before it finished.
     Busy,
     /// The Debug Module or the hart does not support the command.
     NotSupported,
@@ -373,6 +373,9 @@ pub struct DebugModule<D> {
     reset_halt_req: bool,
     sbcs: u32,
     progbuf: Vec<Option<u32>>,
+    /// An abstract command has taken longer than the DMI operation after it, so results
+    /// are read only once a command is known to have finished.
+    slow_commands: bool,
     timeout: Duration,
 }
 
@@ -450,6 +453,7 @@ impl<D: Dmi> DebugModule<D> {
             reset_halt_req: status & dmstatus::HASRESETHALTREQ != 0,
             sbcs: if has_sba { sbcs } else { 0 },
             progbuf: vec![None; progbuf_size],
+            slow_commands: false,
             timeout: Self::DEFAULT_TIMEOUT,
         })
     }
@@ -691,37 +695,62 @@ impl<D: Dmi> DebugModule<D> {
 
     /// Writes `before`, starts `command` and, once it has finished, reads the registers
     /// in `after`. A failed command clears `cmderr` and comes back as the inner error.
+    ///
+    /// Registers in `after` are read in the same round trip as the command until a command
+    /// turns out to take longer than that. Reading `data` too early sets `cmderr` to busy,
+    /// which hides how the command itself went, so such a command is carried out again,
+    /// and later ones are waited for before `after` is read. A command with an `after`
+    /// must therefore be harmless to repeat, as reading a register is.
     fn execute(
         &mut self,
         before: &[DmiOp],
         command: u32,
         after: &[u32],
     ) -> Result<std::result::Result<Vec<u32>, CommandError>> {
-        let mut ops = before.to_vec();
-        ops.push(DmiOp::Write(dm::COMMAND, command));
-        ops.push(DmiOp::Read(dm::ABSTRACTCS));
-        ops.extend(after.iter().map(|&address| DmiOp::Read(address)));
-        let mut reads = self.dmi.run(&ops)?;
-        let before_reads = before
-            .iter()
-            .filter(|op| matches!(op, DmiOp::Read(_)))
-            .count();
-        let mut cs = reads[before_reads];
-        let mut values = reads.split_off(before_reads + 1);
-        if cs & abstractcs::BUSY != 0 {
-            // The reads went out before the command finished: wait, then read again.
-            let start = Instant::now();
-            while cs & abstractcs::BUSY != 0 {
-                if start.elapsed() >= self.timeout {
-                    return Err(Error::Timeout("a RISC-V abstract command"));
-                }
-                cs = self.dmi.read(dm::ABSTRACTCS)?;
+        let mut start = before.to_vec();
+        start.push(DmiOp::Write(dm::COMMAND, command));
+        start.push(DmiOp::Read(dm::ABSTRACTCS));
+        let reads: Vec<DmiOp> = after.iter().map(|&a| DmiOp::Read(a)).collect();
+
+        if !after.is_empty() && !self.slow_commands {
+            let ops: Vec<DmiOp> = start.iter().chain(&reads).copied().collect();
+            let mut values = self.dmi.run(&ops)?;
+            let after_values = values.split_off(values.len() - after.len());
+            let cs = values.last().copied().unwrap_or(0);
+            if cs & abstractcs::BUSY == 0 {
+                return self.command_outcome(cs).map(|r| r.map(|()| after_values));
             }
-            let ops: Vec<DmiOp> = after.iter().map(|&a| DmiOp::Read(a)).collect();
-            values = self.dmi.run(&ops)?;
+            self.wait_for_command(cs)?;
+            self.dmi.write(dm::ABSTRACTCS, abstractcs::CMDERR)?;
+            self.slow_commands = true;
         }
+
+        let cs = self.dmi.run(&start)?.last().copied().unwrap_or(0);
+        let cs = self.wait_for_command(cs)?;
+        match self.command_outcome(cs)? {
+            Ok(()) if after.is_empty() => Ok(Ok(Vec::new())),
+            Ok(()) => self.dmi.run(&reads).map(Ok),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    /// Waits for the running abstract command to finish, given the latest `abstractcs`,
+    /// and returns the `abstractcs` that says it has.
+    fn wait_for_command(&mut self, mut cs: u32) -> Result<u32> {
+        let start = Instant::now();
+        while cs & abstractcs::BUSY != 0 {
+            if start.elapsed() >= self.timeout {
+                return Err(Error::Timeout("a RISC-V abstract command"));
+            }
+            cs = self.dmi.read(dm::ABSTRACTCS)?;
+        }
+        Ok(cs)
+    }
+
+    /// How the command that left `abstractcs` at `cs` went, clearing its error.
+    fn command_outcome(&mut self, cs: u32) -> Result<std::result::Result<(), CommandError>> {
         match abstractcs::cmderr(cs) {
-            0 => Ok(Ok(values)),
+            0 => Ok(Ok(())),
             code => {
                 self.dmi.write(dm::ABSTRACTCS, abstractcs::CMDERR)?;
                 Ok(Err(CommandError::from_cmderr(code)))

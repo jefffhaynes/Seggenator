@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dbg_proto::Wire;
 
 use super::dmi::{JtagDtm, MemoryDmi};
@@ -134,6 +136,98 @@ fn a_busy_dtm_gets_more_idle_cycles() {
         sim.lock().unwrap().read_memory(RAM, 4).unwrap(),
         0xDEAD_BEEFu32.to_le_bytes()
     );
+}
+
+/// A DTM alone on its chain that needs more idle cycles than it says, so that its first
+/// operation is still running when the next scan arrives.
+fn impatient_dtm(sim: SharedModule) -> JtagDtm<SimChain> {
+    let dtm = SimDtm::with_module(sim, GD32VF_DTM).with_required_idle(9, 1);
+    let mut chain = JtagChain::new(SimChain::new(vec![tap(dtm)]));
+    chain.probe().connect(Wire::Jtag).unwrap();
+    let scan = chain.scan_chain().unwrap();
+    JtagDtm::find(chain, &scan).unwrap()
+}
+
+#[test]
+fn a_busy_dtm_does_not_run_an_operation_twice() {
+    let words: Vec<u32> = (1..=100).map(|i| 0x0101_0101 * i).collect();
+    let sim: SharedModule = SimDtm::new(rv32(), GD32VF_DTM).module();
+    // Every access to sbdata0 also moves on to the next address, so one that reached the
+    // module twice would shift all the words after it.
+    let prepare = |control: u32| {
+        let mut module = sim.lock().unwrap();
+        assert!(module.dmi_write(dm::DMCONTROL, dmcontrol::DMACTIVE));
+        assert!(module.dmi_write(dm::SBCS, sbcs::access(4) | sbcs::SBAUTOINCREMENT | control));
+        assert!(module.dmi_write(dm::SBADDRESS0, RAM as u32));
+    };
+
+    prepare(0);
+    let mut dtm = impatient_dtm(Arc::clone(&sim));
+    let too_few = dtm.idle_cycles();
+    let writes: Vec<DmiOp> = words
+        .iter()
+        .map(|&word| DmiOp::Write(dm::SBDATA0, word))
+        .collect();
+    assert_eq!(dtm.run(&writes).unwrap(), []);
+    assert!(dtm.idle_cycles() > too_few, "the DTM never answered busy");
+    let mut expected: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    expected.extend([0; 16]);
+    let stored = sim.lock().unwrap().read_memory(RAM, 416).unwrap();
+    assert_eq!(stored, expected);
+
+    prepare(sbcs::SBREADONADDR | sbcs::SBREADONDATA);
+    let mut dtm = impatient_dtm(Arc::clone(&sim));
+    assert_eq!(dtm.run(&[DmiOp::Read(dm::SBDATA0); 100]).unwrap(), words);
+}
+
+#[test]
+fn a_busy_dtm_still_gives_the_result_of_a_lone_read() {
+    let sim: SharedModule = SimDtm::new(rv32(), GD32VF_DTM).module();
+    {
+        let mut module = sim.lock().unwrap();
+        module.dmi_write(dm::DMCONTROL, dmcontrol::DMACTIVE);
+        module.dmi_write(dm::PROGBUF0, 0x1234_5678);
+    }
+    let mut dtm = impatient_dtm(sim);
+    assert_eq!(dtm.read(dm::PROGBUF0).unwrap(), 0x1234_5678);
+    assert_eq!(dtm.read(dm::PROGBUF0 + 1).unwrap(), 0);
+}
+
+#[test]
+fn slow_abstract_commands_give_the_same_results() {
+    for operations in 0..8 {
+        let slow = |module: SimDebugModule| {
+            let mut module = direct(module.with_command_time(operations));
+            module.halt().unwrap();
+            module
+        };
+        let mut module = slow(rv32());
+        module.write_register(Register::Gpr(10), 0x1234).unwrap();
+        assert_eq!(module.read_register(Register::Gpr(10)).unwrap(), 0x1234);
+        assert_eq!(module.read_register(Register::Pc).unwrap(), RAM);
+        // A command that fails still says why.
+        let e = module.read_register(Register::Csr(0x123)).unwrap_err();
+        assert!(e.to_string().contains("does not exist"), "{e}");
+        assert_eq!(module.read_register(Register::Gpr(10)).unwrap(), 0x1234);
+
+        let mut module = slow(SimDebugModule::new(vec![SimHart::rv64()]));
+        let wide = 0x1122_3344_5566_7788;
+        module.write_register(Register::Gpr(10), wide).unwrap();
+        assert_eq!(module.read_register(Register::Gpr(10)).unwrap(), wide);
+
+        // Memory and CSRs through the program buffer.
+        let mut module = slow(
+            SimDebugModule::new(vec![SimHart::rv32().without_abstract_csr()]).without_system_bus(),
+        );
+        module.write_u32(RAM + 0x10, 0xDEAD_BEEF).unwrap();
+        assert_eq!(module.read_u32(RAM + 0x10).unwrap(), 0xDEAD_BEEF);
+        assert!(matches!(
+            module.read_u32(0x1000),
+            Err(Error::MemoryFault { .. })
+        ));
+        assert_eq!(module.read_register(Register::Pc).unwrap(), RAM);
+        assert_eq!(module.trigger_count().unwrap(), 4);
+    }
 }
 
 #[test]
