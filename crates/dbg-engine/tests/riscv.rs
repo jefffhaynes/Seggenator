@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use dbg_engine::sim::riscv::{SimDebugModule, SimHart};
 use dbg_engine::{
-    CoreId, Engine, EngineConfig, Error, HaltReason, Register, ResetKind, RiscvSimulator, RunState,
-    Session, SessionOptions, WatchKind, is_riscv,
+    CoreId, Engine, EngineConfig, Error, EventKind, HaltReason, Register, ResetKind,
+    RiscvSimulator, RunState, Session, SessionOptions, WatchKind, is_riscv,
 };
 
 const HART: CoreId = CoreId(0);
@@ -422,6 +422,135 @@ async fn reset_with_halt_stops_at_the_reset_vector_with_triggers_kept() {
     assert_eq!(report.cores[0].run, RunState::Running);
     assert!(!sim.module.lock().unwrap().hart(0).halted());
     assert!(trigger_set(&sim, 0, 0));
+}
+
+#[tokio::test]
+async fn breakpoints_survive_a_reset_the_session_did_not_ask_for() {
+    let engine = engine();
+    let (sim, session) = open(&engine, one_hart()).await;
+    session.set_breakpoint(HART, RAM + 0x400).await.unwrap();
+    session
+        .set_watchpoint(HART, RAM + 0x100, 4, WatchKind::Write)
+        .await
+        .unwrap();
+
+    // Once while the hart runs, and once while it is halted.
+    for halted in [false, true] {
+        if halted {
+            session.halt(HART).await.unwrap();
+        }
+        let mut events = session.subscribe();
+        sim.module.lock().unwrap().reset_harts();
+        assert!(!trigger_set(&sim, 0, 0), "the reset clears the triggers");
+        let state = session.refresh().await.unwrap();
+        assert_eq!(state.cores[0].run, RunState::Running);
+        assert_eq!(state.cores[0].pc, None);
+        assert!(trigger_set(&sim, 0, 0));
+        assert!(trigger_set(&sim, 0, 1));
+        let dcsr = sim.module.lock().unwrap().hart(0).csrs[&DCSR];
+        assert_eq!(dcsr & EBREAK_HALTS, EBREAK_HALTS);
+        assert!(!sim.module.lock().unwrap().hart(0).halted());
+
+        // Clients see one reset. Halting the hart to set its triggers does not show.
+        let mut resets = 0;
+        while let Ok(event) = events.try_recv() {
+            match event.kind {
+                EventKind::Reset { kind: None } => resets += 1,
+                EventKind::Resumed { .. } if halted => {}
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+        assert_eq!(resets, 1);
+    }
+
+    // The breakpoint that was set again halts the hart.
+    sim.module.lock().unwrap().hit(0, RAM + 0x400, 2);
+    let state = session.wait_for_halt(HART, WAIT).await.unwrap();
+    assert_eq!(
+        state.halt_reason,
+        Some(HaltReason::Breakpoint {
+            address: RAM + 0x400
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_hart_without_power_does_not_stop_a_session() {
+    let engine = engine();
+    let hart1 = CoreId(1);
+    let mut module = SimDebugModule::new(vec![SimHart::rv32(), SimHart::rv32()]);
+    module.power_down(1);
+    let (sim, session) = open(&engine, module).await;
+    let state = session.state();
+    assert_eq!(state.cores[0].run, RunState::Running);
+    assert_eq!(state.cores[1].run, RunState::Unknown);
+    // The other hart says what this one is likely to be.
+    let cores = &session.target().cores;
+    assert_eq!(cores[1].core_type, "RISC-V");
+    assert_eq!(cores[1].arch, "rv32");
+    assert_eq!(cores[1].registers.len(), 33);
+
+    session.halt(HART).await.unwrap();
+    for err in [
+        session.halt(hart1).await.unwrap_err(),
+        session.set_breakpoint(hart1, RAM + 0x20).await.unwrap_err(),
+    ] {
+        assert!(matches!(err, Error::NoTarget(_)), "{err:?}");
+        assert!(err.to_string().contains("hart1"), "{err}");
+    }
+
+    // With power it becomes a core like any other.
+    sim.module.lock().unwrap().power_up(1);
+    let state = session.refresh().await.unwrap();
+    assert_eq!(state.cores[0].run, RunState::Halted);
+    assert_eq!(state.cores[1].run, RunState::Running);
+    let dcsr = sim.module.lock().unwrap().hart(1).csrs[&DCSR];
+    assert_eq!(dcsr & EBREAK_HALTS, EBREAK_HALTS);
+    session.set_breakpoint(hart1, RAM + 0x20).await.unwrap();
+    assert!(trigger_set(&sim, 1, 0));
+
+    // Its breakpoints come back with it.
+    sim.module.lock().unwrap().power_down(1);
+    let state = session.refresh().await.unwrap();
+    assert_eq!(state.cores[1].run, RunState::Unknown);
+    sim.module.lock().unwrap().power_up(1);
+    assert!(!trigger_set(&sim, 1, 0));
+    session.refresh().await.unwrap();
+    assert!(trigger_set(&sim, 1, 0));
+
+    // One cleared while the hart is off stays off.
+    sim.module.lock().unwrap().power_down(1);
+    session.refresh().await.unwrap();
+    assert!(session.clear_breakpoint(hart1, RAM + 0x20).await.unwrap());
+    sim.module.lock().unwrap().power_up(1);
+    session.refresh().await.unwrap();
+    assert!(!trigger_set(&sim, 1, 0));
+}
+
+#[tokio::test]
+async fn the_first_hart_may_be_the_one_without_power() {
+    let engine = engine();
+    let hart1 = CoreId(1);
+    let mut module = SimDebugModule::new(vec![SimHart::rv32(), SimHart::rv32()]);
+    module.power_down(0);
+    let (sim, session) = open(&engine, module).await;
+    assert_eq!(session.state().cores[0].run, RunState::Unknown);
+    session.set_breakpoint(hart1, RAM + 0x20).await.unwrap();
+
+    let report = session.reset(ResetKind::Halt).await.unwrap();
+    assert_eq!(report.cores[0].run, RunState::Unknown);
+    assert_eq!(report.cores[1].run, RunState::Halted);
+    assert!(trigger_set(&sim, 1, 0));
+}
+
+#[tokio::test]
+async fn a_target_with_no_hart_available_does_not_open() {
+    let engine = engine();
+    let mut module = one_hart();
+    module.power_down(0);
+    let sim = engine.add_riscv_simulator(module);
+    let err = engine.open(&sim.id, SessionOptions::default()).await;
+    assert!(matches!(err, Err(Error::NoTarget(_))), "{err:?}");
 }
 
 #[tokio::test]

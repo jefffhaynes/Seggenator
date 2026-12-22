@@ -13,10 +13,15 @@
 //! - `ndmreset` holds every hart unavailable until it is cleared; then they restart at
 //!   their reset vector with `havereset` set, halting with cause 5 where
 //!   `setresethaltreq` asked for it, or with cause 3 where a halt request is held.
+//!   [`SimDebugModule::reset_harts`] resets them without the debugger, as a watchdog
+//!   would, and [`SimDebugModule::power_down`] makes one unavailable.
 //! - Abstract commands: Access Register for GPRs (and CSRs, unless a hart is built
 //!   [`without_abstract_csr`](SimHart::without_abstract_csr), as Hazard3 is), 32 or 64
 //!   bits as the hart allows, with `postexec`. Writing `command` while `cmderr` is set is
-//!   ignored, as the spec requires. No other command type is supported.
+//!   ignored, as the spec requires. No other command type is supported. A command
+//!   finishes at once, or after [`SimDebugModule::with_command_time`]; until then,
+//!   touching `data`, `progbuf`, `command` or `abstractcs` sets `cmderr` to busy, and a
+//!   failure of the command itself then goes unreported.
 //! - The program buffer runs loads, stores, `addi`, CSR instructions, fences and
 //!   `ebreak`; anything else, or an access to unmapped memory, is an exception.
 //! - System Bus Access with 32-bit addresses and 8-, 16- and 32-bit accesses, with
@@ -33,8 +38,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::jtag::SimTap;
 use crate::riscv::dmi::{Dmi, DmiOp, Dtmcs, instruction};
-use crate::riscv::regs::{csr, dcsr, dm, dmcontrol, dmstatus, inst, sbcs, trigger};
+use crate::riscv::regs::{abstractcs, csr, dcsr, dm, dmcontrol, dmstatus, inst, sbcs, trigger};
 use crate::{Error, Result};
+
+/// `cmderr` for touching a register of an abstract command while it runs.
+const CMDERR_BUSY: u8 = 1;
 
 /// One simulated hart.
 #[derive(Clone, Debug)]
@@ -48,6 +56,7 @@ pub struct SimHart {
     pub pc: u64,
     reset_vector: u64,
     halted: bool,
+    powered: bool,
     resume_ack: bool,
     have_reset: bool,
     reset_halt_req: bool,
@@ -79,6 +88,7 @@ impl SimHart {
             pc: 0x8000_0000,
             reset_vector: 0x8000_0000,
             halted: false,
+            powered: true,
             resume_ack: false,
             have_reset: false,
             reset_halt_req: false,
@@ -268,6 +278,9 @@ pub struct SimDebugModule {
     system_bus: Option<SystemBus>,
     has_reset_halt_req: bool,
     commands: usize,
+    command_time: usize,
+    /// The command being carried out, and how many more DMI operations find it running.
+    running: Option<(u32, usize)>,
 }
 
 impl SimDebugModule {
@@ -295,6 +308,8 @@ impl SimDebugModule {
             system_bus: Some(SystemBus::default()),
             has_reset_halt_req: true,
             commands: 0,
+            command_time: 0,
+            running: None,
         }
     }
 
@@ -330,6 +345,13 @@ impl SimDebugModule {
         self
     }
 
+    /// Makes each abstract command still be running for the next `operations` DMI
+    /// operations after the one that starts it.
+    pub fn with_command_time(mut self, operations: usize) -> Self {
+        self.command_time = operations;
+        self
+    }
+
     /// Hart `index`.
     pub fn hart(&self, index: usize) -> &SimHart {
         &self.harts[index]
@@ -349,10 +371,33 @@ impl SimDebugModule {
     /// (2) or `ebreak` (1) would.
     pub fn hit(&mut self, index: usize, address: u64, cause: u8) {
         let hart = &mut self.harts[index];
-        if !hart.halted {
+        if hart.powered && !hart.halted {
             hart.pc = address;
             hart.halt(cause);
         }
+    }
+
+    /// Resets every hart that has power, as a watchdog or a reset button would: nothing
+    /// the debugger asked for, and noticed only by `havereset`.
+    pub fn reset_harts(&mut self) {
+        for hart in self.harts.iter_mut().filter(|h| h.powered) {
+            hart.reset();
+            if hart.reset_halt_req {
+                hart.halt(5);
+            }
+        }
+    }
+
+    /// Takes the power from hart `index`, which makes it unavailable.
+    pub fn power_down(&mut self, index: usize) {
+        self.harts[index].powered = false;
+        self.harts[index].halted = false;
+    }
+
+    /// Gives hart `index` power: it starts at its reset vector, as after a reset.
+    pub fn power_up(&mut self, index: usize) {
+        self.harts[index].powered = true;
+        self.harts[index].reset();
     }
 
     /// Reads `len` bytes of memory, or `None` if any of them is unmapped.
@@ -385,10 +430,44 @@ impl SimDebugModule {
         (index < self.harts.len()).then_some(index)
     }
 
+    /// Counts a DMI operation towards the running abstract command, finishing it when its
+    /// time is up, and returns whether it is still running.
+    fn command_running(&mut self) -> bool {
+        match self.running.take() {
+            Some((command, 0)) => {
+                self.finish(command);
+                false
+            }
+            Some((command, left)) => {
+                self.running = Some((command, left - 1));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `address` is a register that a debugger must leave alone while an abstract
+    /// command runs. (Reading `abstractcs` is fine.)
+    fn belongs_to_command(&self, address: u32) -> bool {
+        (dm::DATA0..dm::DATA0 + self.datacount as u32).contains(&address)
+            || (dm::PROGBUF0..dm::PROGBUF0 + self.progbuf_size as u32).contains(&address)
+    }
+
+    /// Sets `cmderr`, unless an earlier error is still there.
+    fn command_error(&mut self, cmderr: u8) {
+        if self.cmderr == 0 {
+            self.cmderr = cmderr;
+        }
+    }
+
     /// Reads a Debug Module register; `None` for a failed DMI operation.
     pub fn dmi_read(&mut self, address: u32) -> Option<u32> {
+        let busy = self.command_running();
         if !self.active && address != dm::DMCONTROL {
             return Some(0);
+        }
+        if busy && self.belongs_to_command(address) {
+            self.command_error(CMDERR_BUSY);
         }
         let value = match address {
             dm::DMCONTROL => {
@@ -403,6 +482,7 @@ impl SimDebugModule {
             dm::DMSTATUS => self.dmstatus(),
             dm::ABSTRACTCS => {
                 ((self.progbuf_size as u32) << 24)
+                    | if busy { abstractcs::BUSY } else { 0 }
                     | (u32::from(self.cmderr) << 8)
                     | self.datacount as u32
             }
@@ -444,11 +524,18 @@ impl SimDebugModule {
 
     /// Writes a Debug Module register; `false` for a failed DMI operation.
     pub fn dmi_write(&mut self, address: u32, value: u32) -> bool {
+        let busy = self.command_running();
         if address == dm::DMCONTROL {
             self.write_dmcontrol(value);
             return true;
         }
         if !self.active {
+            return true;
+        }
+        if busy
+            && (self.belongs_to_command(address) || matches!(address, dm::COMMAND | dm::ABSTRACTCS))
+        {
+            self.command_error(CMDERR_BUSY);
             return true;
         }
         match address {
@@ -504,10 +591,10 @@ impl SimDebugModule {
         let Some(index) = self.selected() else {
             return value | dmstatus::ANYNONEXISTENT | dmstatus::ALLNONEXISTENT;
         };
-        if self.in_reset {
+        let hart = &self.harts[index];
+        if self.in_reset || !hart.powered {
             return value | dmstatus::ANYUNAVAIL | dmstatus::ALLUNAVAIL;
         }
-        let hart = &self.harts[index];
         // anyhalted and allhalted, or anyrunning and allrunning.
         value |= if hart.halted { 0x3 << 8 } else { 0x3 << 10 };
         if hart.resume_ack {
@@ -527,6 +614,7 @@ impl SimDebugModule {
             self.data = [0; 12];
             self.progbuf = [0; 16];
             self.cmderr = 0;
+            self.running = None;
             if let Some(bus) = &mut self.system_bus {
                 *bus = SystemBus::default();
             }
@@ -541,6 +629,9 @@ impl SimDebugModule {
             self.in_reset = false;
             let selected = self.selected();
             for (i, hart) in self.harts.iter_mut().enumerate() {
+                if !hart.powered {
+                    continue;
+                }
                 hart.reset();
                 if hart.reset_halt_req {
                     hart.halt(5);
@@ -565,7 +656,7 @@ impl SimDebugModule {
                 hart.reset_halt_req = false;
             }
         }
-        if in_reset {
+        if in_reset || !hart.powered {
             return;
         }
         if halt_request {
@@ -584,8 +675,16 @@ impl SimDebugModule {
 
     fn execute(&mut self, command: u32) {
         self.commands += 1;
+        if self.command_time == 0 {
+            self.finish(command);
+        } else {
+            self.running = Some((command, self.command_time));
+        }
+    }
+
+    fn finish(&mut self, command: u32) {
         if let Err(cmderr) = self.try_execute(command) {
-            self.cmderr = cmderr;
+            self.command_error(cmderr);
         }
     }
 
