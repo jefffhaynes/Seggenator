@@ -30,7 +30,6 @@ static mut RING: [u8; RING_LEN] = [0; RING_LEN];
 #[derive(Debug)]
 pub struct Vcom {
     read_pos: usize,
-    tx_enabled: bool,
 }
 
 impl Default for Vcom {
@@ -42,10 +41,7 @@ impl Default for Vcom {
 impl Vcom {
     /// Not started.
     pub const fn new() -> Self {
-        Self {
-            read_pos: 0,
-            tx_enabled: false,
-        }
+        Self { read_pos: 0 }
     }
 
     /// Starts the receiver at `baud`, 8N1. TX stays off until [`Vcom::set_tx_enabled`].
@@ -93,20 +89,17 @@ impl Vcom {
     }
 
     /// Connects or disconnects UART4 TX from `TDI_A`. The caller decides when that is
-    /// allowed (not in JTAG mode).
-    pub fn set_tx_enabled(&mut self, enabled: bool) {
+    /// allowed (not in JTAG mode). Ending a debug session disconnects it as well, in
+    /// [`disable_target_drive`](crate::board::disable_target_drive), so this has to be
+    /// called again before sending in the next one. Calling it when nothing changes is
+    /// harmless, even while a byte is on its way out.
+    pub fn set_tx_enabled(&self, enabled: bool) {
         VCOM_TX.set_high();
         VCOM_TX.set_mode(if enabled {
             Mode::Alternate
         } else {
             Mode::PullUp
         });
-        self.tx_enabled = enabled;
-    }
-
-    /// Whether TX is connected.
-    pub fn tx_enabled(&self) -> bool {
-        self.tx_enabled
     }
 
     /// Bytes received and not yet read.

@@ -207,14 +207,10 @@ async fn vcom_tx_task(mut rx: CdcReceiver<'static, UsbDriver>) -> ! {
         let Ok(n) = rx.read_packet(&mut buf).await else {
             continue;
         };
-        // TX shares TDI: only during an SWD session (see `vcom`).
+        // TX shares TDI: only during an SWD session (see `vcom`). Sessions may have ended
+        // and started since the last packet, so the pin is set for every one.
         let allowed = probe::VCOM_TX_ALLOWED.load(Ordering::Relaxed);
-        VCOM.lock(|v| {
-            let mut v = v.borrow_mut();
-            if v.tx_enabled() != allowed {
-                v.set_tx_enabled(allowed);
-            }
-        });
+        VCOM.lock(|v| v.borrow().set_tx_enabled(allowed));
         if !allowed {
             continue;
         }
