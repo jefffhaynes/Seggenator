@@ -51,6 +51,7 @@ pub(crate) async fn set(
         return Err(ApiError::not_found(format!("{} has no code", p.location)));
     };
     let core = engine::CoreId(0);
+    let changing = ses.breakpoint_changes.lock().await;
     let existing = {
         let mut bps = ses.breakpoints.lock().unwrap_or_else(|p| p.into_inner());
         match bps.iter_mut().find(|b| b.address == address) {
@@ -98,6 +99,7 @@ pub(crate) async fn set(
             info
         }
     };
+    drop(changing);
     let (total, free) = slots(&ses).await;
     let mut summary = format!("{} at {}", info.breakpoint, info.location);
     if let Some(c) = &info.condition {
@@ -144,6 +146,7 @@ pub(crate) async fn clear(
         Some(spec) => resolve_location(&ses, spec)?.addresses,
         None => Vec::new(),
     };
+    let changing = ses.breakpoint_changes.lock().await;
     let removed: Vec<Bp> = {
         let mut bps = ses.breakpoints.lock().unwrap_or_else(|p| p.into_inner());
         let (gone, kept): (Vec<Bp>, Vec<Bp>) = bps.drain(..).partition(|b| {
@@ -171,6 +174,7 @@ pub(crate) async fn clear(
             .clear_breakpoint(engine::CoreId(0), b.address)
             .await;
     }
+    drop(changing);
     let cleared: Vec<_> = removed.iter().map(|b| b.handle).collect();
     let (total, free) = slots(&ses).await;
     let summary = match cleared.len() {

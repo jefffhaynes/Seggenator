@@ -92,6 +92,9 @@ pub(crate) struct Ses {
     /// Every RTT record of the session, across restarts of the capture.
     pub rtt_log: RttLog,
     pub breakpoints: Mutex<Vec<Bp>>,
+    /// Held while a breakpoint is set or cleared, so that `breakpoints` and the core's
+    /// comparators change together.
+    pub breakpoint_changes: tokio::sync::Mutex<()>,
     lease: Mutex<Option<Lease>>,
     clients: Mutex<BTreeMap<u64, String>>,
     /// Held across multi-step run control (source steps, run_until) so that two of them
@@ -128,6 +131,7 @@ impl Ses {
             rtt: Mutex::new(None),
             rtt_log: RttLog::new(),
             breakpoints: Mutex::new(Vec::new()),
+            breakpoint_changes: tokio::sync::Mutex::new(()),
             lease: Mutex::new(None),
             clients: Mutex::new(BTreeMap::new()),
             control: tokio::sync::Mutex::new(()),
