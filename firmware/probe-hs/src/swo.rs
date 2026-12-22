@@ -7,7 +7,8 @@
 //! * NRZ (UART) SWO uses USART1's receiver on PA8 (remap 2). USART1 runs from PCLK2
 //!   (72 MHz) with 16x oversampling, so the fastest rate is 4.5 Mbaud. Remap 2 also puts
 //!   USART1's TX on PB15 (JTAG TDI) and CTS on PA5 (SWCLK), so the transmitter and CTS stay
-//!   off. DMA1 channel 5 fills a ring buffer.
+//!   off. DMA1 channel 5 fills a ring buffer; its interrupt counts the laps, so that data
+//!   overwritten before it was read is noticed.
 //! * Manchester SWO would use timer input capture on the same package pin: TIM1 channel 1
 //!   on PA8 (DMA1 channel 2, which SPI1 RX would also want if the SWD engine ever moved to
 //!   DMA) or TIM8 channel 4 on PC9 (DMA2 channel 2, free). Not implemented yet. Both
@@ -17,8 +18,9 @@
 //! JTAG and SWO don't run together (SWO is an SWD feature), so sharing the TDO line costs
 //! nothing.
 
+use ch32_hal::dma::{Priority, ReadableRingBuffer, TransferOptions};
 use ch32_hal::pac;
-use pac::dma::vals::{Dir, Pl, Size};
+use ch32_hal::peripherals::DMA1_CH5;
 use pac::usart::regs::{Brr, Ctlr1, Ctlr3};
 
 use crate::board::{SWO, SWO_ALT};
@@ -30,19 +32,16 @@ pub const MAX_BAUD: u32 = crate::clocks::PCLK2_HZ / 16;
 /// Size of the capture ring.
 pub const RING_LEN: usize = 4096;
 
-/// DMA1 channel 5 (index 4) carries USART1 RX.
-const DMA_CH: usize = 4;
-
 /// The capture ring, written by DMA.
 static mut RING: [u8; RING_LEN] = [0; RING_LEN];
 
 /// SWO capture state.
-#[derive(Debug)]
 pub struct Swo {
     baud: u32,
     running: bool,
-    /// Ring index up to which data has been handed out.
-    read_pos: usize,
+    /// The ring and how far it has been read, once capture has been started. DMA1 channel 5
+    /// carries USART1 RX.
+    ring: Option<ReadableRingBuffer<'static, u8>>,
     /// Set when the ring overflowed since the last status read.
     overrun: bool,
 }
@@ -59,7 +58,7 @@ impl Swo {
         Self {
             baud: 1_000_000,
             running: false,
-            read_pos: 0,
+            ring: None,
             overrun: false,
         }
     }
@@ -104,26 +103,28 @@ impl Swo {
         c3.set_dmar(true);
         usart.ctlr3().write_value(c3);
 
-        let ch = pac::DMA1.ch(DMA_CH);
-        ch.cr().write(|w| w.set_en(false));
-        ch.par().write_value(usart.datar().as_ptr() as u32);
-        ch.mar().write_value(core::ptr::addr_of_mut!(RING) as u32);
-        ch.ndtr().write(|w| w.set_ndt(RING_LEN as u16));
-        ch.cr().write(|w| {
-            w.set_dir(Dir::FROMPERIPHERAL);
-            w.set_circ(true);
-            w.set_minc(true);
-            w.set_psize(Size::BITS8);
-            w.set_msize(Size::BITS8);
-            w.set_pl(Pl::HIGH);
-            w.set_en(true);
-        });
+        // The ring of an earlier capture gives up the channel and the memory first.
+        self.ring = None;
+        let mut options = TransferOptions::default();
+        options.priority = Priority::High;
+        // SAFETY: only this function uses DMA1 channel 5 and RING, and what it made of them
+        // before is gone. USART1's data register is where the channel's requests come from.
+        let mut ring = unsafe {
+            ReadableRingBuffer::new(
+                DMA1_CH5::steal(),
+                (),
+                usart.datar().as_ptr().cast(),
+                &mut *core::ptr::addr_of_mut!(RING),
+                options,
+            )
+        };
+        ring.start();
+        self.ring = Some(ring);
 
         let mut c1 = Ctlr1(0);
         c1.set_re(true);
         c1.set_ue(true);
         usart.ctlr1().write_value(c1);
-        self.read_pos = 0;
         self.overrun = false;
         self.running = true;
     }
@@ -131,21 +132,19 @@ impl Swo {
     /// Stops capture; buffered data stays readable.
     pub fn stop(&mut self) {
         pac::USART1.ctlr1().write_value(Ctlr1(0));
-        pac::DMA1.ch(DMA_CH).cr().modify(|w| w.set_en(false));
+        if let Some(ring) = &mut self.ring {
+            ring.request_pause();
+        }
         self.running = false;
     }
 
-    fn write_pos(&self) -> usize {
-        let left = usize::from(pac::DMA1.ch(DMA_CH).ndtr().read().ndt());
-        (RING_LEN - left) % RING_LEN
-    }
-
     /// Bytes captured and not yet handed out.
-    pub fn available(&self) -> usize {
-        (self.write_pos() + RING_LEN - self.read_pos) % RING_LEN
+    pub fn available(&mut self) -> usize {
+        self.take(&mut []).1
     }
 
-    /// Whether data was lost since the last call.
+    /// Whether data was lost since the last call, as far as [`Swo::available`] and
+    /// [`Swo::read`] have noticed.
     pub fn take_overrun(&mut self) -> bool {
         let overrun = self.overrun || pac::USART1.statr().read().ore();
         self.overrun = false;
@@ -154,18 +153,23 @@ impl Swo {
 
     /// Copies captured bytes into `out`; returns how many.
     pub fn read(&mut self, out: &mut [u8]) -> usize {
-        let n = self.available().min(out.len());
-        for (i, byte) in out[..n].iter_mut().enumerate() {
-            let pos = (self.read_pos + i) % RING_LEN;
-            // SAFETY: DMA only writes ahead of `write_pos`; these bytes are behind it.
-            *byte = unsafe {
-                core::ptr::addr_of!(RING)
-                    .cast::<u8>()
-                    .add(pos)
-                    .read_volatile()
-            };
+        self.take(out).0
+    }
+
+    /// Copies captured bytes into `out`; returns how many, and how many are left.
+    fn take(&mut self, out: &mut [u8]) -> (usize, usize) {
+        let Some(ring) = &mut self.ring else {
+            return (0, 0);
+        };
+        match ring.read(out) {
+            Ok((read, room)) => (read, RING_LEN - room),
+            Err(_) => {
+                // Bytes not read yet were overwritten by newer ones. Where the old ones end
+                // keeps moving while data comes in, so drop them all.
+                ring.clear();
+                self.overrun = true;
+                (0, 0)
+            }
         }
-        self.read_pos = (self.read_pos + n) % RING_LEN;
-        n
     }
 }
