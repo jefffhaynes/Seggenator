@@ -5,6 +5,7 @@ import { CircleAlert, CircleDot, FileCode2, ShieldAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Frame, Location } from "../../api/generated";
 import { RpcError } from "../../api/rpc";
+import { breakpointLines } from "../../lib/breakpoints";
 import { hex32, location } from "../../lib/format";
 import { api, rpc, useApp } from "../../store/app";
 import { isFault } from "../../shell";
@@ -166,15 +167,7 @@ function Source({ loc, isPc }: { loc?: Location; isPc: boolean }) {
     [file, from, hasSource],
   );
   const bps = useLoad((signal) => api("breakpoint.list", {}, { signal, quiet: true }), [file]);
-  const bpLines = useMemo(() => {
-    const set = new Map<number, string>();
-    for (const b of bps.data?.breakpoints ?? []) {
-      if (b.location.file && file && b.location.file.split(/[\\/]/).pop() === file.split(/[\\/]/).pop() && b.location.line) {
-        set.set(b.location.line, b.breakpoint);
-      }
-    }
-    return set;
-  }, [bps.data, file]);
+  const bpLines = useMemo(() => breakpointLines(bps.data?.breakpoints ?? [], file), [bps.data, file]);
   const current = useRef<HTMLDivElement>(null);
   // A block body: scrollIntoView returns a promise in newer browsers, and an effect may
   // return only a cleanup function.
@@ -186,10 +179,9 @@ function Source({ loc, isPc }: { loc?: Location; isPc: boolean }) {
 
   const toggle = async (n: number) => {
     const existing = bpLines.get(n);
-    const name = file!.split(/[\\/]/).pop();
     try {
       if (existing) await api("breakpoint.clear", { breakpoint: existing });
-      else await api("breakpoint.set", { location: `${name}:${n}` });
+      else await api("breakpoint.set", { location: `${file}:${n}` });
     } finally {
       bps.reload();
     }
