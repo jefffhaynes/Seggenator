@@ -15,6 +15,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { paneSizes } from "./lib/split";
 
 declare module "react" {
   // Interest invokers and command invokers are newer than React's DOM types.
@@ -232,20 +233,17 @@ export function Split({
   min?: number;
 }) {
   const panes = Children.toArray(children).filter(Boolean);
-  const [sizes, setSizes] = useState<number[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(`split:${storageKey}`) ?? "null");
-      if (Array.isArray(saved) && saved.length === initial.length) return saved;
-    } catch {
-      // Fall through to the initial sizes.
-    }
-    return initial;
-  });
+  const load = () => paneSizes(localStorage.getItem(`split:${storageKey}`), initial);
+  const [sizes, setSizes] = useState<number[]>(load);
+  // A pane was added or removed: the sizes in use are for another number of panes.
+  if (sizes.length !== initial.length) setSizes(load());
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<number | null>(null);
 
   useEffect(() => {
-    localStorage.setItem(`split:${storageKey}`, JSON.stringify(sizes));
+    // A pane on its own has no size to choose, and must not replace the sizes chosen for
+    // when it has company.
+    if (sizes.length > 1) localStorage.setItem(`split:${storageKey}`, JSON.stringify(sizes));
   }, [sizes, storageKey]);
 
   const startDrag = useCallback(

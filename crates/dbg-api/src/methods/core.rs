@@ -458,6 +458,8 @@ pub enum StopKind {
     Halt,
     /// The timeout passed.
     Timeout,
+    /// The caller cancelled the call.
+    Cancelled,
 }
 
 /// The last RTT lines before an event.

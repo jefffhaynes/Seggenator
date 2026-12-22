@@ -5848,6 +5848,11 @@
           "const": "timeout",
           "description": "The timeout passed.",
           "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "The caller cancelled the call.",
+          "type": "string"
         }
       ]
     },

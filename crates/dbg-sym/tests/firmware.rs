@@ -472,6 +472,33 @@ fn writes_are_checked_against_types() {
     assert_eq!(after.value["mode"], 3);
     assert_eq!(after.value["enabled"], true);
 
+    // A true or false variable takes a boolean, 0 or 1, or the word as text.
+    let mut enabled = |value| {
+        let w = s
+            .prepare_write("g_motor.enabled", None, &mut mem, &value)
+            .map_err(|e| e.to_string())?;
+        let WriteTarget::Memory { address, bytes } = w.target else {
+            panic!()
+        };
+        let mut patched = Snapshot::load(&s);
+        patched.poke(address, &bytes);
+        let after = s
+            .inspect("g_motor", None, &mut patched, Limits::default())
+            .unwrap();
+        Ok::<_, String>(after.value["enabled"].clone())
+    };
+    for value in [json!(false), json!(0), json!("false"), json!(" FALSE ")] {
+        assert_eq!(enabled(value), Ok(json!(false)));
+    }
+    for value in [json!(true), json!(1), json!("true")] {
+        assert_eq!(enabled(value), Ok(json!(true)));
+    }
+    assert!(
+        enabled(json!("maybe"))
+            .unwrap_err()
+            .contains("true or false")
+    );
+
     let e = s
         .prepare_write("g_motor.flags", None, &mut mem, &json!(16))
         .unwrap_err();

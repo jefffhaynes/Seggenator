@@ -415,6 +415,8 @@ pub(crate) fn encode(
             constants::DW_ATE_boolean => {
                 let b = match value {
                     Value::Bool(b) => *b,
+                    Value::String(s) if s.trim().eq_ignore_ascii_case("true") => true,
+                    Value::String(s) if s.trim().eq_ignore_ascii_case("false") => false,
                     other => match parse_integer(other) {
                         Some(0) => false,
                         Some(1) => true,

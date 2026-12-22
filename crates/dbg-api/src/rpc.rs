@@ -4,6 +4,11 @@
 //! daemon listens on a local endpoint (a Unix socket, or a named pipe on Windows) and each
 //! connection is one client. A client says who it is with `client.hello`; until it does it
 //! is treated as an agent.
+//!
+//! A client that no longer wants an answer sends `rpc.cancel` with the request's id, as in
+//! `{"jsonrpc": "2.0", "method": "rpc.cancel", "params": {"id": 7}}`. A call that is waiting,
+//! such as `core.run_until`, then ends its wait and answers at once; other calls, and
+//! requests already answered, are not affected.
 
 use std::collections::HashMap;
 use std::io;
@@ -16,7 +21,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
-use crate::api::{Api, BoxFuture, Call};
+use crate::api::{Api, BoxFuture, Call, Cancel};
 use crate::client::{ClientInfo, ClientKind};
 use crate::error::{ApiError, ApiResult, ErrorKind, RpcErrorObject};
 use crate::methods::api::{ClientHello, Hello};
@@ -30,6 +35,55 @@ static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
 /// A fresh client id, unique in this process.
 pub fn next_client_id() -> u64 {
     NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The calls running on a connection that can be cancelled, by request id as JSON text.
+#[derive(Clone, Default)]
+struct Running(Arc<Mutex<HashMap<String, Cancel>>>);
+
+impl Running {
+    fn calls(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cancel>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Notes the calls that `message`, a request or a batch, makes. This happens as the
+    /// message is read, before any call in it runs, so a cancel read after it finds them.
+    fn add(&self, message: &Value) {
+        let requests = match message {
+            Value::Array(batch) => batch.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        let mut calls = self.calls();
+        for id in requests.iter().filter_map(|r| r.get("id")) {
+            calls.insert(id.to_string(), Cancel::default());
+        }
+    }
+
+    /// The signal of the call with this id.
+    fn of(&self, id: &Value) -> Cancel {
+        self.calls()
+            .get(&id.to_string())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn remove(&self, id: &Value) {
+        self.calls().remove(&id.to_string());
+    }
+
+    /// Answers `rpc.cancel`: cancels the call whose id is in `params`, if it still runs.
+    fn cancel(&self, params: &Value) -> ApiResult<Value> {
+        let Some(id) = params.get("id") else {
+            return Err(ApiError::invalid_params(
+                "rpc.cancel needs the id of the request to cancel",
+            ));
+        };
+        let running = self.calls().get(&id.to_string()).cloned();
+        if let Some(call) = &running {
+            call.cancel();
+        }
+        Ok(json!({"cancelled": running.is_some()}))
+    }
 }
 
 fn response_ok(id: Value, result: Value) -> Value {
@@ -87,6 +141,7 @@ where
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
     let mut closed = Some(closed);
+    let running = Running::default();
     loop {
         buf.clear();
         let n = match reader.read_until(b'\n', &mut buf).await {
@@ -125,21 +180,23 @@ where
                 continue;
             }
         };
+        running.add(&message);
         let api = api.clone();
         let client = client.clone();
+        let running = running.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
             let reply = match message {
                 Value::Array(batch) if !batch.is_empty() => {
                     let mut replies = Vec::new();
                     for m in batch {
-                        if let Some(r) = handle_message(&api, &client, m).await {
+                        if let Some(r) = handle_message(&api, &client, &running, m).await {
                             replies.push(r);
                         }
                     }
                     (!replies.is_empty()).then_some(Value::Array(replies))
                 }
-                other => handle_message(&api, &client, other).await,
+                other => handle_message(&api, &client, &running, other).await,
             };
             if let Some(reply) = reply {
                 let _ = tx.send(reply.to_string()).await;
@@ -160,6 +217,7 @@ where
 async fn handle_message(
     api: &Arc<dyn Api>,
     client: &Arc<RwLock<Arc<ClientInfo>>>,
+    running: &Running,
     message: Value,
 ) -> Option<Value> {
     let Value::Object(mut object) = message else {
@@ -188,13 +246,19 @@ async fn handle_message(
     let params = object.remove("params").unwrap_or(Value::Object(Map::new()));
     let outcome = if method == "client.hello" {
         hello(client, params).await
+    } else if method == "rpc.cancel" {
+        running.cancel(&params)
     } else {
         let current = client.read().await.clone();
         match Call::json(current, method.clone(), params) {
-            Ok(call) => call_catching_panics(api.clone(), call).await,
+            Ok(mut call) => {
+                call.cancel = running.of(&id);
+                call_catching_panics(api.clone(), call).await
+            }
             Err(e) => Err(e),
         }
     };
+    running.remove(&id);
     if is_notification {
         return None;
     }

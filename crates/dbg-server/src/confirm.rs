@@ -222,6 +222,7 @@ mod tests {
 
     fn ctx(kind: ClientKind, confirmation: Option<ConfirmationHandle>) -> Ctx {
         Ctx {
+            cancel: Default::default(),
             client: Arc::new(ClientInfo::new(
                 if kind == ClientKind::Person { 2 } else { 1 },
                 "c",

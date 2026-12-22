@@ -1894,7 +1894,7 @@ export type StopCondition = {
 };
 
 /** What stopped a run. */
-export type StopKind = "breakpoint" | "rtt" | "fault" | "variable" | "reset" | "halt" | "timeout";
+export type StopKind = "breakpoint" | "rtt" | "fault" | "variable" | "reset" | "halt" | "timeout" | "cancelled";
 
 /** One symbol. */
 export type SymbolInfo = {

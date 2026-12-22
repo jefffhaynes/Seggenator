@@ -217,12 +217,14 @@ export function Console({ compact = false }: { compact?: boolean }) {
     </div>
   );
 
+  // The selected row is gone once enough new lines have pushed it out of the buffer.
+  const inspected = c.selected !== undefined && !resultsView && buffer.at(c.selected) ? c.selected : undefined;
   const main = (
-    <Split storageKey="console-inspector" initial={c.selected !== undefined ? [0.7, 0.3] : [1]} min={200}>
+    <Split storageKey="console-inspector" initial={inspected !== undefined ? [0.7, 0.3] : [1]} min={200}>
       {resultsView ?? list}
-      {c.selected !== undefined && !resultsView && (
+      {inspected !== undefined && (
         <Inspector
-          abs={c.selected}
+          abs={inspected}
           channelNames={upChannels}
           onHaltOn={(q) => onHaltOn(q)}
           onAround={(seq) => {
@@ -527,7 +529,7 @@ async function armHalt(cond: Omit<RttCondition, "halt">, label?: string) {
   const toast = useApp.getState().toast;
   try {
     while (!ctrl.signal.aborted) {
-      // Short waits, so cancelling leaves at most one wait running on the server.
+      // Aborting cancels the wait on the server too, which then never halts the core.
       const r = await api(
         "core.run_until",
         { until: [{ rtt: { ...cond, halt: true } }], timeout_ms: 30_000, on_timeout: "keep_running" },

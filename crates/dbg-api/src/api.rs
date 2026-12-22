@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
 use serde_json::{Map, Value};
 
@@ -87,6 +89,57 @@ impl CallMeta {
     }
 }
 
+/// Says that a call's caller no longer wants its answer. Clones share one signal.
+///
+/// A call that waits for something, such as `core.run_until`, ends its wait early when it is
+/// cancelled; other calls run to their end. Either way the call is still answered.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<CancelState>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    waiting: Mutex<Vec<Waker>>,
+}
+
+impl Cancel {
+    /// Cancels the call.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        let waiting = std::mem::take(&mut *self.waiting());
+        for waker in waiting {
+            waker.wake();
+        }
+    }
+
+    /// Whether the call was cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Returns once the call is cancelled.
+    pub async fn cancelled(&self) {
+        std::future::poll_fn(|cx| {
+            // Registered before checking, so that a cancel in between still wakes the task.
+            let mut waiting = self.waiting();
+            if !waiting.iter().any(|w| w.will_wake(cx.waker())) {
+                waiting.push(cx.waker().clone());
+            }
+            drop(waiting);
+            if self.is_cancelled() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Vec<Waker>> {
+        self.0.waiting.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 /// One call to the API.
 #[derive(Clone, Debug)]
 pub struct Call {
@@ -98,6 +151,8 @@ pub struct Call {
     pub client: Arc<ClientInfo>,
     /// Per-call metadata.
     pub meta: CallMeta,
+    /// For the caller to cancel the call with, from a clone it keeps.
+    pub cancel: Cancel,
 }
 
 impl Call {
@@ -114,6 +169,7 @@ impl Call {
             params,
             client,
             meta: CallMeta::default(),
+            cancel: Cancel::default(),
         })
     }
 
@@ -133,6 +189,7 @@ impl Call {
             params,
             client,
             meta,
+            cancel: Cancel::default(),
         })
     }
 }
@@ -185,6 +242,8 @@ pub struct Ctx {
     pub client: Arc<ClientInfo>,
     /// Per-call metadata.
     pub meta: CallMeta,
+    /// Whether the caller still wants the answer. Handlers that wait for long watch it.
+    pub cancel: Cancel,
 }
 
 /// A call as hooks see it: after the parameters parsed, before or after the handler ran.
@@ -344,6 +403,7 @@ impl<S: Clone + Send + Sync + 'static> Api for Router<S> {
         let ctx = Ctx {
             client: call.client,
             meta,
+            cancel: call.cancel,
         };
         route(self.state.clone(), self.hooks.clone(), ctx, params)
     }
