@@ -453,6 +453,105 @@ fn memory_on_a_64_bit_hart_through_the_program_buffer() {
 }
 
 #[test]
+fn a_slow_system_bus_is_waited_for() {
+    // The bus is slower than any batch: one that takes 3 operations finishes while later
+    // operations of a batch arrive, and one that takes 200 outlasts them.
+    for bus_time in [1, 3, 20, 200] {
+        let dtm = SimDtm::new(rv32().with_bus_time(bus_time), GD32VF_DTM);
+        let (mut module, sim) = over_jtag(dtm);
+        let base = 0x8000_0100;
+        let words: Vec<u32> = (0..100).map(|i| 0x0101_0101 * i).collect();
+        module.write_block_u32(base, &words).unwrap();
+        let mut back = vec![0; words.len()];
+        module.read_block_u32(base, &mut back).unwrap();
+        assert_eq!(back, words, "{bus_time}");
+        module.write_bytes(base + 1, &[1, 2, 3]).unwrap();
+        let mut bytes = [0; 4];
+        module.read_bytes(base, &mut bytes).unwrap();
+        assert_eq!(bytes, [0, 1, 2, 3], "{bus_time}");
+
+        // Errors still show, and don't stop the next access.
+        assert!(matches!(
+            module.write_u32(0x1000, 1),
+            Err(Error::MemoryFault {
+                address: 0x1000,
+                ..
+            })
+        ));
+        assert_eq!(module.read_u32(base + 4).unwrap(), words[1]);
+        drop(sim);
+    }
+}
+
+#[test]
+fn a_lone_access_to_a_slow_bus_happens_once() {
+    let mut module = direct(rv32().with_bus_time(5));
+    module.write_u32(0x8000_0100, 7).unwrap();
+    assert_eq!(module.dmi().bus_accesses(), 1);
+    // A peripheral's register may change when it is read.
+    assert_eq!(module.read_u32(0x8000_0100).unwrap(), 7);
+    assert_eq!(module.dmi().bus_accesses(), 2);
+}
+
+#[test]
+fn a_bus_that_stays_busy_times_out() {
+    let mut module =
+        direct(rv32().with_bus_time(usize::MAX)).with_timeout(Duration::from_millis(20));
+    assert!(matches!(
+        module.write_u32(0x8000_0100, 7),
+        Err(Error::Timeout(_))
+    ));
+}
+
+#[test]
+fn code_written_by_the_debugger_is_fetched_again() {
+    let runs_new_code = |sim: SimDebugModule, step: bool| {
+        let mut module = direct(sim);
+        module.halt().unwrap();
+        module.write_register(Register::Gpr(S0), 0x1234).unwrap();
+        module.write_u32(0x8000_0000, 0x0000_0013).unwrap();
+        assert!(module.dmi().hart(0).code_is_stale());
+        if step {
+            module.step().unwrap();
+        } else {
+            module.resume().unwrap();
+            assert!(!module.status().unwrap().halted);
+            module.halt().unwrap();
+        }
+        assert_eq!(module.read_register(Register::Gpr(S0)).unwrap(), 0x1234);
+        !module.dmi().hart(0).code_is_stale()
+    };
+    for step in [false, true] {
+        assert!(runs_new_code(rv32(), step));
+        assert!(runs_new_code(rv32().without_system_bus(), step));
+        assert!(runs_new_code(rv32().with_progbuf(1, true), step));
+        // Without fence.i, or a program buffer to run it from, the hart still runs.
+        let no_fence_i = SimDebugModule::new(vec![SimHart::rv32().without_fence_i()]);
+        assert!(!runs_new_code(no_fence_i, step));
+        assert!(!runs_new_code(rv32().with_progbuf(0, false), step));
+    }
+
+    // Every hart may have the old code, and one that has nothing new runs no fence.
+    let mut module = direct(SimDebugModule::new(vec![SimHart::rv32(); 2]));
+    module.write_u32(0x8000_0000, 0x0000_0013).unwrap();
+    for index in [0, 1] {
+        module.select_hart(index).unwrap();
+        module.halt().unwrap();
+        module.resume().unwrap();
+        assert!(!module.dmi().hart(index as usize).code_is_stale());
+    }
+    module.halt().unwrap();
+    let before = module.dmi().commands();
+    module.resume().unwrap();
+    let plain = module.dmi().commands() - before;
+    module.halt().unwrap();
+    module.write_u32(0x8000_0000, 0x0000_0013).unwrap();
+    let before = module.dmi().commands();
+    module.resume().unwrap();
+    assert_eq!(module.dmi().commands() - before, plain + 2);
+}
+
+#[test]
 fn unmapped_memory_is_an_error_that_clears() {
     let mut module = direct(rv32());
     let e = module.read_u32(0x4000_0000).unwrap_err();

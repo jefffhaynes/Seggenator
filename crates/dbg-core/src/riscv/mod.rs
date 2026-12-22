@@ -348,12 +348,19 @@ pub const MAX_HARTS: u32 = 1024;
 /// Most system bus accesses put in one DMI batch.
 const SBA_CHUNK: usize = 32;
 
+/// Most reads of `sbcs` put after each system bus access to give it time to finish. A bus
+/// that needs longer gets its accesses one at a time.
+const MAX_SBA_WAIT: usize = 16;
+
 /// What the debugger learned about one hart.
 #[derive(Clone, Copy, Debug, Default)]
 struct HartCache {
     xlen: Option<u8>,
     abstract_csr: Option<bool>,
     triggers: Option<usize>,
+    /// The debugger wrote memory since the hart last ran `fence.i`, so its instruction
+    /// cache may hold code that memory no longer does.
+    stale_code: bool,
 }
 
 /// A RISC-V Debug Module and the harts behind it. See the [module docs](self).
@@ -372,6 +379,9 @@ pub struct DebugModule<D> {
     datacount: usize,
     reset_halt_req: bool,
     sbcs: u32,
+    /// Reads of `sbcs` after each system bus access, which take the time the bus needs to
+    /// finish it. It grows when the bus turns out to be slower.
+    sba_wait: usize,
     progbuf: Vec<Option<u32>>,
     /// An abstract command has taken longer than the DMI operation after it, so results
     /// are read only once a command is known to have finished.
@@ -452,6 +462,7 @@ impl<D: Dmi> DebugModule<D> {
             datacount: abstractcs::datacount(abstract_cs),
             reset_halt_req: status & dmstatus::HASRESETHALTREQ != 0,
             sbcs: if has_sba { sbcs } else { 0 },
+            sba_wait: 0,
             progbuf: vec![None; progbuf_size],
             slow_commands: false,
             timeout: Self::DEFAULT_TIMEOUT,
@@ -543,6 +554,7 @@ impl<D: Dmi> DebugModule<D> {
         if !self.status()?.halted {
             return Ok(());
         }
+        self.drop_stale_code()?;
         let dcsr_value = self.read_csr(csr::DCSR)?;
         if dcsr_value & dcsr::STEP != 0 {
             self.write_csr(csr::DCSR, dcsr_value & !dcsr::STEP)?;
@@ -557,11 +569,32 @@ impl<D: Dmi> DebugModule<D> {
         if !self.status()?.halted {
             return Err(Error::Target("the hart must be halted to step".into()));
         }
+        self.drop_stale_code()?;
         let dcsr_value = self.read_csr(csr::DCSR)?;
         self.write_csr(csr::DCSR, dcsr_value | dcsr::STEP)?;
         let stepped = self.request_resume().and_then(|()| self.wait_for_halt());
         let restored = self.write_csr(csr::DCSR, dcsr_value & !dcsr::STEP);
         stepped.and(restored)
+    }
+
+    /// Has the selected hart, which must be halted, fetch code from memory again if the
+    /// debugger has written memory since it last did: `fence` for the writes to be seen,
+    /// then `fence.i` for the instruction cache. A hart without `fence.i` raises an
+    /// exception, which stays in debug mode and changes nothing. One without a program
+    /// buffer to run them from is let go as it is.
+    fn drop_stale_code(&mut self) -> Result<()> {
+        if !self.cache().stale_code {
+            return Ok(());
+        }
+        if self.can_use_program() {
+            for instruction in [inst::FENCE, inst::FENCE_I] {
+                self.load_program(&[instruction])?;
+                let command = command::access_register(0, command::POSTEXEC);
+                let _ = self.execute(&[], command, &[])?;
+            }
+        }
+        self.cache().stale_code = false;
+        Ok(())
     }
 
     fn request_resume(&mut self) -> Result<()> {
@@ -1152,6 +1185,9 @@ impl<D: Dmi> DebugModule<D> {
         if data.is_empty() {
             return Ok(());
         }
+        for hart in &mut self.harts {
+            hart.stale_code = true;
+        }
         if self.system_bus_fits(address, bytes, data.len()) {
             self.system_bus_write(address, bytes, data)
         } else if self.can_use_program() {
@@ -1167,98 +1203,166 @@ impl<D: Dmi> DebugModule<D> {
     // sbautoincrement or sbreadondata: a DMI operation the transport repeats after a
     // busy answer then reads or writes the same location again, instead of moving on to
     // the next.
+    //
+    // An access still in progress when the next one arrives makes the module ignore that
+    // one and all later ones until sbbusyerror is cleared. The batch is then sent again
+    // with more time after each access, or in the end with one access per batch, which is
+    // waited for however long it takes.
+
+    /// How many system bus accesses to put in one batch.
+    fn system_bus_batch(&self) -> usize {
+        if self.sba_wait < MAX_SBA_WAIT {
+            SBA_CHUNK
+        } else {
+            1
+        }
+    }
 
     fn system_bus_read(&mut self, address: u64, bytes: usize, count: usize) -> Result<Vec<u64>> {
-        let wide_address = sbcs::asize(self.sbcs) > 32;
         let mut out = Vec::with_capacity(count);
-        for chunk_start in (0..count).step_by(SBA_CHUNK) {
-            let n = SBA_CHUNK.min(count - chunk_start);
-            let mut ops = vec![DmiOp::Write(
-                dm::SBCS,
-                sbcs::access(bytes) | sbcs::SBREADONADDR | sbcs::SBBUSYERROR | sbcs::SBERROR,
-            )];
-            for i in 0..n {
-                let at = address + ((chunk_start + i) * bytes) as u64;
-                if wide_address {
-                    ops.push(DmiOp::Write(dm::SBADDRESS1, (at >> 32) as u32));
-                }
-                ops.push(DmiOp::Write(dm::SBADDRESS0, at as u32));
-                ops.push(DmiOp::Read(dm::SBDATA0));
+        while out.len() < count {
+            let n = self.system_bus_batch().min(count - out.len());
+            let batch_address = address + (out.len() * bytes) as u64;
+            let (values, status) = self.system_bus_read_batch(batch_address, bytes, n)?;
+            self.check_system_bus(status, address)?;
+            if status & sbcs::SBBUSYERROR == 0 {
+                out.extend(values);
+                continue;
+            }
+            self.slow_system_bus()?;
+            if n == 1 {
+                // Only the result was read too soon. Reading the location again could
+                // change it, where it is a peripheral's register.
+                let mut ops = vec![DmiOp::Read(dm::SBDATA0)];
                 if bytes == 8 {
                     ops.push(DmiOp::Read(dm::SBDATA1));
                 }
-            }
-            ops.push(DmiOp::Read(dm::SBCS));
-            let reads = self.dmi.run(&ops)?;
-            self.check_system_bus(reads[reads.len() - 1], address)?;
-            let per = if bytes == 8 { 2 } else { 1 };
-            for unit in reads[..n * per].chunks(per) {
-                let value = unit
-                    .iter()
-                    .enumerate()
-                    .fold(0u64, |acc, (i, &v)| acc | u64::from(v) << (32 * i));
-                let mask = if bytes == 8 {
-                    u64::MAX
-                } else {
-                    (1u64 << (bytes * 8)) - 1
-                };
-                out.push(value & mask);
+                let parts = self.dmi.run(&ops)?;
+                out.push(system_bus_value(&parts, bytes));
             }
         }
         Ok(out)
     }
 
-    fn system_bus_write(&mut self, address: u64, bytes: usize, data: &[u64]) -> Result<()> {
-        let wide_address = sbcs::asize(self.sbcs) > 32;
-        for (chunk_index, chunk) in data.chunks(SBA_CHUNK).enumerate() {
-            let mut ops = vec![DmiOp::Write(
-                dm::SBCS,
-                sbcs::access(bytes) | sbcs::SBBUSYERROR | sbcs::SBERROR,
-            )];
-            for (i, &value) in chunk.iter().enumerate() {
-                let at = address + ((chunk_index * SBA_CHUNK + i) * bytes) as u64;
-                if wide_address {
-                    ops.push(DmiOp::Write(dm::SBADDRESS1, (at >> 32) as u32));
-                }
-                ops.push(DmiOp::Write(dm::SBADDRESS0, at as u32));
-                if bytes == 8 {
-                    ops.push(DmiOp::Write(dm::SBDATA1, (value >> 32) as u32));
-                }
-                ops.push(DmiOp::Write(dm::SBDATA0, value as u32));
+    /// Reads up to [`SBA_CHUNK`] units in one batch. Returns them with the `sbcs` that says
+    /// how it went.
+    fn system_bus_read_batch(
+        &mut self,
+        address: u64,
+        bytes: usize,
+        count: usize,
+    ) -> Result<(Vec<u64>, u32)> {
+        let mut ops = vec![DmiOp::Write(
+            dm::SBCS,
+            sbcs::access(bytes) | sbcs::SBREADONADDR | sbcs::SBBUSYERROR | sbcs::SBERROR,
+        )];
+        for i in 0..count {
+            self.push_system_bus_address(&mut ops, address + (i * bytes) as u64);
+            ops.extend(std::iter::repeat_n(DmiOp::Read(dm::SBCS), self.sba_wait));
+            ops.push(DmiOp::Read(dm::SBDATA0));
+            if bytes == 8 {
+                ops.push(DmiOp::Read(dm::SBDATA1));
             }
-            ops.push(DmiOp::Read(dm::SBCS));
-            let reads = self.dmi.run(&ops)?;
-            self.check_system_bus(reads[0], address)?;
+        }
+        ops.push(DmiOp::Read(dm::SBCS));
+        let reads = self.dmi.run(&ops)?;
+        let status = self.wait_for_system_bus(reads[reads.len() - 1])?;
+        let per = self.sba_wait + if bytes == 8 { 2 } else { 1 };
+        let values = reads[..count * per]
+            .chunks(per)
+            .map(|unit| system_bus_value(&unit[self.sba_wait..], bytes))
+            .collect();
+        Ok((values, status))
+    }
+
+    fn system_bus_write(&mut self, address: u64, bytes: usize, data: &[u64]) -> Result<()> {
+        let mut done = 0;
+        while done < data.len() {
+            let n = self.system_bus_batch().min(data.len() - done);
+            let batch_address = address + (done * bytes) as u64;
+            let batch = &data[done..done + n];
+            let status = self.system_bus_write_batch(batch_address, bytes, batch)?;
+            self.check_system_bus(status, address)?;
+            if status & sbcs::SBBUSYERROR == 0 {
+                done += n;
+                continue;
+            }
+            self.slow_system_bus()?;
+            if n == 1 {
+                // Nothing was in progress for a lone write to collide with.
+                return Err(Error::Target(
+                    "the RISC-V system bus reports a collision that did not happen".into(),
+                ));
+            }
         }
         Ok(())
     }
 
-    /// Turns `sbcs` errors into an error, clearing them.
-    fn check_system_bus(&mut self, value: u32, address: u64) -> Result<()> {
-        if value & sbcs::SBBUSYERROR != 0 {
-            self.dmi
-                .write(dm::SBCS, sbcs::SBBUSYERROR | sbcs::SBERROR)?;
-            return Err(Error::Target(
-                "the system bus was still busy when the next access arrived".into(),
-            ));
-        }
-        match sbcs::error(value) {
-            0 => Ok(()),
-            code => {
-                self.dmi.write(dm::SBCS, sbcs::SBERROR)?;
-                let reason = match code {
-                    1 => "the system bus access timed out",
-                    2 => "nothing answers at that address on the system bus",
-                    3 => "the system bus access was misaligned",
-                    4 => "the system bus does not support that access size",
-                    _ => "the system bus access failed",
-                };
-                Err(Error::MemoryFault {
-                    address,
-                    reason: reason.into(),
-                })
+    /// Writes up to [`SBA_CHUNK`] units in one batch. Returns the `sbcs` that says how it
+    /// went.
+    fn system_bus_write_batch(&mut self, address: u64, bytes: usize, data: &[u64]) -> Result<u32> {
+        let mut ops = vec![DmiOp::Write(
+            dm::SBCS,
+            sbcs::access(bytes) | sbcs::SBBUSYERROR | sbcs::SBERROR,
+        )];
+        for (i, &value) in data.iter().enumerate() {
+            self.push_system_bus_address(&mut ops, address + (i * bytes) as u64);
+            if bytes == 8 {
+                ops.push(DmiOp::Write(dm::SBDATA1, (value >> 32) as u32));
             }
+            ops.push(DmiOp::Write(dm::SBDATA0, value as u32));
+            ops.extend(std::iter::repeat_n(DmiOp::Read(dm::SBCS), self.sba_wait));
         }
+        ops.push(DmiOp::Read(dm::SBCS));
+        let reads = self.dmi.run(&ops)?;
+        self.wait_for_system_bus(reads[reads.len() - 1])
+    }
+
+    fn push_system_bus_address(&self, ops: &mut Vec<DmiOp>, address: u64) {
+        if sbcs::asize(self.sbcs) > 32 {
+            ops.push(DmiOp::Write(dm::SBADDRESS1, (address >> 32) as u32));
+        }
+        ops.push(DmiOp::Write(dm::SBADDRESS0, address as u32));
+    }
+
+    /// Waits for the system bus access in progress to finish, given the latest `sbcs`, and
+    /// returns the `sbcs` that says it has.
+    fn wait_for_system_bus(&mut self, mut status: u32) -> Result<u32> {
+        let start = Instant::now();
+        while status & sbcs::SBBUSY != 0 {
+            if start.elapsed() >= self.timeout {
+                return Err(Error::Timeout("the RISC-V system bus"));
+            }
+            status = self.dmi.read(dm::SBCS)?;
+        }
+        Ok(status)
+    }
+
+    /// After an access arrived while the bus was still busy with the one before: clears the
+    /// error and gives each access more time from now on.
+    fn slow_system_bus(&mut self) -> Result<()> {
+        self.dmi
+            .write(dm::SBCS, sbcs::SBBUSYERROR | sbcs::SBERROR)?;
+        self.sba_wait = (2 * self.sba_wait + 1).min(MAX_SBA_WAIT);
+        Ok(())
+    }
+
+    /// Turns an error in `sbcs` into an error naming the address, clearing it.
+    fn check_system_bus(&mut self, status: u32, address: u64) -> Result<()> {
+        let reason = match sbcs::error(status) {
+            0 => return Ok(()),
+            1 => "the system bus access timed out",
+            2 => "nothing answers at that address on the system bus",
+            3 => "the system bus access was misaligned",
+            4 => "the system bus does not support that access size",
+            _ => "the system bus access failed",
+        };
+        self.dmi
+            .write(dm::SBCS, sbcs::SBBUSYERROR | sbcs::SBERROR)?;
+        Err(Error::MemoryFault {
+            address,
+            reason: reason.into(),
+        })
     }
 
     fn program_address(&mut self, address: u64, bytes: usize, count: usize) -> Result<u8> {
@@ -1317,6 +1421,19 @@ impl<D: Dmi> DebugModule<D> {
     /// The number of `data` registers.
     pub fn data_count(&self) -> usize {
         self.datacount
+    }
+}
+
+/// The value of a unit of `bytes` bytes read as `sbdata0` and, for 8 bytes, `sbdata1`.
+fn system_bus_value(parts: &[u32], bytes: usize) -> u64 {
+    let value = parts
+        .iter()
+        .enumerate()
+        .fold(0, |acc, (i, &v)| acc | u64::from(v) << (32 * i));
+    if bytes == 8 {
+        value
+    } else {
+        value & ((1 << (bytes * 8)) - 1)
     }
 }
 

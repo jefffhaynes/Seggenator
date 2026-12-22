@@ -61,6 +61,8 @@ pub struct SimHart {
     have_reset: bool,
     reset_halt_req: bool,
     abstract_csr: bool,
+    has_fence_i: bool,
+    code_is_stale: bool,
     triggers: Vec<(u64, u64)>,
 }
 
@@ -93,6 +95,8 @@ impl SimHart {
             have_reset: false,
             reset_halt_req: false,
             abstract_csr: true,
+            has_fence_i: true,
+            code_is_stale: false,
             triggers: Vec::new(),
         }
         .with_triggers(4)
@@ -119,6 +123,18 @@ impl SimHart {
     pub fn without_abstract_csr(mut self) -> Self {
         self.abstract_csr = false;
         self
+    }
+
+    /// Leaves out the `Zifencei` extension: `fence.i` raises an exception.
+    pub fn without_fence_i(mut self) -> Self {
+        self.has_fence_i = false;
+        self
+    }
+
+    /// Whether memory was written since the hart last ran `fence.i`, so that its
+    /// instruction cache may hold code that memory no longer does.
+    pub fn code_is_stale(&self) -> bool {
+        self.code_is_stale
     }
 
     /// Starts at `address` after reset, and now.
@@ -182,6 +198,7 @@ impl SimHart {
         let disabled = self.disabled_trigger();
         self.triggers.fill((disabled, 0));
         self.csrs.remove(&csr::TSELECT);
+        self.code_is_stale = false;
         self.have_reset = true;
         self.halted = false;
     }
@@ -257,6 +274,11 @@ struct SystemBus {
     address: u64,
     data: [u32; 2],
     error: u8,
+    /// An access is still in progress, and how many more DMI operations find it so.
+    busy: Option<usize>,
+    busy_error: bool,
+    /// Accesses carried out so far.
+    accesses: usize,
 }
 
 /// A simulated RISC-V Debug Module with its harts and memory. See the
@@ -279,6 +301,7 @@ pub struct SimDebugModule {
     has_reset_halt_req: bool,
     commands: usize,
     command_time: usize,
+    bus_time: usize,
     /// The command being carried out, and how many more DMI operations find it running.
     running: Option<(u32, usize)>,
 }
@@ -309,6 +332,7 @@ impl SimDebugModule {
             has_reset_halt_req: true,
             commands: 0,
             command_time: 0,
+            bus_time: 0,
             running: None,
         }
     }
@@ -350,6 +374,18 @@ impl SimDebugModule {
     pub fn with_command_time(mut self, operations: usize) -> Self {
         self.command_time = operations;
         self
+    }
+
+    /// Makes each system bus access still be in progress for the next `operations` DMI
+    /// operations after the one that starts it.
+    pub fn with_bus_time(mut self, operations: usize) -> Self {
+        self.bus_time = operations;
+        self
+    }
+
+    /// System bus accesses carried out so far.
+    pub fn bus_accesses(&self) -> usize {
+        self.system_bus.as_ref().map_or(0, |b| b.accesses)
     }
 
     /// Hart `index`.
@@ -419,6 +455,9 @@ impl SimDebugModule {
             let start = start as usize;
             if let Some(slot) = bytes.get_mut(start..start + data.len()) {
                 slot.copy_from_slice(data);
+                for hart in &mut self.harts {
+                    hart.code_is_stale = true;
+                }
                 return true;
             }
         }
@@ -446,6 +485,19 @@ impl SimDebugModule {
         }
     }
 
+    /// Counts a DMI operation towards the system bus access in progress, and returns
+    /// whether it still is.
+    fn bus_busy(&mut self) -> bool {
+        let Some(bus) = &mut self.system_bus else {
+            return false;
+        };
+        bus.busy = match bus.busy {
+            None | Some(0) => None,
+            Some(left) => Some(left - 1),
+        };
+        bus.busy.is_some()
+    }
+
     /// Whether `address` is a register that a debugger must leave alone while an abstract
     /// command runs. (Reading `abstractcs` is fine.)
     fn belongs_to_command(&self, address: u32) -> bool {
@@ -463,6 +515,7 @@ impl SimDebugModule {
     /// Reads a Debug Module register; `None` for a failed DMI operation.
     pub fn dmi_read(&mut self, address: u32) -> Option<u32> {
         let busy = self.command_running();
+        let bus_busy = self.bus_busy();
         if !self.active && address != dm::DMCONTROL {
             return Some(0);
         }
@@ -494,11 +547,23 @@ impl SimDebugModule {
             }
             dm::SBCS => match &self.system_bus {
                 Some(bus) => {
-                    (1 << 29) | bus.control | (u32::from(bus.error) << 12) | (32 << 5) | 0b111
+                    (1 << 29)
+                        | bus.control
+                        | if bus.busy_error { sbcs::SBBUSYERROR } else { 0 }
+                        | if bus_busy { sbcs::SBBUSY } else { 0 }
+                        | (u32::from(bus.error) << 12)
+                        | (32 << 5)
+                        | 0b111
                 }
                 None => 0,
             },
             dm::SBADDRESS0 => self.system_bus.as_ref().map_or(0, |b| b.address as u32),
+            dm::SBDATA0 if bus_busy => {
+                if let Some(bus) = &mut self.system_bus {
+                    bus.busy_error = true;
+                }
+                0
+            }
             dm::SBDATA0 => {
                 let value = self.system_bus.as_ref().map_or(0, |b| b.data[0]);
                 if self
@@ -525,6 +590,7 @@ impl SimDebugModule {
     /// Writes a Debug Module register; `false` for a failed DMI operation.
     pub fn dmi_write(&mut self, address: u32, value: u32) -> bool {
         let busy = self.command_running();
+        let bus_busy = self.bus_busy();
         if address == dm::DMCONTROL {
             self.write_dmcontrol(value);
             return true;
@@ -536,6 +602,17 @@ impl SimDebugModule {
             && (self.belongs_to_command(address) || matches!(address, dm::COMMAND | dm::ABSTRACTCS))
         {
             self.command_error(CMDERR_BUSY);
+            return true;
+        }
+        if bus_busy && matches!(address, dm::SBCS | dm::SBADDRESS0 | dm::SBDATA0) {
+            if let Some(bus) = &mut self.system_bus {
+                if address == dm::SBCS {
+                    // The debug spec leaves this undefined: a debugger must not do it.
+                    bus.error = 7;
+                } else {
+                    bus.busy_error = true;
+                }
+            }
             return true;
         }
         match address {
@@ -559,6 +636,7 @@ impl SimDebugModule {
                         | sbcs::SBREADONDATA;
                     bus.control = value & config;
                     bus.error &= !((value >> 12) & 0x7) as u8;
+                    bus.busy_error &= value & sbcs::SBBUSYERROR == 0;
                 }
             }
             dm::SBADDRESS0 => {
@@ -840,7 +918,15 @@ impl SimDebugModule {
                 let value = reg(self, rs1).wrapping_add(imm_i);
                 set(self, rd, value);
             }
-            // fence and fence.i.
+            // fence.i.
+            0x0F if funct3 == 1 => {
+                let hart = &mut self.harts[index];
+                if !hart.has_fence_i {
+                    return Err(());
+                }
+                hart.code_is_stale = false;
+            }
+            // fence.
             0x0F => {}
             // csrrw, csrrs and csrrc.
             0x73 if (1..=3).contains(&funct3) => {
@@ -870,7 +956,7 @@ impl SimDebugModule {
         let Some(bus) = self.system_bus.clone() else {
             return;
         };
-        if bus.error != 0 {
+        if bus.error != 0 || bus.busy_error {
             return;
         }
         let bytes = 1usize << ((bus.control >> 17) & 0x7);
@@ -900,7 +986,10 @@ impl SimDebugModule {
                 None => 2,
             }
         };
+        let bus_time = self.bus_time;
         if let Some(bus) = &mut self.system_bus {
+            bus.accesses += 1;
+            bus.busy = Some(bus_time);
             bus.error = error;
             if error == 0 && bus.control & sbcs::SBAUTOINCREMENT != 0 {
                 bus.address = (bus.address + bytes as u64) & u64::from(u32::MAX);
