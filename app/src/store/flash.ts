@@ -85,8 +85,8 @@ interface FlashStore {
   set(patch: Partial<Pick<FlashStore, "then" | "verify" | "watch" | "baseAddress">>): void;
 }
 
-const RECENTS_KEY = "dbg-flash-recent";
-const OPTIONS_KEY = "dbg-flash-options";
+const RECENTS_KEY = "dseg-flash-recent";
+const OPTIONS_KEY = "dseg-flash-options";
 const MAX_RECENTS = 6;
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -149,9 +149,9 @@ export async function choose(source: Source) {
     }
   }
   useFlash.setState({ source, facts, baseModified: facts?.lastModified });
-  localStorage.setItem("dbg-flash-current", source.id);
+  localStorage.setItem("dseg-flash-current", source.id);
   if (source.kind === "handle") void kv.set(`handle:${source.id}`, source.handle).catch(() => {});
-  if (source.kind === "path") localStorage.setItem("dbg-image", source.path);
+  if (source.kind === "path") localStorage.setItem("dseg-image", source.path);
 }
 
 export function chooseHandle(handle: FileSystemFileHandle) {
@@ -189,12 +189,12 @@ export function forgetRecent(id: string) {
 
 export function clearSource() {
   useFlash.setState({ source: undefined, facts: undefined, baseModified: undefined });
-  localStorage.removeItem("dbg-flash-current");
+  localStorage.removeItem("dseg-flash-current");
 }
 
 /** Picks the file flashed last, as the app starts. */
 async function restore() {
-  const id = localStorage.getItem("dbg-flash-current");
+  const id = localStorage.getItem("dseg-flash-current");
   const recent = useFlash.getState().recents.find((r) => r.id === id);
   if (recent) await chooseRecent(recent).catch(() => false);
 }
@@ -210,7 +210,7 @@ function update(patch: Partial<FlashRun>) {
 async function upload(file: File): Promise<string> {
   const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {
     method: "POST",
-    headers: { "x-dbg-token": appToken(), "content-type": "application/octet-stream" },
+    headers: { "x-dseg-token": appToken(), "content-type": "application/octet-stream" },
     body: file,
   });
   if (!response.ok) {

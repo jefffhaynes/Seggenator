@@ -1,5 +1,5 @@
 {
-  "name": "dbg-app",
+  "name": "dseg-app",
   "private": true,
   "version": "0.1.0",
   "description": "The debug app: RTT console and debug views, a client of the engine's public API",

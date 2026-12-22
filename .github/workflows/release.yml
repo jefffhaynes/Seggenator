@@ -1,4 +1,4 @@
-# Builds dbg's release packages for Linux, macOS and Windows, tests each one installed,
+# Builds dseg's release packages for Linux, macOS and Windows, tests each one installed,
 # and, for a version tag, puts them in a draft GitHub release.
 #
 #   - Push a tag vX.Y.Z (matching the version in Cargo.toml): the packages and SHA256SUMS
@@ -23,7 +23,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "packaging/**"
-      - "crates/dbg-launcher/**"
+      - "crates/dseg-launcher/**"
   workflow_dispatch:
 
 permissions:
@@ -153,7 +153,7 @@ jobs:
           name: notices
           path: target/notices
       - name: Build
-        run: cargo build --release --locked -p dbg-cli -p dbg-launcher --target ${{ matrix.target }}
+        run: cargo build --release --locked -p dseg-cli -p dseg-launcher --target ${{ matrix.target }}
       - name: Install nfpm
         run: |
           file="nfpm_${NFPM_VERSION}_Linux_${{ matrix.nfpm_arch }}.tar.gz"
@@ -167,34 +167,34 @@ jobs:
       - name: Test the .deb, installed
         timeout-minutes: 15
         run: |
-          sudo apt-get install -y "./dist/dbg_${VERSION}_${{ matrix.deb_arch }}.deb" desktop-file-utils
-          test -f /usr/lib/udev/rules.d/60-dbg.rules
-          test -s /usr/share/doc/dbg/THIRD-PARTY-NOTICES.txt
-          desktop-file-validate /usr/share/applications/dbg.desktop
-          python3 -I packaging/smoke_test.py /usr/bin/dbg
-          sudo apt-get remove -y dbg
-          test ! -e /usr/bin/dbg
+          sudo apt-get install -y "./dist/dseg_${VERSION}_${{ matrix.deb_arch }}.deb" desktop-file-utils
+          test -f /usr/lib/udev/rules.d/60-dseg.rules
+          test -s /usr/share/doc/dseg/THIRD-PARTY-NOTICES.txt
+          desktop-file-validate /usr/share/applications/dseg.desktop
+          python3 -I packaging/smoke_test.py /usr/bin/dseg
+          sudo apt-get remove -y dseg
+          test ! -e /usr/bin/dseg
       - name: Test the .rpm, installed on Fedora
         timeout-minutes: 15
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src fedora:latest sh -euc '
-            dnf install -y -q /usr/bin/udevadm /usr/bin/pkill python3 /src/dist/dbg-*.rpm
-            udevadm verify /usr/lib/udev/rules.d/60-dbg.rules
-            test -s /usr/share/licenses/dbg/THIRD-PARTY-NOTICES.txt
-            python3 -I packaging/smoke_test.py /usr/bin/dbg
+            dnf install -y -q /usr/bin/udevadm /usr/bin/pkill python3 /src/dist/dseg-*.rpm
+            udevadm verify /usr/lib/udev/rules.d/60-dseg.rules
+            test -s /usr/share/licenses/dseg/THIRD-PARTY-NOTICES.txt
+            python3 -I packaging/smoke_test.py /usr/bin/dseg
           '
       - name: Test the archive's install.sh
         timeout-minutes: 15
         run: |
           mkdir -p "$RUNNER_TEMP/archive"
-          tar -xzf "dist/dbg-$VERSION-${{ matrix.arch }}-linux.tar.gz" -C "$RUNNER_TEMP/archive"
-          HOME="$RUNNER_TEMP/home" sh "$RUNNER_TEMP/archive/dbg-$VERSION-${{ matrix.arch }}-linux/install.sh" --no-udev
-          "$RUNNER_TEMP/home/.local/bin/dbg" --version
-          test -s "$RUNNER_TEMP/archive/dbg-$VERSION-${{ matrix.arch }}-linux/THIRD-PARTY-NOTICES.txt"
-          test -f "$RUNNER_TEMP/home/.local/share/applications/dbg.desktop"
+          tar -xzf "dist/dseg-$VERSION-${{ matrix.arch }}-linux.tar.gz" -C "$RUNNER_TEMP/archive"
+          HOME="$RUNNER_TEMP/home" sh "$RUNNER_TEMP/archive/dseg-$VERSION-${{ matrix.arch }}-linux/install.sh" --no-udev
+          "$RUNNER_TEMP/home/.local/bin/dseg" --version
+          test -s "$RUNNER_TEMP/archive/dseg-$VERSION-${{ matrix.arch }}-linux/THIRD-PARTY-NOTICES.txt"
+          test -f "$RUNNER_TEMP/home/.local/share/applications/dseg.desktop"
       - uses: actions/upload-artifact@v7
         with:
-          name: dbg-linux-${{ matrix.arch }}
+          name: dseg-linux-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -226,32 +226,32 @@ jobs:
           path: target/notices
       - name: Build
         run: |
-          cargo build --release --locked -p dbg-cli -p dbg-launcher --target aarch64-apple-darwin
-          cargo build --release --locked -p dbg-cli -p dbg-launcher --target x86_64-apple-darwin
+          cargo build --release --locked -p dseg-cli -p dseg-launcher --target aarch64-apple-darwin
+          cargo build --release --locked -p dseg-cli -p dseg-launcher --target x86_64-apple-darwin
       - name: Package
         run: packaging/macos/package.sh "$VERSION" dist
       - name: Test the .pkg, installed
         timeout-minutes: 15
         run: |
-          sudo installer -pkg "dist/dbg-$VERSION-macos-universal.pkg" -target /
-          test "$(readlink /usr/local/bin/dbg)" = /Applications/dbg.app/Contents/MacOS/dbg
-          archs=$(lipo -archs /Applications/dbg.app/Contents/MacOS/dbg)
-          case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "dbg holds only $archs"; exit 1 ;; esac
-          codesign --verify --deep --strict /Applications/dbg.app
-          plutil -lint /Applications/dbg.app/Contents/Info.plist
-          test -s /Applications/dbg.app/Contents/Resources/THIRD-PARTY-NOTICES.txt
-          python3 -I packaging/smoke_test.py /usr/local/bin/dbg
+          sudo installer -pkg "dist/dseg-$VERSION-macos-universal.pkg" -target /
+          test "$(readlink /usr/local/bin/dseg)" = /Applications/dseg.app/Contents/MacOS/dseg
+          archs=$(lipo -archs /Applications/dseg.app/Contents/MacOS/dseg)
+          case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "dseg holds only $archs"; exit 1 ;; esac
+          codesign --verify --deep --strict /Applications/dseg.app
+          plutil -lint /Applications/dseg.app/Contents/Info.plist
+          test -s /Applications/dseg.app/Contents/Resources/THIRD-PARTY-NOTICES.txt
+          python3 -I packaging/smoke_test.py /usr/local/bin/dseg
       - name: Test the Intel half under Rosetta
         timeout-minutes: 15
         run: |
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            arch -x86_64 /usr/local/bin/dbg --version
+            arch -x86_64 /usr/local/bin/dseg --version
           else
             echo "Rosetta is not installed on this runner; skipped."
           fi
       - uses: actions/upload-artifact@v7
         with:
-          name: dbg-macos-universal
+          name: dseg-macos-universal
           path: dist/*
           if-no-files-found: error
 
@@ -263,7 +263,7 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      # Link the C runtime statically, so dbg runs on machines without the Visual C++
+      # Link the C runtime statically, so dseg runs on machines without the Visual C++
       # redistributable.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
@@ -283,7 +283,7 @@ jobs:
           name: notices
           path: target/notices
       - name: Build
-        run: cargo build --release --locked -p dbg-cli -p dbg-launcher --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked -p dseg-cli -p dseg-launcher --target x86_64-pc-windows-msvc
       - name: Install WiX
         run: |
           dotnet tool install --global wix --version $env:WIX_VERSION
@@ -293,30 +293,30 @@ jobs:
       - name: Test the .msi, installed and uninstalled
         timeout-minutes: 15
         run: |
-          $msi = (Resolve-Path "dist\dbg-$env:VERSION-x86_64-windows.msi").Path
+          $msi = (Resolve-Path "dist\dseg-$env:VERSION-x86_64-windows.msi").Path
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /l*v install.log"
           if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 80; throw "install failed: $($install.ExitCode)" }
 
-          $dir = Join-Path $env:LOCALAPPDATA 'Programs\dbg'
-          foreach ($file in 'dbg.exe', 'dbg-app.exe', 'THIRD-PARTY-NOTICES.txt') {
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\dseg'
+          foreach ($file in 'dseg.exe', 'dseg-app.exe', 'THIRD-PARTY-NOTICES.txt') {
             if (-not (Test-Path (Join-Path $dir $file))) { throw "$file is not installed in $dir" }
           }
           $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
           if ($userPath -notlike "*$dir*") { throw "the user's PATH does not hold $dir`: $userPath" }
-          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\dbg.lnk'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\dseg.lnk'
           if (-not (Test-Path $shortcut)) { throw "no Start menu entry at $shortcut" }
-          python -I packaging\smoke_test.py (Join-Path $dir 'dbg.exe')
+          python -I packaging\smoke_test.py (Join-Path $dir 'dseg.exe')
           if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
 
           $remove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log"
           if ($remove.ExitCode -ne 0) { Get-Content uninstall.log -Tail 80; throw "uninstall failed: $($remove.ExitCode)" }
-          if (Test-Path (Join-Path $dir 'dbg.exe')) { throw "uninstalling left dbg.exe behind" }
+          if (Test-Path (Join-Path $dir 'dseg.exe')) { throw "uninstalling left dseg.exe behind" }
           if (Test-Path $shortcut) { throw "uninstalling left the Start menu entry behind" }
           $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
           if ($userPath -like "*$dir*") { throw "uninstalling left $dir on the PATH" }
       - uses: actions/upload-artifact@v7
         with:
-          name: dbg-windows-x86_64
+          name: dseg-windows-x86_64
           path: dist/*
           if-no-files-found: error
 
@@ -335,7 +335,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          pattern: dbg-*
+          pattern: dseg-*
           path: dist
           merge-multiple: true
       - name: Checksums
@@ -355,6 +355,6 @@ jobs:
             prerelease=
             case "$VERSION" in *-*) prerelease=--prerelease ;; esac
             gh release create "$tag" dist/* --draft --verify-tag $prerelease \
-              --title "dbg $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+              --title "dseg $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
           fi
           echo "Draft release: $(gh release view "$tag" --json url --jq .url)" >>"$GITHUB_STEP_SUMMARY"

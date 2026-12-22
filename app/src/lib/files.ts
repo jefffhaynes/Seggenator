@@ -1,5 +1,5 @@
 // Picking files on the person's disk: firmware to flash, and logs to write. The File System
-// Access API, in Chrome and Edge (which `dbg app` opens), gives a handle that can be read
+// Access API, in Chrome and Edge (which `dseg app` opens), gives a handle that can be read
 // again after the file changes and kept between launches; elsewhere the app falls back to a
 // plain file input, whose File is a snapshot taken when it was picked.
 
@@ -54,7 +54,7 @@ export function canSaveHandles(): boolean {
 export async function pickFirmware(): Promise<FileSystemFileHandle | undefined> {
   try {
     const [handle] = await window.showOpenFilePicker!({
-      id: "dbg-firmware",
+      id: "dseg-firmware",
       types: [{ description: "Firmware image (ELF, Intel HEX or binary)", accept: { "application/octet-stream": FIRMWARE_EXTENSIONS } }],
     });
     return handle;

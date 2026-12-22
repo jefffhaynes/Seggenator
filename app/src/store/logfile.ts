@@ -42,7 +42,7 @@ export async function startLogging(): Promise<void> {
   let picked: FileSystemFileHandle;
   try {
     picked = await window.showSaveFilePicker!({
-      id: "dbg-rtt-log",
+      id: "dseg-rtt-log",
       suggestedName: `rtt-${stamp()}.log`,
       types: [{ description: "Log file", accept: { "text/plain": [".log", ".txt"] } }],
     });

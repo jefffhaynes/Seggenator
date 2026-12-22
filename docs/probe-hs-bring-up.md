@@ -27,12 +27,12 @@ Tools used below, all in this repository:
 | Tool | What it does here |
 |---|---|
 | [`firmware/pi-funprog`](../firmware/pi-funprog/) (`flash.sh`) | Programs the board through its test pads from a Raspberry Pi |
-| `cargo run -p dbg-core --example probe-hs-check` | Talks to the probe's CMSIS-DAP interface directly: identity, voltages, target power, the status LED, and a raw `DPIDR` read. Nothing else in the stack is involved, so a failure here is the probe's |
-| `dbg` (`cargo run -p dbg-cli --`) | The debug tools: `list`, `call`, `rtt`, `gdb` |
+| `cargo run -p dseg-core --example probe-hs-check` | Talks to the probe's CMSIS-DAP interface directly: identity, voltages, target power, the status LED, and a raw `DPIDR` read. Nothing else in the stack is involved, so a failure here is the probe's |
+| `dseg` (`cargo run -p dseg-cli --`) | The debug tools: `list`, `call`, `rtt`, `gdb` |
 | [`bench/stm32n6/bench.ps1`](../bench/stm32n6/bench.ps1) | The STM32N6570-DK bench, which runs with any probe named by `-Probe` |
 
-Below, `probe-hs-check` is short for `cargo run -p dbg-core --example probe-hs-check --`, and `dbg` for
-`cargo run --release -p dbg-cli --` (or the built `target/release/dbg`).
+Below, `probe-hs-check` is short for `cargo run -p dseg-core --example probe-hs-check --`, and `dseg` for
+`cargo run --release -p dseg-cli --` (or the built `target/release/dseg`).
 
 ## 1. Before power
 
@@ -142,7 +142,7 @@ If the DFU download fails, put the application on through the pads instead, and 
 
 After the replug the bootloader sees a valid application and starts it.
 
-- [ ] **It enumerates as `1209:0001` "probe-hs CMSIS-DAP"**, manufacturer "Seggenator", at high speed, with a serial
+- [ ] **It enumerates as `1209:0001` "probe-hs CMSIS-DAP"**, manufacturer "dseg", at high speed, with a serial
   number of 24 hex digits (the chip's unique ID). Write the serial number in the record. It is a composite device
   with four functions:
 
@@ -155,10 +155,10 @@ After the replug the bootloader sees a valid application and starts it.
 
 - [ ] **D1 is off.** The application lights it only while a debugger holds a session; USB enumeration is the sign
   that it runs. D2 is off: target power is off.
-- [ ] **Our tools see it.** `dbg list --probes` shows it among the debug probes, and `dbg call probe.list` lists it as
+- [ ] **Our tools see it.** `dseg list --probes` shows it among the debug probes, and `dseg call probe.list` lists it as
   `probe:hs-<serial>` with kind `cmsis-dap`.
-- [ ] **Linux only: access without sudo.** dbg's udev rules (`packaging/linux/60-dbg.rules`, which the .deb, .rpm and
-  `install.sh` install) cover both the application and the bootloader. On a machine without dbg installed, such as
+- [ ] **Linux only: access without sudo.** dseg's udev rules (`packaging/linux/60-dseg.rules`, which the .deb, .rpm and
+  `install.sh` install) cover both the application and the bootloader. On a machine without dseg installed, such as
   the Pi, this one does the same for the logged-in user:
 
   ```sh
@@ -177,7 +177,7 @@ Nothing on the target headers yet.
 
   | Line | Expected |
   |---|---|
-  | vendor, product | Seggenator, probe-hs CMSIS-DAP |
+  | vendor, product | dseg, probe-hs CMSIS-DAP |
   | serial | the 24 hex digits from step 4 |
   | CMSIS-DAP, firmware | 2.1.1, 0.1.0 |
   | can do | SWD, JTAG, SWO UART, atomic commands, SWO streaming |
@@ -229,23 +229,23 @@ Nothing on the target headers yet.
   `probe-hs-check power on` is refused.
 - [ ] **A raw `DPIDR` read.** `probe-hs-check dpidr` connects at 1000 kHz (the firmware rounds down to its nearest
   SPI clock, 562.5 kHz) and reads `DPIDR` at both of its sampling points. Expect an Arm debug port, "DPv2, designer
-  Arm" (dbg-core's simulator models the N6's as `0x6ba02477`), at both points, and D1 lit during the read. If neither
+  Arm" (dseg-core's simulator models the N6's as `0x6ba02477`), at both points, and D1 lit during the read. If neither
   answers, check the cable's orientation, VTREF, and that no other tool holds the ST-LINK.
 - [ ] **The SWD clock ceiling.** Repeat with `probe-hs-check dpidr 4000`, `9000`, `18000` and `36000` (2.25, 9, 18
   and 36 MHz) and note in the record which sampling point reads at each. The firmware's analysis expects both points
   to work to 9 MHz, normal sampling to 18 MHz, and late sampling at 36 MHz on most 3.3 V targets. The firmware uses
   late sampling above 18 MHz by itself.
-- [ ] **A session through dbg.**
+- [ ] **A session through dseg.**
 
   ```sh
-  dbg call probe.list
-  dbg call session.open '{"probe": "probe:hs-<serial>", "speed_khz": 4000, "connect": "attach"}'
-  dbg call chip.info
-  dbg call core.halt
-  dbg call core.registers '{"names": ["pc", "sp", "xpsr"]}'
-  dbg call core.step '{"mode": "instruction"}'
-  dbg call core.resume
-  dbg call session.close
+  dseg call probe.list
+  dseg call session.open '{"probe": "probe:hs-<serial>", "speed_khz": 4000, "connect": "attach"}'
+  dseg call chip.info
+  dseg call core.halt
+  dseg call core.registers '{"names": ["pc", "sp", "xpsr"]}'
+  dseg call core.step '{"mode": "instruction"}'
+  dseg call core.resume
+  dseg call session.close
   ```
 
   The session finds an STM32N6 with a Cortex-M55 behind access port 1, as it does through the ST-LINK, and D1 is lit
@@ -260,13 +260,13 @@ Nothing on the target headers yet.
   ```
 
   It runs every check the ST-LINK run does: SRAM reads and writes, 64 KiB timed each way, halt, registers, step and
-  resume, loading the bench firmware into SRAM and starting it, symbols, RTT both ways, a breakpoint, and `dbg rtt`
+  resume, loading the bench firmware into SRAM and starting it, symbols, RTT both ways, a breakpoint, and `dseg rtt`
   on its own. Power-cycle the DK between runs if one resets it. Compare the throughput with the ST-LINK's (run the
   bench without `-Probe` for that) and record both. `logs/` next to the script keeps every call and answer.
 - [ ] **GDB through probe-hs.** With the bench firmware loaded and running (after a bench run):
 
   ```sh
-  dbg gdb --probe probe:hs-<serial> --speed-khz 4000 --image bench/stm32n6/firmware/target/thumbv8m.main-none-eabihf/release/n6-rtt-bench
+  dseg gdb --probe probe:hs-<serial> --speed-khz 4000 --image bench/stm32n6/firmware/target/thumbv8m.main-none-eabihf/release/n6-rtt-bench
   arm-none-eabi-gdb bench/stm32n6/firmware/target/thumbv8m.main-none-eabihf/release/n6-rtt-bench -ex "target extended-remote localhost:3333"
   ```
 
@@ -308,8 +308,8 @@ What the board, the firmware and the tools don't do yet, which shows up during b
   goes through the CMSIS-DAP interface.
 - **The bootloader isn't write-protected** (the option bytes aren't set yet), so a wrong address in `flash.sh` or
   `wlink` can overwrite it; the test pads always recover the board.
-- **dbg doesn't read probe-hs's voltages or switch its target power**: `probe.list` shows no VTREF for it, and there
-  is no power call. `probe-hs-check` does both until dbg-proto and the host learn the vendor commands.
+- **dseg doesn't read probe-hs's voltages or switch its target power**: `probe.list` shows no VTREF for it, and there
+  is no power call. `probe-hs-check` does both until dseg-proto and the host learn the vendor commands.
 - **The SWD sampling point** chosen with vendor command `0x83` lasts until the next `DAP_Connect` or `DAP_SWJ_Clock`,
   which go back to the default for the clock.
 - **The application (`1209:0001`) and the bootloader (`1209:0002`) use pid.codes test IDs**, which anyone may use

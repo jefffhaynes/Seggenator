@@ -7,7 +7,7 @@
 
 Each crate is its own Cargo workspace, because it builds for the probe's RISC-V MCU
 (`riscv32imafc-unknown-none-elf`) rather than for the host. Frame encoding and decoding for the native protocol
-come from [`dbg-proto`](../crates/dbg-proto), which is `no_std` and allocation-free so that the probe and the
+come from [`dseg-proto`](../crates/dseg-proto), which is `no_std` and allocation-free so that the probe and the
 host share one implementation.
 
 Both crates build with stable Rust; `rust-toolchain.toml` in each installs the target:

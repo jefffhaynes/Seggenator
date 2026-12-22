@@ -1,0 +1,27 @@
+[package]
+name = "dseg-core"
+description = "Host debug core: ADIv5/ADIv6 debug and access ports, Cortex-M run control, memory access and flash algorithms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["usb"]
+# USB device discovery.
+usb = ["dep:nusb"]
+
+[dependencies]
+dseg-proto.workspace = true
+nusb = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+# Bring-up checks for a probe-hs board over CMSIS-DAP (see the file's documentation).
+[[example]]
+name = "probe-hs-check"
+path = "examples/probe_hs_check.rs"
+required-features = ["usb"]

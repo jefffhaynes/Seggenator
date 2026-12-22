@@ -1,21 +1,21 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/dbg-proto",
-    "crates/dbg-core",
-    "crates/dbg-pack",
-    "crates/dbg-engine",
-    "crates/dbg-bench",
-    "crates/dbg-capi",
-    "crates/dbg-cli",
-    "crates/dbg-mcp",
-    "crates/dbg-api",
-    "crates/dbg-sym",
-    "crates/dbg-rtt",
-    "crates/dbg-server",
-    "crates/dbg-web",
-    "crates/dbg-gdb",
-    "crates/dbg-launcher",
+    "crates/dseg-proto",
+    "crates/dseg-core",
+    "crates/dseg-pack",
+    "crates/dseg-engine",
+    "crates/dseg-bench",
+    "crates/dseg-capi",
+    "crates/dseg-cli",
+    "crates/dseg-mcp",
+    "crates/dseg-api",
+    "crates/dseg-sym",
+    "crates/dseg-rtt",
+    "crates/dseg-server",
+    "crates/dseg-web",
+    "crates/dseg-gdb",
+    "crates/dseg-launcher",
 ]
 
 [workspace.package]
@@ -26,17 +26,17 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-dbg-proto = { path = "crates/dbg-proto", version = "0.1.0" }
-dbg-core = { path = "crates/dbg-core", version = "0.1.0" }
-dbg-pack = { path = "crates/dbg-pack", version = "0.1.0" }
-dbg-api = { path = "crates/dbg-api", version = "0.1.0" }
-dbg-engine = { path = "crates/dbg-engine", version = "0.1.0" }
-dbg-gdb = { path = "crates/dbg-gdb", version = "0.1.0" }
-dbg-mcp = { path = "crates/dbg-mcp", version = "0.1.0" }
-dbg-rtt = { path = "crates/dbg-rtt", version = "0.1.0" }
-dbg-sym = { path = "crates/dbg-sym", version = "0.1.0" }
-dbg-server = { path = "crates/dbg-server", version = "0.1.0" }
-dbg-web = { path = "crates/dbg-web", version = "0.1.0" }
+dseg-proto = { path = "crates/dseg-proto", version = "0.1.0" }
+dseg-core = { path = "crates/dseg-core", version = "0.1.0" }
+dseg-pack = { path = "crates/dseg-pack", version = "0.1.0" }
+dseg-api = { path = "crates/dseg-api", version = "0.1.0" }
+dseg-engine = { path = "crates/dseg-engine", version = "0.1.0" }
+dseg-gdb = { path = "crates/dseg-gdb", version = "0.1.0" }
+dseg-mcp = { path = "crates/dseg-mcp", version = "0.1.0" }
+dseg-rtt = { path = "crates/dseg-rtt", version = "0.1.0" }
+dseg-sym = { path = "crates/dseg-sym", version = "0.1.0" }
+dseg-server = { path = "crates/dseg-server", version = "0.1.0" }
+dseg-web = { path = "crates/dseg-web", version = "0.1.0" }
 gimli = { version = "0.34", default-features = false, features = ["read", "std", "endian-reader"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
 cbindgen = { version = "0.29", default-features = false }

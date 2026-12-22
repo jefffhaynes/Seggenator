@@ -10,13 +10,13 @@ import { Empty, IconButton } from "../ui";
 export function Probes() {
   const { probes, probesLoaded, session, setView } = useApp();
   const [chip, setChip] = useState("");
-  const [image, setImage] = useState(() => localStorage.getItem("dbg-image") ?? "");
+  const [image, setImage] = useState(() => localStorage.getItem("dseg-image") ?? "");
   const [busy, setBusy] = useState<string>();
 
   const open = async (probe: string) => {
     setBusy(probe);
     try {
-      if (image) localStorage.setItem("dbg-image", image);
+      if (image) localStorage.setItem("dseg-image", image);
       const r = await api("session.open", { probe, chip: chip || null, image: image || null });
       await selectSession(r.session);
       await refreshProbes();
@@ -81,7 +81,7 @@ export function Probes() {
       {probesLoaded && probes.length === 0 ? (
         <Empty title="No probes plugged in" icon={<Plug size={28} />}>
           Plug in a CMSIS-DAP probe such as probe-hs, a Raspberry Pi Debug Probe or a DAPLink board. To try the app without
-          hardware, start it with <code>dbg app --sim</code>.
+          hardware, start it with <code>dseg app --sim</code>.
         </Empty>
       ) : (
         <div className="cards">

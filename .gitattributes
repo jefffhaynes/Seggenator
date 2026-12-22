@@ -2,6 +2,6 @@
 
 # Generated files that a check compares byte for byte with freshly generated text, which
 # has LF line endings: they keep LF on every checkout, Windows included.
-crates/dbg-api/schema/*.json text eol=lf
-crates/dbg-capi/include/dbg.h text eol=lf
+crates/dseg-api/schema/*.json text eol=lf
+crates/dseg-capi/include/dseg.h text eol=lf
 app/src/api/generated.ts text eol=lf

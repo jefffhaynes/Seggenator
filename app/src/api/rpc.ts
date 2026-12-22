@@ -50,7 +50,7 @@ export interface CallOptions {
 
 type Listener = (status: ConnectionStatus) => void;
 
-const HELLO = { name: "dbg-app", kind: "person", version: "0.1.0" } as const;
+const HELLO = { name: "dseg-app", kind: "person", version: "0.1.0" } as const;
 
 export class Rpc {
   private ws?: WebSocket;
@@ -243,7 +243,7 @@ export function launchParams(loc: Location = window.location): URLSearchParams {
     launch = new URLSearchParams(loc.hash.replace(/^#/, ""));
     const token = launch.get("token");
     if (token) {
-      sessionStorage.setItem("dbg-token", token);
+      sessionStorage.setItem("dseg-token", token);
       history.replaceState(null, "", loc.pathname + loc.search);
     }
   }
@@ -252,7 +252,7 @@ export function launchParams(loc: Location = window.location): URLSearchParams {
 
 /** The launch token, which the server requires on the API socket and on file uploads. */
 export function appToken(): string {
-  return launchParams().get("token") ?? sessionStorage.getItem("dbg-token") ?? "";
+  return launchParams().get("token") ?? sessionStorage.getItem("dseg-token") ?? "";
 }
 
 /** The WebSocket URL for this page: the server that served it, with the launch token. */

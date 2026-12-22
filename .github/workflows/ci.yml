@@ -2,7 +2,7 @@
 #
 #   Rust format      rustfmt over the host workspace
 #   Rust (OS)        clippy and the workspace's tests on Linux, macOS and Windows. Linux also
-#                    builds dbg-proto for the Cortex-M targets (it is no_std, shared with
+#                    builds dseg-proto for the Cortex-M targets (it is no_std, shared with
 #                    firmware) and checks that the generated C header is committed up to date
 #   Firmware         rustfmt, clippy and a release build of probe-hs-boot, probe-hs and the
 #                    STM32N6 bench firmware; the probe-hs images are kept as the run's artifact
@@ -75,18 +75,18 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
-      - name: Build dbg-proto for Cortex-M
+      - name: Build dseg-proto for Cortex-M
         if: runner.os == 'Linux'
         run: |
-          cargo build -p dbg-proto --locked --target thumbv7em-none-eabihf
-          cargo build -p dbg-proto --locked --target thumbv8m.main-none-eabihf
-      # dbg-capi's build script rewrites include/dbg.h from the Rust source, so after the
+          cargo build -p dseg-proto --locked --target thumbv7em-none-eabihf
+          cargo build -p dseg-proto --locked --target thumbv8m.main-none-eabihf
+      # dseg-capi's build script rewrites include/dseg.h from the Rust source, so after the
       # builds above a stale committed header shows up as a change.
       - name: Generated C header is up to date
         if: runner.os == 'Linux'
         run: |
-          if ! git diff --exit-code -- crates/dbg-capi/include; then
-            echo "::error::crates/dbg-capi/include/dbg.h is out of date; run cargo build -p dbg-capi and commit it"
+          if ! git diff --exit-code -- crates/dseg-capi/include; then
+            echo "::error::crates/dseg-capi/include/dseg.h is out of date; run cargo build -p dseg-capi and commit it"
             exit 1
           fi
 

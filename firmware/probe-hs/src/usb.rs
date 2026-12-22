@@ -3,7 +3,7 @@
 //! | Function | Interface | Endpoints | Host driver |
 //! |---|---|---|---|
 //! | CMSIS-DAP v2 | vendor, string "CMSIS-DAP v2 Interface" | bulk OUT, bulk IN, trace bulk IN | WinUSB (MS OS 2.0 descriptors), libusb elsewhere |
-//! | native protocol (`dbg-proto`) | vendor, string "probe-hs native" | bulk OUT, bulk IN | WinUSB, libusb |
+//! | native protocol (`dseg-proto`) | vendor, string "probe-hs native" | bulk OUT, bulk IN | WinUSB, libusb |
 //! | VCOM | CDC-ACM | interrupt IN, bulk OUT, bulk IN | the OS's serial driver |
 //! | DFU runtime | DFU | none | dfu-util (detach, then the bootloader takes over) |
 //!
@@ -45,7 +45,7 @@ pub const VID: u16 = 0x1209;
 /// `0x0002`, so that a host keeps separate driver bindings for the two.
 pub const PID: u16 = 0x0001;
 /// Manufacturer string.
-pub const MANUFACTURER: &str = "Seggenator";
+pub const MANUFACTURER: &str = "dseg";
 /// Product string; must contain "CMSIS-DAP".
 pub const PRODUCT: &str = "probe-hs CMSIS-DAP";
 

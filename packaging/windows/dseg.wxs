@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer for dseg, built with WiX Toolset v5 by packaging/windows/package.ps1.
+
+  A per-user install, so it needs no administrator rights: dseg.exe and dseg-app.exe go to
+  %LOCALAPPDATA%\Programs\dseg, that folder is added to the user's PATH, and a Start menu
+  entry named dseg opens the app through dseg-app.exe. Installing a newer version replaces an
+  older one; uninstalling from Settings > Apps removes all of it.
+
+  Preprocessor variables (wix build -d NAME=VALUE):
+    Version  the release version, such as 0.1.0
+    BinDir   the folder holding the built dseg.exe and dseg-app.exe
+    RepoDir  the repository root
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="dseg"
+           Manufacturer="dseg"
+           Version="$(var.Version)"
+           UpgradeCode="F023F48F-5F06-40A2-B1EA-B534B0DFA596"
+           Scope="perUser"
+           Compressed="yes">
+    <SummaryInformation Description="dseg: open debug probe tools for microcontrollers" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of dseg is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="dseg.ico" SourceFile="$(var.RepoDir)\packaging\icons\dseg.ico" />
+    <Property Id="ARPPRODUCTICON" Value="dseg.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jefffhaynes/dseg" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/jefffhaynes/dseg/blob/main/docs/getting-started.md" />
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.RepoDir)\packaging\windows\license.rtf" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Open dseg from the Start menu, or run dseg in a new terminal: dseg app --sim tries the app on a simulated board. The getting-started guide is linked from dseg's entry in Settings &gt; Apps." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="dseg" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="dseg">
+      <ComponentGroupRef Id="Programs" />
+      <ComponentRef Id="StartMenuEntry" />
+    </Feature>
+  </Package>
+
+  <!--
+    Files in a per-user folder can't be a component's key path, so each component is keyed
+    by a value under HKCU, and the folders this package creates are removed on uninstall.
+    WiX can't generate the GUID of a component that holds files but is keyed by a registry
+    value, so those components have fixed GUIDs. Keep each one as long as its component
+    installs the same files to the same place, so upgrades and uninstalls find them.
+  -->
+  <Fragment>
+    <ComponentGroup Id="Programs" Directory="INSTALLFOLDER">
+      <Component Id="Dseg" Guid="EF43F574-4D9C-4F05-A4F8-A566B15E5B4F">
+        <File Id="dseg.exe" Source="$(var.BinDir)\dseg.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\dseg" Name="dseg.exe"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]"
+                     Part="last" Action="set" System="no" Permanent="no" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="Launcher" Guid="BC69C849-F70B-4B02-B1C5-6D27CFD169BC">
+        <File Id="dseg_app.exe" Source="$(var.BinDir)\dseg-app.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\dseg" Name="dseg-app.exe"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Licenses" Guid="7490A857-C6E4-45AA-8F60-BACA3EBCEE31">
+        <File Id="LICENSE_MIT" Source="$(var.RepoDir)\LICENSE-MIT" Name="LICENSE-MIT.txt" KeyPath="no" />
+        <File Id="LICENSE_APACHE" Source="$(var.RepoDir)\LICENSE-APACHE" Name="LICENSE-APACHE.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\dseg" Name="Licenses"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Notices" Guid="6BCEA86A-28A9-4732-90AD-B4403394D97F">
+        <File Id="THIRD_PARTY_NOTICES" Source="$(var.RepoDir)\target\notices\THIRD-PARTY-NOTICES.txt"
+              Name="THIRD-PARTY-NOTICES.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\dseg" Name="Notices"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuEntry">
+        <Shortcut Id="AppShortcut" Name="dseg"
+                  Description="Flash, debug and watch RTT logs on microcontrollers"
+                  Target="[INSTALLFOLDER]dseg-app.exe" WorkingDirectory="INSTALLFOLDER"
+                  Icon="dseg.ico" />
+        <RegistryValue Root="HKCU" Key="Software\dseg" Name="StartMenuEntry"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Fragment>
+</Wix>

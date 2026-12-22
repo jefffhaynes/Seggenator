@@ -170,7 +170,7 @@ function FilePicker({ source, disabled }: { source?: Source; disabled: boolean }
   const baseModified = useFlash((s) => s.baseModified);
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  const [path, setPath] = useState(() => localStorage.getItem("dbg-image") ?? "");
+  const [path, setPath] = useState(() => localStorage.getItem("dseg-image") ?? "");
   const [problem, setProblem] = useState<string>();
   useNow();
 

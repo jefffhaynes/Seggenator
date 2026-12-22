@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs dbg from an unpacked release archive (dbg-<version>-<platform>.tar.gz).
+# Installs dseg from an unpacked release archive (dseg-<version>-<platform>.tar.gz).
 #
 #   ./install.sh              install for this user, in ~/.local
 #   sudo ./install.sh --system
@@ -8,7 +8,7 @@
 #   ./install.sh --no-udev    skip the USB rules (Linux)
 #   ./install.sh --uninstall  remove what an install with the same options put in place
 #
-# It copies dbg and dbg-app into <prefix>/bin. On Linux it also adds an entry for the app
+# It copies dseg and dseg-app into <prefix>/bin. On Linux it also adds an entry for the app
 # to the desktop's application menu, and udev rules that let people use debug probes
 # without root, which needs sudo once when not run as root.
 #
@@ -38,7 +38,7 @@ done
 
 bin="$prefix/bin"
 share="$prefix/share"
-rules=/etc/udev/rules.d/60-dbg.rules
+rules=/etc/udev/rules.d/60-dseg.rules
 
 # Runs a command as root, through sudo when not root already.
 as_root() {
@@ -53,9 +53,9 @@ as_root() {
 }
 
 if [ "$action" = uninstall ]; then
-    rm -f "$bin/dbg" "$bin/dbg-app"
+    rm -f "$bin/dseg" "$bin/dseg-app"
     if [ "$os" = Linux ]; then
-        rm -f "$share/applications/dbg.desktop" "$share/icons/hicolor/scalable/apps/dbg.svg"
+        rm -f "$share/applications/dseg.desktop" "$share/icons/hicolor/scalable/apps/dseg.svg"
         if [ "$udev" = yes ] && [ -f "$rules" ]; then
             echo "Removing $rules (needs root)"
             as_root rm -f "$rules"
@@ -64,11 +64,11 @@ if [ "$action" = uninstall ]; then
             fi
         fi
     fi
-    echo "Removed dbg from $bin."
+    echo "Removed dseg from $bin."
     exit 0
 fi
 
-for f in dbg dbg-app; do
+for f in dseg dseg-app; do
     if [ ! -f "$here/$f" ]; then
         echo "install.sh: $here/$f is missing; run this script from the unpacked archive" >&2
         exit 1
@@ -76,7 +76,7 @@ for f in dbg dbg-app; do
 done
 
 mkdir -p "$bin"
-for f in dbg dbg-app; do
+for f in dseg dseg-app; do
     # Copy to a temporary name and rename, so a running copy is replaced, not overwritten.
     cp "$here/$f" "$bin/.$f.new"
     chmod 755 "$bin/.$f.new"
@@ -85,26 +85,26 @@ done
 if [ "$os" = Darwin ]; then
     # A browser marks downloads as quarantined, and Gatekeeper then refuses to run the
     # unsigned binaries.
-    xattr -d com.apple.quarantine "$bin/dbg" "$bin/dbg-app" 2>/dev/null || true
+    xattr -d com.apple.quarantine "$bin/dseg" "$bin/dseg-app" 2>/dev/null || true
 fi
-echo "Installed dbg and dbg-app in $bin."
+echo "Installed dseg and dseg-app in $bin."
 
 if [ "$os" = Linux ]; then
     mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps"
-    cp "$here/dbg.svg" "$share/icons/hicolor/scalable/apps/dbg.svg"
-    # The menu entry names dbg-app by its full path, since desktops don't always search
+    cp "$here/dseg.svg" "$share/icons/hicolor/scalable/apps/dseg.svg"
+    # The menu entry names dseg-app by its full path, since desktops don't always search
     # ~/.local/bin.
-    sed "s|^Exec=dbg-app|Exec=$bin/dbg-app|" "$here/dbg.desktop" >"$share/applications/dbg.desktop"
+    sed "s|^Exec=dseg-app|Exec=$bin/dseg-app|" "$here/dseg.desktop" >"$share/applications/dseg.desktop"
     command -v update-desktop-database >/dev/null 2>&1 &&
         update-desktop-database -q "$share/applications" 2>/dev/null || true
-    echo "Added dbg to the desktop's application menu."
+    echo "Added dseg to the desktop's application menu."
 
     if [ "$udev" = yes ]; then
         if [ ! -d /etc/udev ]; then
             echo "udev is not installed here, so there are no USB rules to add."
-        elif [ -f /usr/lib/udev/rules.d/60-dbg.rules ]; then
-            echo "The dbg package's udev rules are already installed."
-        elif [ -f "$rules" ] && cmp -s "$here/60-dbg.rules" "$rules"; then
+        elif [ -f /usr/lib/udev/rules.d/60-dseg.rules ]; then
+            echo "The dseg package's udev rules are already installed."
+        elif [ -f "$rules" ] && cmp -s "$here/60-dseg.rules" "$rules"; then
             echo "The udev rules in $rules are up to date."
         else
             echo "Installing udev rules for debug probes in $rules (needs root)"
@@ -113,7 +113,7 @@ if [ "$os" = Linux ]; then
             if ! getent group plugdev >/dev/null 2>&1 && command -v groupadd >/dev/null 2>&1; then
                 as_root groupadd --system plugdev || true
             fi
-            as_root install -m 644 "$here/60-dbg.rules" "$rules"
+            as_root install -m 644 "$here/60-dseg.rules" "$rules"
             if command -v udevadm >/dev/null 2>&1; then
                 as_root udevadm control --reload-rules || true
                 as_root udevadm trigger --subsystem-match=usb --action=change || true
@@ -130,5 +130,5 @@ case ":$PATH:" in
        echo "    export PATH=\"$bin:\$PATH\"" ;;
 esac
 echo
-echo "Try it:  dbg app --sim       (a simulated board, no hardware needed)"
-echo "         dbg list --probes"
+echo "Try it:  dseg app --sim       (a simulated board, no hardware needed)"
+echo "         dseg list --probes"

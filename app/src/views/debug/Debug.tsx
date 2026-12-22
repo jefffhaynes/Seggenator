@@ -24,7 +24,7 @@ export function Debug() {
   const fault = isFault(state);
   const [frame, setFrame] = useState<Frame | undefined>();
   const [center, setCenter] = useState<Center>("source");
-  const [right, setRight] = useState<Right>(() => (localStorage.getItem("dbg-right") as Right) ?? "watch");
+  const [right, setRight] = useState<Right>(() => (localStorage.getItem("dseg-right") as Right) ?? "watch");
   const haltCount = useApp((s) => s.haltCount);
 
   useEffect(() => setFrame(undefined), [haltCount, session]);
@@ -87,7 +87,7 @@ export function Debug() {
             value={right}
             onChange={(v) => {
               setRight(v);
-              localStorage.setItem("dbg-right", v);
+              localStorage.setItem("dseg-right", v);
             }}
             tabs={[
               { value: "watch", label: "Variables" },
