@@ -116,9 +116,9 @@ pub const MAX_BATCH: usize = 64;
 /// A DMI scan shifts in an operation (read, write or nothing) and captures the result of
 /// the operation before it, so a batch of `n` operations takes `n + 1` scans, all sent to
 /// the probe at once. A DTM still busy with an operation when the next scan arrives
-/// answers busy and ignores that scan until `dtmcs.dmireset`; the DTM then retries from
-/// the operation that was cut short with more Run-Test/Idle cycles after each scan, and
-/// keeps that count for later batches.
+/// answers busy, and ignores that scan and all later ones until `dtmcs.dmireset`. The
+/// operation it was busy with still completes, so only the ignored ones are sent again,
+/// with more Run-Test/Idle cycles after each scan. Later batches keep that count.
 #[derive(Debug)]
 pub struct JtagDtm<P> {
     chain: JtagChain<P>,
@@ -236,7 +236,8 @@ impl<P: Probe> JtagDtm<P> {
     }
 
     /// Sends `ops` as DMI scans plus a closing no-op, and returns each scan's captured
-    /// `op` and `data`: entry `i` is the result of operation `i`.
+    /// `op` and `data`. A scan captures the result of the operation before it: entry 0
+    /// belongs to the last operation sent earlier, and entry `i + 1` to `ops[i]`.
     fn exchange(&mut self, ops: &[DmiOp]) -> Result<Vec<(u64, u32)>> {
         let mut scans = Vec::with_capacity(ops.len() + 2);
         if !self.dmi_selected {
@@ -253,7 +254,7 @@ impl<P: Probe> JtagDtm<P> {
         let out = self.chain.scans(&scans)?;
         self.dmi_selected = true;
         let len = self.dmi_len();
-        Ok(out[skip + 1..]
+        Ok(out[skip..]
             .iter()
             .map(|scanned| {
                 let value = value_of(&self.position.dr_out(scanned, len), len);
@@ -300,45 +301,50 @@ fn probe_dtmcs<P: Probe>(chain: &mut JtagChain<P>, position: &ChainPosition) -> 
 impl<P: Probe> Dmi for JtagDtm<P> {
     fn run(&mut self, ops: &[DmiOp]) -> Result<Vec<u32>> {
         let mut reads = Vec::new();
-        let mut done = 0;
+        // The first operation the DTM has not accepted yet, and the accepted one whose
+        // result has not been captured yet.
+        let mut next = 0;
+        let mut pending: Option<DmiOp> = None;
         let start = Instant::now();
-        while done < ops.len() {
-            let batch = &ops[done..ops.len().min(done + MAX_BATCH)];
-            let results = self.exchange(batch)?;
-            let mut busy = false;
-            for (dmi_op, &(result, data)) in batch.iter().zip(&results) {
-                match result {
-                    status::SUCCESS => {
-                        if let DmiOp::Read(_) = dmi_op {
-                            reads.push(data);
-                        }
-                        done += 1;
-                    }
-                    status::BUSY => {
-                        busy = true;
-                        break;
-                    }
-                    status::FAILED => {
+        while next < ops.len() || pending.is_some() {
+            let batch = &ops[next..ops.len().min(next + MAX_BATCH)];
+            let captures = self.exchange(batch)?;
+            let mut ignored = None;
+            for (i, (result, data)) in captures.into_iter().enumerate() {
+                match (result, pending) {
+                    (status::SUCCESS, Some(DmiOp::Read(_))) => reads.push(data),
+                    (status::SUCCESS, _) => {}
+                    (status::FAILED, Some(dmi_op)) => {
                         self.dmi_reset()?;
                         return Err(Error::Target(format!(
                             "the Debug Module failed DMI operation {dmi_op:x?}"
                         )));
                     }
+                    // With nothing pending, a failure is left over from before this call.
+                    (status::BUSY | status::FAILED, _) => {
+                        ignored = Some(result);
+                        break;
+                    }
                     _ => {
                         return Err(Error::Target(format!(
-                            "the DTM answered DMI operation {dmi_op:x?} with reserved status {result}"
+                            "the DTM answered a DMI scan with reserved status {result}"
                         )));
                     }
                 }
+                pending = batch.get(i).copied();
+                next += usize::from(pending.is_some());
             }
-            if busy {
-                // The operation that answered busy, and every one after it, were ignored:
-                // clear the sticky status and send them again with more time to finish.
+            if let Some(result) = ignored {
+                // The scan that captured this status was ignored, and so was every one
+                // after it. The pending operation was not: its result comes with the next
+                // scan that is accepted.
                 self.dmi_reset()?;
                 if self.idle >= MAX_IDLE || start.elapsed() > Duration::from_secs(2) {
                     return Err(Error::Timeout("the RISC-V DTM to finish a DMI operation"));
                 }
-                self.idle = (self.idle + self.idle / 2 + 1).min(MAX_IDLE);
+                if result == status::BUSY {
+                    self.idle = (self.idle + self.idle / 2 + 1).min(MAX_IDLE);
+                }
             }
         }
         Ok(reads)
