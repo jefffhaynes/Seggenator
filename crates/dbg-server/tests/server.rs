@@ -711,6 +711,9 @@ async fn demo_firmware_faults_halts_logging_and_resets() {
         .unwrap()["rtt"]["records"]
         .clone();
     assert_eq!(before, after);
+    let last = call(&server, &agent, "rtt.read", json!({"max_lines": 1}))
+        .await
+        .unwrap();
 
     // Once it runs again, the watchdog resets the chip and the firmware boots.
     let ran = call(
@@ -722,11 +725,22 @@ async fn demo_firmware_faults_halts_logging_and_resets() {
     .await
     .unwrap();
     assert_eq!(ran["stopped_by"], "reset", "{ran}");
+    // The boot message comes right after the reset, so it may be in the log already.
+    let boot = call(
+        &server,
+        &agent,
+        "rtt.read",
+        json!({"cursor": last["next_cursor"], "filter": "/boot 2/", "wait_ms": 5000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(boot["lines"].as_array().unwrap().len(), 1, "{boot}");
+    // core.run_until only looks at new lines. This one comes every second.
     let ran = call(
         &server,
         &agent,
         "core.run_until",
-        json!({"until": [{"rtt": {"match": "boot"}}], "timeout_ms": 5000}),
+        json!({"until": [{"rtt": {"match": "heartbeat"}}], "timeout_ms": 5000}),
     )
     .await
     .unwrap();
