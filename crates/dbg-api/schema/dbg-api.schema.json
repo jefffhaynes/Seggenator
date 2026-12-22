@@ -1103,7 +1103,7 @@
     },
     "CoreResume": {
       "additionalProperties": false,
-      "description": "Resume a halted core. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call.",
+      "description": "Resume a halted core, or let go of a target held in reset by core.reset. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call.",
       "properties": {
         "core": {
           "description": "Core index from chip.info. Defaults to 0.",
@@ -1719,7 +1719,7 @@
         },
         {
           "const": "power",
-          "description": "Target power or VTREF changed.",
+          "description": "Target power or VTREF changed, or the target stopped answering or answers again.",
           "type": "string"
         },
         {
@@ -4023,7 +4023,7 @@
         },
         {
           "const": "hold",
-          "description": "Hold in reset.",
+          "description": "Hold in reset, until the next core.reset or core.resume.",
           "type": "string"
         }
       ]
@@ -5084,7 +5084,7 @@
         },
         {
           "const": "detached",
-          "description": "The probe lost contact with the target.",
+          "description": "The probe lost contact with the target. If the target only lost power, the session goes on by itself once it answers again.",
           "type": "string"
         },
         {
@@ -6972,7 +6972,7 @@
       "tier": "control"
     },
     {
-      "description": "Resume a halted core. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call.",
+      "description": "Resume a halted core, or let go of a target held in reset by core.reset. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call.",
       "idempotent": true,
       "name": "core.resume",
       "params": {

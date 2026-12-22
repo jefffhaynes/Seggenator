@@ -425,6 +425,26 @@ async fn reset_with_halt_stops_at_the_reset_vector_with_triggers_kept() {
 }
 
 #[tokio::test]
+async fn a_held_reset_lasts_until_the_next_reset_or_resume() {
+    let engine = engine();
+    let harts = SimDebugModule::new(vec![SimHart::rv32(); 2]);
+    let (sim, session) = open(&engine, harts).await;
+    session.set_breakpoint(HART, RAM + 0x400).await.unwrap();
+    let state = session.reset(ResetKind::Hold).await.unwrap();
+    assert!(state.cores.iter().all(|c| c.run == RunState::InReset));
+    assert!(sim.module.lock().unwrap().reset_line());
+    let state = session.refresh().await.unwrap();
+    assert_eq!(state.cores[0].run, RunState::InReset);
+    assert!(session.halt(HART).await.is_err());
+
+    let state = session.resume(HART).await.unwrap();
+    assert_eq!(state.run, RunState::Running);
+    assert_eq!(session.state().cores[1].run, RunState::Running);
+    assert!(!sim.module.lock().unwrap().reset_line());
+    assert!(trigger_set(&sim, 0, 0));
+}
+
+#[tokio::test]
 async fn breakpoints_survive_a_reset_the_session_did_not_ask_for() {
     let engine = engine();
     let (sim, session) = open(&engine, one_hart()).await;
@@ -585,6 +605,101 @@ async fn each_hart_is_a_core() {
     assert!(matches!(err, Err(Error::CoreNotFound(_))), "{err:?}");
 }
 
+/// The next event, which must come soon.
+async fn next_event(events: &mut tokio::sync::broadcast::Receiver<dbg_engine::Event>) -> EventKind {
+    let event = tokio::time::timeout(WAIT, events.recv()).await;
+    event.expect("an event").unwrap().kind
+}
+
+#[tokio::test]
+async fn a_session_goes_on_when_the_chip_gets_its_power_back() {
+    // Without power, TDO reads high where the board pulls it up, and low otherwise.
+    for (tdo, halted) in [(true, false), (false, true)] {
+        let engine = engine();
+        let (sim, session) = open(&engine, one_hart()).await;
+        session.set_breakpoint(HART, RAM + 0x400).await.unwrap();
+        if halted {
+            session.halt(HART).await.unwrap();
+        }
+        let mut events = session.subscribe();
+
+        sim.module.lock().unwrap().power_off_chip(tdo);
+        let lost = next_event(&mut events).await;
+        assert!(matches!(lost, EventKind::ContactLost { .. }), "{lost:?}");
+        let state = session.state();
+        assert!(state.attached, "the probe is still there");
+        assert_eq!(state.cores[0].run, RunState::Unreachable);
+        for result in [
+            session.halt(HART).await.map(drop),
+            session.step(HART).await.map(drop),
+            session
+                .read_registers(HART, vec![reg("pc")])
+                .await
+                .map(drop),
+        ] {
+            assert!(matches!(result, Err(Error::NoTarget(_))), "{result:?}");
+        }
+
+        sim.module.lock().unwrap().power_on_chip();
+        let restored = next_event(&mut events).await;
+        assert!(
+            matches!(restored, EventKind::ContactRestored),
+            "{restored:?}"
+        );
+        let reset = next_event(&mut events).await;
+        assert!(
+            matches!(reset, EventKind::Reset { kind: None }),
+            "{reset:?}"
+        );
+        assert_eq!(session.state().cores[0].run, RunState::Running);
+
+        // The breakpoint and halting on ebreak are set again.
+        assert!(trigger_set(&sim, 0, 0));
+        let dcsr = sim.module.lock().unwrap().hart(0).csrs[&DCSR];
+        assert_eq!(dcsr & EBREAK_HALTS, EBREAK_HALTS);
+        sim.module.lock().unwrap().hit(0, RAM + 0x400, 2);
+        let state = session.wait_for_halt(HART, WAIT).await.unwrap();
+        assert_eq!(state.pc, Some(RAM + 0x400));
+        session
+            .write_memory(RAM + 0x100, vec![1, 2, 3, 4])
+            .await
+            .unwrap();
+        assert_eq!(
+            session.read_memory(RAM + 0x100, 4).await.unwrap(),
+            [1, 2, 3, 4]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_short_loss_of_power_shows_as_a_reset() {
+    let engine = engine();
+    let (sim, session) = open(&engine, one_hart()).await;
+    session.set_breakpoint(HART, RAM + 0x400).await.unwrap();
+    session.halt(HART).await.unwrap();
+    let mut events = session.subscribe();
+    {
+        let mut module = sim.module.lock().unwrap();
+        module.power_off_chip(true);
+        module.power_on_chip();
+    }
+    // The chain is not touched while the chip has no power here, so the TAP keeps its
+    // state, and only the module shows that the power was gone.
+    let state = session.refresh().await.unwrap();
+    assert_eq!(state.cores[0].run, RunState::Running);
+    assert!(trigger_set(&sim, 0, 0));
+    let seen: Vec<EventKind> = std::iter::from_fn(|| events.try_recv().ok())
+        .map(|e| e.kind)
+        .collect();
+    assert!(
+        matches!(
+            seen[..],
+            [EventKind::Reset { kind: None }, EventKind::Resumed { .. }]
+        ),
+        "{seen:?}"
+    );
+}
+
 #[tokio::test]
 async fn closing_clears_triggers_and_lets_the_harts_run() {
     let engine = engine();
@@ -603,6 +718,41 @@ async fn closing_clears_triggers_and_lets_the_harts_run() {
     drop(module);
     assert!(!trigger_set(&sim, 0, 0));
     assert!(!trigger_set(&sim, 0, 1));
+}
+
+#[tokio::test]
+async fn closing_at_an_ebreak_lets_the_hart_run_past_it() {
+    // c.ebreak; ebreak; the ebreak of a semihosting call; and nop, which is still to be run.
+    let nop = 0x0000_0013u32;
+    for (code, pc_after, a0_after) in [
+        ([nop, 0x9002_9002, nop], 0x302, 5),
+        ([nop, 0x0010_0073, nop], 0x304, 5),
+        (
+            [0x01F0_1013, 0x0010_0073, 0x4070_5013],
+            0x304,
+            u64::from(u32::MAX),
+        ),
+        ([nop, nop, nop], 0x300, 5),
+    ] {
+        for module in [one_hart(), one_hart().without_system_bus()] {
+            let engine = engine();
+            let (sim, session) = open(&engine, module).await;
+            {
+                let mut module = sim.module.lock().unwrap();
+                let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+                assert!(module.write_memory(RAM + 0x2FC, &bytes));
+                module.hart_mut(0).gprs[10] = 5;
+                module.hit(0, RAM + 0x300, 1);
+            }
+            session.wait_for_halt(HART, WAIT).await.unwrap();
+            session.close_and_wait(WAIT).await.unwrap();
+            let module = sim.module.lock().unwrap();
+            assert!(!module.hart(0).halted());
+            assert_eq!(module.hart(0).csrs[&DCSR] & EBREAK_HALTS, 0);
+            assert_eq!(module.hart(0).pc, RAM + pc_after);
+            assert_eq!(module.hart(0).gprs[10], a0_after);
+        }
+    }
 }
 
 #[tokio::test]

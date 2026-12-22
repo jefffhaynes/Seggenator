@@ -39,11 +39,21 @@ pub trait Dmi {
     fn write(&mut self, address: u32, value: u32) -> Result<()> {
         self.run(&[DmiOp::Write(address, value)]).map(drop)
     }
+
+    /// Sets the transport up again after the target stopped answering, for transports with
+    /// a state of their own that the target loses with its power.
+    fn reconnect(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl<D: Dmi + ?Sized> Dmi for &mut D {
     fn run(&mut self, ops: &[DmiOp]) -> Result<Vec<u32>> {
         (**self).run(ops)
+    }
+
+    fn reconnect(&mut self) -> Result<()> {
+        (**self).reconnect()
     }
 }
 
@@ -219,9 +229,15 @@ impl<P: Probe> JtagDtm<P> {
         Ok(Dtmcs(value_of(&out, 32) as u32))
     }
 
-    /// Clears a sticky DMI error.
+    /// Clears a sticky DMI error. Fails if the DTM no longer answers as itself: a line that
+    /// nothing drives reads as ones, which in a DMI scan look like a DTM that stays busy.
     pub fn dmi_reset(&mut self) -> Result<()> {
-        self.write_dtmcs(Dtmcs::DMIRESET).map(drop)
+        let dtmcs = self.write_dtmcs(Dtmcs::DMIRESET)?;
+        if dtmcs.version() == self.dtmcs.version() && dtmcs.abits() == self.dtmcs.abits() {
+            Ok(())
+        } else {
+            Err(Error::NoTarget("the RISC-V DTM stopped answering"))
+        }
     }
 
     fn dmi_len(&self) -> usize {
@@ -348,6 +364,20 @@ impl<P: Probe> Dmi for JtagDtm<P> {
             }
         }
         Ok(reads)
+    }
+
+    /// Resets the TAPs on the chain, checks that the same DTM answers and clears a DMI
+    /// error left over from before.
+    fn reconnect(&mut self) -> Result<()> {
+        self.dmi_selected = false;
+        self.chain.reset()?;
+        let dtmcs = probe_dtmcs(&mut self.chain, &self.position)?;
+        if dtmcs.abits() != self.dtmcs.abits() {
+            return Err(Error::Target(
+                "another RISC-V DTM answers than the one the session was opened on".into(),
+            ));
+        }
+        self.dmi_reset()
     }
 }
 

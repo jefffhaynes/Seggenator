@@ -155,6 +155,10 @@ pub struct SimTarget {
     config: CoreConfig,
     /// On a multi-drop bus, whether the debug port is selected.
     dp_selected: bool,
+    powered: bool,
+    /// The debug port has lost track of the wire protocol and answers nothing until a line
+    /// reset.
+    out_of_step: bool,
     /// Raw bit sequences sent with [`Probe::swj_sequence`], in order.
     pub sequences: Vec<(u16, Vec<u8>)>,
     /// Calls simulated by resuming the core, in order.
@@ -217,6 +221,8 @@ impl SimTarget {
             chip: SimChip::Generic,
             config: chips::CORTEX_M4F,
             dp_selected: false,
+            powered: true,
+            out_of_step: false,
             sequences: Vec::new(),
             calls: Vec::new(),
             call_result: 0,
@@ -308,6 +314,35 @@ impl SimTarget {
     /// `SYSRESETREQ` resets the chip; everything else is plain memory.
     pub fn bus_write(&mut self, address: u32, value: u32) {
         self.mem_write(address & !3, value);
+    }
+
+    /// Takes the target's power away: it answers nothing, and loses everything but its
+    /// flash. The probe keeps working.
+    pub fn power_off(&mut self) {
+        self.powered = false;
+        self.ctrl_stat = 0;
+        self.select = 0;
+        self.csw = 0;
+        self.tar = 0;
+        self.core = SimCore::default();
+        self.fpb_enabled = false;
+        self.memory.retain(|&address, _| address < 0x2000_0000);
+    }
+
+    /// Gives the target power again: the core starts from its reset vector, and the debug
+    /// port answers after a line reset.
+    pub fn power_on(&mut self) {
+        self.powered = true;
+        self.out_of_step = true;
+        self.system_reset();
+        self.debug_closed = false;
+        self.faults_pending = 0;
+    }
+
+    /// Makes the debug port lose track of the wire protocol, as one garbled transfer can:
+    /// it answers nothing until a line reset. The target runs on.
+    pub fn garble_wire(&mut self) {
+        self.out_of_step = true;
     }
 
     /// Whether the probe holds the reset line asserted.
@@ -856,6 +891,7 @@ impl Probe for SimTarget {
                 .all(|i| bits.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1));
         if line_reset {
             self.dp_selected = false;
+            self.out_of_step = false;
         }
         self.sequences.push((bit_count, bits.to_vec()));
         Ok(())
@@ -865,6 +901,13 @@ impl Probe for SimTarget {
         self.plugged_in()?;
         if self.connected.is_none() {
             return Err(Error::ProbeStatus(Status::NotConnected));
+        }
+        if !self.powered || self.out_of_step {
+            return Err(Error::Ack {
+                ack: Ack::NoResponse,
+                completed: 0,
+                requested: ops.len(),
+            });
         }
         let mut last_ap_read = 0;
         for (i, op) in ops.iter().enumerate() {

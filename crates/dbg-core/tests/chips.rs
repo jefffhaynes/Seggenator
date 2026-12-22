@@ -268,6 +268,22 @@ fn rp2040_is_reached_over_multidrop_and_identified() {
 }
 
 #[test]
+fn rp2040_is_selected_again_after_losing_power() {
+    let (sim, mut target) = attach(SimChip::Rp2040(Rp2040Sim::new()));
+    sim.lock().power_off();
+    assert!(target.reconnect().is_err());
+    sim.lock().power_on();
+    sim.lock().poke(0x2000_0000, 0x1234_5678);
+    assert!(target.read_u32(0x2000_0000).is_err());
+    target.reconnect().unwrap();
+    assert_eq!(
+        target.multidrop_target(),
+        Some(chips::rp2040::TARGETSEL_CORE0)
+    );
+    assert_eq!(target.read_u32(0x2000_0000).unwrap(), 0x1234_5678);
+}
+
+#[test]
 fn rp2040_programs_through_the_boot_rom() {
     let (sim, mut target) = attach(SimChip::Rp2040(Rp2040Sim::new()));
     let image = pattern(10_000, 4);

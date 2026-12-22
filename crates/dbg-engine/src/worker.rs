@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use dbg_core::Probe;
 use dbg_core::cortex_m::{
-    self, CoreRegister, CortexM, DHCSR_S_HALT, DHCSR_S_LOCKUP, DHCSR_S_RESET_ST, DHCSR_S_SLEEP,
-    VectorCatch, dfsr, dwt, fault, fpb,
+    self, CoreRegister, CortexM, DHCSR_C_DEBUGEN, DHCSR_S_HALT, DHCSR_S_LOCKUP, DHCSR_S_RESET_ST,
+    DHCSR_S_SLEEP, VectorCatch, dfsr, dwt, fault, fpb,
 };
 use dbg_core::memory::MemoryAccess;
 use dbg_core::proto::Ack;
 use dbg_core::target::{MemoryKind, Target};
 use tokio::sync::broadcast;
 
+use crate::contact::{self, Contact};
 use crate::error::{Error, Result};
 use crate::image::FlashImage;
 use crate::types::*;
@@ -61,7 +62,10 @@ pub(crate) struct ArmContext {
     pub events: broadcast::Sender<Event>,
     cores: Vec<CoreTrack>,
     lost: Option<String>,
+    contact: Contact,
     held_in_reset: bool,
+    /// The exceptions that halt a core.
+    vector_catch: VectorCatch,
     /// Leave halted cores halted when the session closes.
     leave_halted: bool,
     /// Software breakpoints: the address of each `BKPT` written into RAM, and the
@@ -74,12 +78,14 @@ pub(crate) struct ArmContext {
 
 /// `BKPT #0`, the instruction a software breakpoint writes.
 const BKPT: u16 = 0xBE00;
-/// `BKPT 0xAB`: a semihosting call, with the operation in R0 and its argument in R1.
-const SEMIHOSTING_BKPT: u16 = 0xBEAB;
 
-/// Whether a Thumb halfword is a `BKPT` instruction (any immediate).
-fn is_bkpt(halfword: u16) -> bool {
-    halfword & 0xFF00 == BKPT
+/// The DWT's name for `kind`.
+fn dwt_kind(kind: WatchKind) -> dwt::WatchKind {
+    match kind {
+        WatchKind::Read => dwt::WatchKind::Read,
+        WatchKind::Write => dwt::WatchKind::Write,
+        WatchKind::ReadWrite => dwt::WatchKind::ReadWrite,
+    }
 }
 
 /// The bytes of `[address, address + len)` that the halfword at `at` covers, as
@@ -139,7 +145,9 @@ impl ArmContext {
             events,
             cores,
             lost: None,
+            contact: Contact::default(),
             held_in_reset: false,
+            vector_catch: VectorCatch::default(),
             leave_halted: false,
             soft_breakpoints: BTreeMap::new(),
             ram_image: None,
@@ -151,24 +159,12 @@ impl ArmContext {
     /// reset is halted on its first instruction; it is let run unless a halt was asked for.
     pub fn setup(&mut self, setup: &AttachSetup) -> Result<()> {
         self.leave_halted = setup.leave_halted;
+        if setup.catch_faults {
+            self.vector_catch = VectorCatch::ALL_FAULTS;
+        }
         for index in 0..self.cores.len() {
-            let watchpoints = self.cores[index].watchpoints.len() as u8;
+            self.arm(index)?;
             let mut core = self.target.core(index)?;
-            core.enable_debug()?;
-            let fpb_info = fpb::info(core.memory())?;
-            for slot in 0..fpb_info.code_comparators {
-                fpb::clear_comparator(core.memory(), &fpb_info, slot)?;
-            }
-            fpb::set_enabled(core.memory(), true)?;
-            for slot in 0..watchpoints {
-                dwt::clear_watchpoint(core.memory(), slot)?;
-            }
-            let catch = if setup.catch_faults {
-                VectorCatch::ALL_FAULTS
-            } else {
-                VectorCatch::default()
-            };
-            core.set_vector_catch(catch)?;
             if setup.halt {
                 core.halt()?;
             } else if setup.out_of_reset {
@@ -187,14 +183,48 @@ impl ArmContext {
         Ok(())
     }
 
+    /// Enables halting debug on core `index` and sets its breakpoint and watchpoint
+    /// comparators and vector catch to what the session has them at.
+    fn arm(&mut self, index: usize) -> dbg_core::Result<()> {
+        let arch = self.target.description().cores[index].arch;
+        let track = &self.cores[index];
+        let mut core = self.target.core(index)?;
+        core.enable_debug()?;
+        let info = fpb::info(core.memory())?;
+        for slot in 0..info.code_comparators {
+            match track.breakpoints.get(usize::from(slot)).copied().flatten() {
+                Some(address) => fpb::set_comparator(core.memory(), &info, slot, address)?,
+                None => fpb::clear_comparator(core.memory(), &info, slot)?,
+            }
+        }
+        fpb::set_enabled(core.memory(), true)?;
+        for (slot, watchpoint) in track.watchpoints.iter().enumerate() {
+            let slot = slot as u8;
+            match watchpoint {
+                Some(w) => dwt::set_watchpoint(
+                    core.memory(),
+                    arch,
+                    slot,
+                    w.address,
+                    w.len,
+                    dwt_kind(w.kind),
+                )?,
+                None => dwt::clear_watchpoint(core.memory(), slot)?,
+            }
+        }
+        core.set_vector_catch(self.vector_catch)
+    }
+
     /// Whether an earlier transfer lost the probe.
     pub fn is_lost(&self) -> bool {
         self.lost.is_some()
     }
 
-    /// Whether every core is halted, so that polling can slow down.
-    pub fn all_halted(&self) -> bool {
-        self.cores.iter().all(|c| c.run == RunState::Halted)
+    /// Whether no core is known to run code, so that polling can slow down.
+    pub fn is_quiet(&self) -> bool {
+        self.held_in_reset
+            || self.contact.is_lost()
+            || self.cores.iter().all(|c| c.run == RunState::Halted)
     }
 
     /// Marks the session closed and says so, once the worker has let the target go.
@@ -275,6 +305,10 @@ impl ArmContext {
             self.mark_detached();
             self.emit(EventKind::ProbeLost { message: m.clone() });
         }
+        if self.contact.is_lost() && self.lost.is_none() {
+            // Whatever the probe says now comes down to this.
+            return contact::unreachable();
+        }
         e
     }
 
@@ -317,10 +351,10 @@ impl ArmContext {
     }
 
     fn require_halted(&self, index: usize) -> Result<()> {
-        if self.cores[index].run == RunState::Halted {
-            Ok(())
-        } else {
-            Err(Error::NotHalted(CoreId(index as u8)))
+        match self.cores[index].run {
+            RunState::Halted => Ok(()),
+            RunState::Unreachable => Err(contact::unreachable()),
+            _ => Err(Error::NotHalted(CoreId(index as u8))),
         }
     }
 
@@ -345,28 +379,124 @@ impl ArmContext {
     /// Reads every core's status and turns changes into events.
     pub fn poll(&mut self) -> Result<()> {
         self.check_alive()?;
-        for index in 0..self.cores.len() {
-            self.observe(index, None, true)?;
+        if self.held_in_reset {
+            return self.poll_in_reset();
         }
+        let observed = if self.contact.is_lost() {
+            self.recover()
+        } else {
+            (0..self.cores.len())
+                .try_for_each(|index| self.observe(index, None, true))
+                .or_else(|e| {
+                    if self.is_lost() {
+                        return Err(e);
+                    }
+                    self.recover()
+                })
+        };
+        if let Err(e) = observed {
+            if !self.is_lost() && self.contact.failed() {
+                for track in &mut self.cores {
+                    track.run = RunState::Unreachable;
+                    track.reason = None;
+                    track.pc = None;
+                    track.stepping = false;
+                    track.reset_halt = false;
+                }
+                self.emit(EventKind::ContactLost {
+                    message: e.to_string(),
+                });
+            }
+            return Err(e);
+        }
+        self.contact.answered();
         self.publish();
         Ok(())
+    }
+
+    /// Connects again to a target that stopped answering, sets up the cores that lost
+    /// their debug state with their power, reads their states and says what changed.
+    fn recover(&mut self) -> Result<()> {
+        self.target.reconnect().map_err(|e| self.convert(e))?;
+        let before: Vec<RunState> = self.cores.iter().map(|c| c.run).collect();
+        let mut was_reset = false;
+        for index in 0..self.cores.len() {
+            let (dhcsr, reset) = self.read_status(index)?;
+            if reset {
+                was_reset = true;
+                let track = &mut self.cores[index];
+                track.run = RunState::Unknown;
+                track.stepping = false;
+                track.reset_halt = false;
+            }
+            self.note_status(index, dhcsr, None, false)?;
+        }
+        if self.contact.answered() {
+            self.emit(EventKind::ContactRestored);
+        }
+        if was_reset {
+            self.emit(EventKind::Reset { kind: None });
+        }
+        for (index, before) in before.into_iter().enumerate() {
+            if let Some(change) = contact::change(before, self.core_state(index), was_reset) {
+                self.emit(change);
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that the probe still answers while it holds the target in reset. The cores do
+    /// nothing until they are let go, and on many chips can't be read meanwhile.
+    fn poll_in_reset(&mut self) -> Result<()> {
+        let read = self
+            .target
+            .debug_port()
+            .read_dp(dbg_core::adi::DpRegister::CTRL_STAT);
+        match read.map_err(|e| self.convert(e)) {
+            Err(e @ Error::ProbeLost(_)) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Reads one core's `DHCSR` and updates its track. `known` is the halt reason when the
     /// caller already knows it; `notify` emits events for changes.
     fn observe(&mut self, index: usize, known: Option<HaltReason>, notify: bool) -> Result<()> {
-        let dhcsr = match self
-            .target
-            .core(index)
-            .and_then(|mut c| c.memory().read_u32(u64::from(cortex_m::regs::DHCSR)))
-        {
-            Ok(v) => v,
-            Err(e) => return Err(self.fail(e, u64::from(cortex_m::regs::DHCSR), 4)),
-        };
-        let before = self.cores[index].run;
-        if dhcsr & DHCSR_S_RESET_ST != 0 && notify && !self.cores[index].reset_halt {
+        let (dhcsr, reset) = self.read_status(index)?;
+        if reset && notify && !self.cores[index].reset_halt {
             self.emit(EventKind::Reset { kind: None });
         }
+        self.note_status(index, dhcsr, known, notify)
+    }
+
+    /// Reads one core's `DHCSR`, and whether the core was reset since the last read. A core
+    /// that lost its debug state, which only losing power does, is set up again first.
+    fn read_status(&mut self, index: usize) -> Result<(u32, bool)> {
+        let read = |this: &mut Self| {
+            this.with_core(index, |c| {
+                c.memory().read_u32(u64::from(cortex_m::regs::DHCSR))
+            })
+        };
+        let dhcsr = read(self)?;
+        let reset = dhcsr & DHCSR_S_RESET_ST != 0;
+        if dhcsr & DHCSR_C_DEBUGEN != 0 {
+            return Ok((dhcsr, reset));
+        }
+        self.arm(index)
+            .map_err(|e| self.fail(e, u64::from(cortex_m::regs::DHCSR), 4))?;
+        let dhcsr = read(self)?;
+        Ok((dhcsr, reset || dhcsr & DHCSR_C_DEBUGEN != 0))
+    }
+
+    /// Updates core `index`'s track from the `DHCSR` just read. See
+    /// [`observe`](Self::observe).
+    fn note_status(
+        &mut self,
+        index: usize,
+        dhcsr: u32,
+        known: Option<HaltReason>,
+        notify: bool,
+    ) -> Result<()> {
+        let before = self.cores[index].run;
         if dhcsr & DHCSR_S_HALT != 0 {
             if before != RunState::Halted || known.is_some() {
                 self.on_halted(index, known, notify)?;
@@ -501,15 +631,28 @@ impl ArmContext {
         if self.cores[index].run == RunState::Halted {
             return Ok(self.core_state(index));
         }
+        if self.held_in_reset {
+            return Err(Error::InvalidArgument(
+                "the target is held in reset; reset it with a halt to stop it on its first \
+                 instruction"
+                    .into(),
+            ));
+        }
         self.with_core(index, |c| c.halt())?;
         self.on_halted(index, Some(HaltReason::Request), true)?;
         self.publish();
         Ok(self.core_state(index))
     }
 
+    /// Lets a core run. While the session holds the target in reset, lets go of the reset,
+    /// after which every core runs.
     pub fn resume(&mut self, core: CoreId) -> Result<CoreState> {
         let index = self.core_index(core)?;
         self.check_alive()?;
+        if self.held_in_reset {
+            self.reset(ResetKind::Run, None)?;
+            return Ok(self.core_state(index));
+        }
         if self.cores[index].run == RunState::Halted {
             self.step_over_breakpoint(index)?;
         }
@@ -531,13 +674,8 @@ impl ArmContext {
     /// Gets past a breakpoint at the current PC, so that resuming or stepping does not stop
     /// at it again, and returns whether that took the core one instruction on. A hardware
     /// breakpoint is stepped over with its comparator disabled, and a software one with
-    /// the original instruction put back for the step. A `BKPT` instruction in the
-    /// firmware itself would halt again every time it ran, so PC moves past it.
-    ///
-    /// Semihosting calls (`BKPT 0xAB`) are not serviced: one is moved past with R0, its
-    /// result, set to -1, which semihosting calls return when they fail. Left as it was,
-    /// R0 would still hold the operation number, which the firmware would take for a
-    /// result, such as a valid file handle from `SYS_OPEN`.
+    /// the original instruction put back for the step. PC moves past a `BKPT` instruction
+    /// in the firmware itself (see [`CortexM::skip_bkpt`]).
     fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
         let Some(pc) = self.cores[index].pc else {
             return Ok(false);
@@ -565,22 +703,11 @@ impl ArmContext {
             })?;
             return Ok(true);
         }
-        let mut at_pc = [0u8; 2];
-        let read = self
-            .target
-            .memory()
-            .and_then(|mut m| m.read_bytes(pc, &mut at_pc));
-        let instruction = u16::from_le_bytes(at_pc);
-        if read.is_ok() && is_bkpt(instruction) {
-            self.with_core(index, |c| {
-                if instruction == SEMIHOSTING_BKPT {
-                    c.write_core_reg(CoreRegister::R0, u32::MAX)?;
-                }
-                c.write_core_reg(CoreRegister::Pc, pc as u32 + 2)
-            })?;
-            return Ok(true);
+        // Code that can't be read is no reason not to run it.
+        match self.with_core(index, |c| c.skip_bkpt(pc as u32)) {
+            Err(Error::MemoryFault { .. }) => Ok(false),
+            skipped => skipped,
         }
-        Ok(false)
     }
 
     pub fn step(&mut self, core: CoreId) -> Result<CoreState> {
@@ -611,7 +738,7 @@ impl ArmContext {
                     .map_err(|e| self.convert(e))?;
                 self.held_in_reset = true;
                 for track in &mut self.cores {
-                    track.run = RunState::Unknown;
+                    track.run = RunState::InReset;
                     track.reason = None;
                     track.pc = None;
                 }
@@ -1111,14 +1238,9 @@ impl ArmContext {
                 total: slots.len() as u8,
             })?;
         let arch = self.target.description().cores[index].arch;
-        let dwt_kind = match kind {
-            WatchKind::Read => dwt::WatchKind::Read,
-            WatchKind::Write => dwt::WatchKind::Write,
-            WatchKind::ReadWrite => dwt::WatchKind::ReadWrite,
-        };
         self.check_alive()?;
         let result = self.target.core(index).and_then(|mut c| {
-            dwt::set_watchpoint(c.memory(), arch, slot as u8, address, len, dwt_kind)
+            dwt::set_watchpoint(c.memory(), arch, slot as u8, address, len, dwt_kind(kind))
         });
         match result {
             Ok(()) => {}

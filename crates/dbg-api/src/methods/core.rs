@@ -35,8 +35,9 @@ pub struct Halted {
 
 method!(CoreHalt => "core.halt", Control, Reply<Halted>, "Halt a core.", idempotent = true);
 
-/// Resume a halted core. To run until something happens and find out what, use
-/// core.run_until instead: it resumes and waits in one call.
+/// Resume a halted core, or let go of a target held in reset by core.reset. To run until
+/// something happens and find out what, use core.run_until instead: it resumes and waits in
+/// one call.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoreResume {
@@ -140,7 +141,7 @@ pub enum ResetMode {
     Run,
     /// Reset and halt at the reset vector.
     Halt,
-    /// Hold in reset.
+    /// Hold in reset, until the next core.reset or core.resume.
     Hold,
 }
 

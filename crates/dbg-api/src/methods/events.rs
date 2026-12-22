@@ -26,7 +26,7 @@ pub enum EventKind {
     ProbeAttached,
     /// A probe was unplugged.
     ProbeDetached,
-    /// Target power or VTREF changed.
+    /// Target power or VTREF changed, or the target stopped answering or answers again.
     Power,
     /// A job progressed or finished.
     Job,

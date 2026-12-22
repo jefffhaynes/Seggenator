@@ -21,6 +21,7 @@ use dbg_core::riscv::regs::csr;
 use dbg_core::riscv::{self as rv, DebugModule, HaltCause, Trigger, TriggerKind};
 use tokio::sync::broadcast;
 
+use crate::contact::{self, Contact};
 use crate::error::{Error, Result};
 use crate::image::FlashImage;
 use crate::types::*;
@@ -28,15 +29,6 @@ use crate::worker::{AttachSetup, BoxProbe, Shared};
 
 /// A Debug Module reached through a JTAG DTM on a probe the worker owns.
 pub(crate) type RiscvDebug = DebugModule<JtagDtm<BoxProbe>>;
-
-/// `ebreak`.
-const EBREAK: u32 = 0x0010_0073;
-/// `c.ebreak`.
-const C_EBREAK: u16 = 0x9002;
-/// `slli x0, x0, 0x1f`, which comes before the `ebreak` of a semihosting call.
-const SEMIHOSTING_ENTRY: u32 = 0x01F0_1013;
-/// `srai x0, x0, 7`, which comes after the `ebreak` of a semihosting call.
-const SEMIHOSTING_EXIT: u32 = 0x4070_5013;
 
 /// What the session uses a trigger for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +84,7 @@ pub(crate) struct RiscvContext {
     events: broadcast::Sender<Event>,
     harts: Vec<HartTrack>,
     lost: Option<String>,
+    contact: Contact,
     held_in_reset: bool,
     leave_halted: bool,
 }
@@ -159,6 +152,7 @@ impl RiscvContext {
             events,
             harts,
             lost: None,
+            contact: Contact::default(),
             held_in_reset: false,
             leave_halted: false,
         }
@@ -272,9 +266,11 @@ impl RiscvContext {
         self.lost.is_some()
     }
 
-    /// Whether every hart is halted, so that polling can slow down.
-    pub fn all_halted(&self) -> bool {
-        self.harts.iter().all(|h| h.run == RunState::Halted)
+    /// Whether no hart is known to run code, so that polling can slow down.
+    pub fn is_quiet(&self) -> bool {
+        self.held_in_reset
+            || self.contact.is_lost()
+            || self.harts.iter().all(|h| h.run == RunState::Halted)
     }
 
     /// Marks the session closed and says so, once the worker has let the target go.
@@ -291,8 +287,9 @@ impl RiscvContext {
     /// Hands the target back to its firmware and closes the probe: releases a reset held
     /// by the session, clears the triggers the session set, stops `ebreak` halting the
     /// harts (which would freeze a board with no debugger attached), and lets halted harts
-    /// run unless the session was opened to leave them halted. Changing the triggers and
-    /// `dcsr` needs each hart halted for a moment. Best effort.
+    /// run unless the session was opened to leave them halted. One halted at an `ebreak` in
+    /// the firmware runs past it, since without a debugger it would raise an exception.
+    /// Changing the triggers and `dcsr` needs each hart halted for a moment. Best effort.
     pub fn detach(&mut self) {
         if std::mem::take(&mut self.held_in_reset) {
             let _ = self.dm.dmi().chain().probe().set_reset(false);
@@ -318,10 +315,14 @@ impl RiscvContext {
                     self.dm.clear_trigger(slot)?;
                 }
                 self.dm.set_ebreak_halts(false)?;
-                if !(leave_halted && status.halted) {
-                    self.dm.resume()?;
+                if status.halted {
+                    if leave_halted {
+                        return Ok(());
+                    }
+                    let pc = self.dm.read_register(rv::Register::Pc)?;
+                    self.dm.skip_ebreak(pc)?;
                 }
-                Ok(())
+                self.dm.resume()
             });
         }
         let _ = self.dm.dmi().chain().probe().disconnect();
@@ -350,6 +351,10 @@ impl RiscvContext {
             self.lost = Some(m.clone());
             self.mark_detached();
             self.emit(EventKind::ProbeLost { message: m.clone() });
+        }
+        if self.contact.is_lost() && self.lost.is_none() {
+            // Whatever the probe says now comes down to this.
+            return contact::unreachable();
         }
         e
     }
@@ -399,10 +404,10 @@ impl RiscvContext {
     }
 
     fn require_halted(&self, index: usize) -> Result<()> {
-        if self.harts[index].run == RunState::Halted {
-            Ok(())
-        } else {
-            Err(Error::NotHalted(CoreId(index as u8)))
+        match self.harts[index].run {
+            RunState::Halted => Ok(()),
+            RunState::Unreachable => Err(contact::unreachable()),
+            _ => Err(Error::NotHalted(CoreId(index as u8))),
         }
     }
 
@@ -470,11 +475,79 @@ impl RiscvContext {
     /// Reads every hart's status and turns changes into events.
     pub fn poll(&mut self) -> Result<()> {
         self.check_alive()?;
-        for index in 0..self.harts.len() {
-            self.observe(index, None, true)?;
+        if self.held_in_reset {
+            return self.poll_in_reset();
         }
+        let observed = if self.contact.is_lost() {
+            self.recover()
+        } else {
+            (0..self.harts.len())
+                .try_for_each(|index| self.observe(index, None, true))
+                .or_else(|e| {
+                    if self.is_lost() {
+                        return Err(e);
+                    }
+                    self.recover()
+                })
+        };
+        if let Err(e) = observed {
+            if !self.is_lost() && self.contact.failed() {
+                for track in &mut self.harts {
+                    track.run = RunState::Unreachable;
+                    track.reason = None;
+                    track.pc = None;
+                    track.stepping = false;
+                }
+                self.emit(EventKind::ContactLost {
+                    message: e.to_string(),
+                });
+            }
+            return Err(e);
+        }
+        self.contact.answered();
         self.publish();
         Ok(())
+    }
+
+    /// Connects again to a target that stopped answering, sets up the harts that lost
+    /// their debug state with their power, reads their states and says what changed.
+    fn recover(&mut self) -> Result<()> {
+        let kept = self.dm.reconnect().map_err(|e| self.convert(e))?;
+        let before: Vec<RunState> = self.harts.iter().map(|h| h.run).collect();
+        let mut was_reset = false;
+        for index in 0..self.harts.len() {
+            let reset = self.with_hart(index, |dm| dm.status())?.have_reset || !kept;
+            if reset {
+                was_reset = true;
+                let track = &mut self.harts[index];
+                track.run = RunState::Unknown;
+                track.armed = false;
+                track.stepping = false;
+            }
+            self.observe(index, None, false)?;
+        }
+        if self.contact.answered() {
+            self.emit(EventKind::ContactRestored);
+        }
+        if was_reset {
+            self.emit(EventKind::Reset { kind: None });
+        }
+        for (index, before) in before.into_iter().enumerate() {
+            if let Some(change) = contact::change(before, self.core_state(index), was_reset) {
+                self.emit(change);
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that the probe still answers while it holds the target in reset. The harts do
+    /// nothing until they are let go, and the Debug Module may be in reset with them.
+    fn poll_in_reset(&mut self) -> Result<()> {
+        let read = self.dm.dmi().dtmcs();
+        match read.map_err(|e| self.convert(e)) {
+            Err(e @ Error::ProbeLost(_)) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Reads one hart's status and updates its track. `known` is the halt reason when
@@ -584,6 +657,13 @@ impl RiscvContext {
         if self.harts[index].run == RunState::Halted {
             return Ok(self.core_state(index));
         }
+        if self.held_in_reset {
+            return Err(Error::InvalidArgument(
+                "the target is held in reset; reset it with a halt to stop it on its first \
+                 instruction"
+                    .into(),
+            ));
+        }
         self.require_available(index)?;
         self.with_hart(index, |dm| dm.halt())?;
         self.on_halted(index, Some(HaltReason::Request), true)?;
@@ -591,9 +671,15 @@ impl RiscvContext {
         Ok(self.core_state(index))
     }
 
+    /// Lets a hart run. While the session holds the target in reset, lets go of the reset,
+    /// after which every hart runs.
     pub fn resume(&mut self, core: CoreId) -> Result<CoreState> {
         let index = self.core_index(core)?;
         self.check_alive()?;
+        if self.held_in_reset {
+            self.reset(ResetKind::Run, None)?;
+            return Ok(self.core_state(index));
+        }
         if self.harts[index].run == RunState::Halted {
             self.step_over_breakpoint(index)?;
         }
@@ -626,9 +712,8 @@ impl RiscvContext {
     /// Gets past what halted hart `index`, so that resuming or stepping does not stop at
     /// it again, and returns whether that took the hart one instruction on. A breakpoint
     /// at PC, and after a watchpoint hit every watchpoint, is stepped over with its
-    /// trigger off. An `ebreak` in the firmware itself would halt again every time it ran,
-    /// so PC moves past it; a semihosting call is not serviced, but returns -1 in `a0`,
-    /// as semihosting calls do when they fail.
+    /// trigger off. PC moves past an `ebreak` in the firmware itself (see
+    /// [`DebugModule::skip_ebreak`]).
     fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
         let Some(pc) = self.harts[index].pc else {
             return Ok(false);
@@ -662,36 +747,7 @@ impl RiscvContext {
             })?;
             return Ok(true);
         }
-        let mut code = [0u8; 4];
-        let read = self.with_hart(index, |dm| dm.read_bytes(pc, &mut code[..2]));
-        if read.is_err() {
-            return Ok(false);
-        }
-        if u16::from_le_bytes([code[0], code[1]]) == C_EBREAK {
-            self.with_hart(index, |dm| {
-                dm.write_register(rv::Register::Pc, pc.wrapping_add(2))
-            })?;
-            return Ok(true);
-        }
-        let read = self.with_hart(index, |dm| dm.read_bytes(pc, &mut code));
-        if read.is_err() || u32::from_le_bytes(code) != EBREAK {
-            return Ok(false);
-        }
-        let word_at = |this: &mut Self, address: u64| {
-            let mut bytes = [0u8; 4];
-            this.with_hart(index, |dm| dm.read_bytes(address, &mut bytes))
-                .ok()
-                .map(|()| u32::from_le_bytes(bytes))
-        };
-        let semihosting = word_at(self, pc.wrapping_sub(4)) == Some(SEMIHOSTING_ENTRY)
-            && word_at(self, pc.wrapping_add(4)) == Some(SEMIHOSTING_EXIT);
-        self.with_hart(index, |dm| {
-            if semihosting {
-                dm.write_register(rv::Register::Gpr(10), u64::MAX)?;
-            }
-            dm.write_register(rv::Register::Pc, pc.wrapping_add(4))
-        })?;
-        Ok(true)
+        self.with_hart(index, |dm| dm.skip_ebreak(pc))
     }
 
     /// Resets the target. `Hold` drives the reset line. `Run` and `Halt` reset through
@@ -711,8 +767,9 @@ impl RiscvContext {
                 let held = self.dm.dmi().chain().probe().set_reset(true);
                 held.map_err(|e| self.convert(e))?;
                 self.held_in_reset = true;
-                for track in &mut self.harts {
-                    track.run = RunState::Unknown;
+                // A hart that was unavailable before stays unknown.
+                for track in self.harts.iter_mut().filter(|h| h.run != RunState::Unknown) {
+                    track.run = RunState::InReset;
                     track.reason = None;
                     track.pc = None;
                 }

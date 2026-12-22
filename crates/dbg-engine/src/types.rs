@@ -228,6 +228,11 @@ pub enum RunState {
     Sleeping,
     /// Locked up after an unrecoverable fault; only a reset recovers it.
     LockedUp,
+    /// Held in reset by the session, until its next reset or resume.
+    InReset,
+    /// The target stopped answering, as it does without power. The session goes on once it
+    /// answers again.
+    Unreachable,
     /// Not known yet, or the probe stopped answering.
     Unknown,
 }
@@ -731,6 +736,15 @@ pub enum EventKind {
         /// The reset a client asked for, or `None` when the target reset by itself.
         kind: Option<ResetKind>,
     },
+    /// The target stopped answering while the probe still does: it lost power, its cable
+    /// came loose, or it sleeps too deeply for its debug port to run.
+    ContactLost {
+        /// What failed.
+        message: String,
+    },
+    /// The target answers again after [`ContactLost`](Self::ContactLost). Breakpoints and
+    /// watchpoints are set again if it had lost them.
+    ContactRestored,
     /// The target reference voltage changed.
     TargetVoltage {
         /// New voltage.

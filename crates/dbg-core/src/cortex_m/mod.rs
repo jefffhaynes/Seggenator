@@ -92,6 +92,14 @@ pub const AIRCR_SYSRESETREQ: u32 = 1 << 2;
 /// `xPSR.T`: Thumb state, which must always be set on Cortex-M.
 pub const XPSR_THUMB: u32 = 1 << 24;
 
+/// `BKPT 0xAB`: a semihosting call, with the operation in R0 and its argument in R1.
+const SEMIHOSTING_BKPT: u16 = 0xBEAB;
+
+/// Whether a Thumb halfword is a `BKPT` instruction (any immediate).
+fn is_bkpt(halfword: u16) -> bool {
+    halfword & 0xFF00 == 0xBE00
+}
+
 /// `DFSR` bits: why the core entered debug state. The register is write-one-to-clear.
 pub mod dfsr {
     /// Halt request or single step.
@@ -543,6 +551,28 @@ impl<M: MemoryAccess> CortexM<M> {
     /// Lets the core run.
     pub fn resume(&mut self) -> Result<()> {
         self.write_dhcsr(DHCSR_C_DEBUGEN)
+    }
+
+    /// Moves PC past a `BKPT` instruction in the firmware at `pc`, where the core is halted,
+    /// and returns whether there is one. The core would otherwise run it again when let go,
+    /// and halt again, or fault once halting debug is off.
+    ///
+    /// Semihosting calls (`BKPT 0xAB`) are not serviced: one is moved past with R0, its
+    /// result, set to -1, which semihosting calls return when they fail. Left as it was,
+    /// R0 would still hold the operation number, which the firmware would take for a
+    /// result, such as a valid file handle from `SYS_OPEN`.
+    pub fn skip_bkpt(&mut self, pc: u32) -> Result<bool> {
+        let mut code = [0u8; 2];
+        self.mem.read_bytes(u64::from(pc), &mut code)?;
+        let instruction = u16::from_le_bytes(code);
+        if !is_bkpt(instruction) {
+            return Ok(false);
+        }
+        if instruction == SEMIHOSTING_BKPT {
+            self.write_core_reg(CoreRegister::R0, u32::MAX)?;
+        }
+        self.write_core_reg(CoreRegister::Pc, pc.wrapping_add(2))?;
+        Ok(true)
     }
 
     /// Turns halting debug off, so that the core behaves as with no debugger attached: a

@@ -85,7 +85,7 @@ impl Context {
         loop {
             let waiting = if self.is_lost() || !polling {
                 Duration::from_secs(3600)
-            } else if !self.all_halted() {
+            } else if !self.is_quiet() {
                 poll_interval
             } else {
                 idle_interval
@@ -112,8 +112,8 @@ impl Context {
         each!(self, c => c.is_lost())
     }
 
-    fn all_halted(&self) -> bool {
-        each!(self, c => c.all_halted())
+    fn is_quiet(&self) -> bool {
+        each!(self, c => c.is_quiet())
     }
 
     /// Hands the target back to its firmware and closes the probe. Best effort.

@@ -449,6 +449,43 @@ async fn reset_reports_the_reset_vector_catch() {
 }
 
 #[tokio::test]
+async fn a_held_reset_lasts_until_the_next_reset_or_resume() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    for halted in [false, true] {
+        if halted {
+            session.halt(CORE).await.unwrap();
+        }
+        let state = session.reset(ResetKind::Hold).await.unwrap();
+        assert_eq!(state.cores[0].run, RunState::InReset);
+        assert!(sim.sim.lock().reset_asserted());
+        // Polling does not take the core for one that runs.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let state = session.refresh().await.unwrap();
+        assert_eq!(state.cores[0].run, RunState::InReset);
+        assert!(session.halt(CORE).await.is_err());
+
+        let mut events = session.subscribe();
+        let state = session.resume(CORE).await.unwrap();
+        assert_eq!(state.run, RunState::Running);
+        assert!(!sim.sim.lock().reset_asserted());
+        assert!(!sim.sim.lock().is_halted());
+        let event = events.recv().await.unwrap();
+        assert_eq!(
+            event.kind,
+            EventKind::Reset {
+                kind: Some(ResetKind::Run)
+            }
+        );
+    }
+
+    session.reset(ResetKind::Hold).await.unwrap();
+    let state = session.reset(ResetKind::Halt).await.unwrap();
+    assert_eq!(state.cores[0].halt_reason, Some(HaltReason::ResetCatch));
+    assert!(!sim.sim.lock().reset_asserted());
+}
+
+#[tokio::test]
 async fn registers_need_a_halted_core() {
     let engine = engine();
     let (_sim, session) = open(&engine).await;
@@ -657,6 +694,172 @@ async fn halts_are_noticed_while_a_reader_keeps_the_worker_busy() {
     assert!(reads > 0);
 }
 
+/// Takes events until one matches, and returns those before it.
+async fn events_until(
+    events: &mut tokio::sync::broadcast::Receiver<dbg_engine::Event>,
+    last: impl Fn(&EventKind) -> bool,
+) -> Vec<EventKind> {
+    let mut before = Vec::new();
+    loop {
+        let event = tokio::time::timeout(WAIT, events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("only saw {before:?}"))
+            .unwrap();
+        if last(&event.kind) {
+            return before;
+        }
+        before.push(event.kind);
+    }
+}
+
+#[tokio::test]
+async fn a_session_goes_on_when_the_target_gets_its_power_back() {
+    for halted in [false, true] {
+        let engine = engine();
+        let (sim, session) = open(&engine).await;
+        session.set_breakpoint(CORE, 0x0800_0400).await.unwrap();
+        session
+            .set_watchpoint(CORE, 0x2000_0100, 4, WatchKind::Write)
+            .await
+            .unwrap();
+        if halted {
+            session.halt(CORE).await.unwrap();
+        }
+        let mut events = session.subscribe();
+
+        sim.sim.lock().power_off();
+        let before =
+            events_until(&mut events, |e| matches!(e, EventKind::ContactLost { .. })).await;
+        assert!(before.is_empty(), "{before:?}");
+        let state = session.state();
+        assert!(state.attached, "the probe is still there");
+        assert_eq!(state.cores[0].run, RunState::Unreachable);
+        assert_eq!(
+            (state.cores[0].pc, state.cores[0].halt_reason),
+            (None, None)
+        );
+        for result in [
+            session.halt(CORE).await.map(drop),
+            session.resume(CORE).await.map(drop),
+            session.step(CORE).await.map(drop),
+            session.read_memory(0x2000_0000, 4).await.map(drop),
+            session
+                .read_registers(CORE, vec![Register::PC])
+                .await
+                .map(drop),
+        ] {
+            assert!(matches!(result, Err(Error::NoTarget(_))), "{result:?}");
+        }
+
+        {
+            let mut sim = sim.sim.lock();
+            sim.poke(0x4, 0x0800_0201);
+            sim.power_on();
+            assert!(!sim.debug_power_requested());
+        }
+        let before = events_until(&mut events, |e| {
+            matches!(e, EventKind::Reset { kind: None })
+        })
+        .await;
+        assert!(
+            matches!(before[..], [EventKind::ContactRestored]),
+            "{before:?}"
+        );
+        assert_eq!(session.state().cores[0].run, RunState::Running);
+
+        // Its breakpoints, watchpoints and vector catch work again.
+        {
+            let mut sim = sim.sim.lock();
+            assert_ne!(sim.bus_read(0xE000_1028) & 0xF, 0, "watchpoint comparator");
+            assert_ne!(sim.bus_read(0xE000_EDFC) & 0x7F0, 0, "vector catch");
+            assert!(sim.execute_to(0x0800_0400));
+        }
+        let state = session.wait_for_halt(CORE, WAIT).await.unwrap();
+        assert_eq!(
+            state.halt_reason,
+            Some(HaltReason::Breakpoint {
+                address: 0x0800_0400
+            })
+        );
+        session.read_memory(0x2000_0000, 4).await.unwrap();
+        session.close_and_wait(WAIT).await.unwrap();
+        assert!(!sim.sim.lock().is_halted());
+    }
+}
+
+#[tokio::test]
+async fn a_short_loss_of_power_shows_as_a_reset() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    session.set_breakpoint(CORE, 0x0800_0400).await.unwrap();
+    let mut events = session.subscribe();
+    {
+        let mut sim = sim.sim.lock();
+        sim.power_off();
+        sim.power_on();
+    }
+    let before = events_until(&mut events, |e| {
+        matches!(e, EventKind::Reset { kind: None })
+    })
+    .await;
+    assert!(before.is_empty(), "{before:?}");
+    assert!(sim.sim.lock().execute_to(0x0800_0400));
+    session.wait_for_halt(CORE, WAIT).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_garbled_transfer_does_not_end_the_contact() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    session.set_breakpoint(CORE, 0x0800_0400).await.unwrap();
+
+    // While the core runs. It halts at the breakpoint before the next poll, which finds it.
+    let mut events = session.subscribe();
+    {
+        let mut sim = sim.sim.lock();
+        sim.garble_wire();
+        assert!(sim.execute_to(0x0800_0400));
+    }
+    let before = events_until(&mut events, |e| matches!(e, EventKind::Halted { .. })).await;
+    assert!(before.is_empty(), "{before:?}");
+    assert_eq!(
+        session.state().cores[0].halt_reason,
+        Some(HaltReason::Breakpoint {
+            address: 0x0800_0400
+        })
+    );
+
+    // While it is halted nothing shows, and the halt stays as it was.
+    sim.sim.lock().garble_wire();
+    let state = session.refresh().await.unwrap();
+    assert_eq!(state.cores[0].run, RunState::Halted);
+    assert_eq!(state.cores[0].pc, Some(0x0800_0400));
+    session.read_memory(0x2000_0000, 4).await.unwrap();
+    assert!(events.try_recv().is_err());
+    assert_eq!(sim.sim.lock().resets, 0);
+}
+
+#[tokio::test]
+async fn another_chip_does_not_take_the_place_of_the_one_that_lost_power() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    let mut events = session.subscribe();
+    {
+        let mut sim = sim.sim.lock();
+        sim.power_off();
+        sim.set_dpidr(0x0BB1_1477);
+        sim.power_on();
+    }
+    let lost = tokio::time::timeout(WAIT, events.recv()).await;
+    match lost.unwrap().unwrap().kind {
+        EventKind::ContactLost { message } => {
+            assert!(message.contains("open a new one"), "{message}")
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+    assert_eq!(session.state().cores[0].run, RunState::Unreachable);
+}
+
 #[tokio::test]
 async fn closing_lets_the_target_run_without_a_debugger() {
     let engine = engine();
@@ -678,6 +881,46 @@ async fn closing_lets_the_target_run_without_a_debugger() {
     // A fault now runs the firmware's own handler instead of freezing the board.
     sim.raise_fault(3, 0x0800_0300, 0, 1 << 30);
     assert!(!sim.is_halted());
+}
+
+#[tokio::test]
+async fn closing_at_a_bkpt_lets_the_core_run_past_it() {
+    // Run again without a debugger, the instruction would raise a HardFault. A semihosting
+    // call is moved past as failed, and any other instruction is still to be run.
+    for (instruction, r0_after, pc_after) in [
+        (0xBF00_BE00, 0x01, 0x602),
+        (0xBF00_BEAB, u32::MAX, 0x602),
+        (0xBF00_BF00, 0x01, 0x600),
+    ] {
+        let engine = engine();
+        let (sim, session) = open(&engine).await;
+        {
+            let mut sim = sim.sim.lock();
+            sim.poke(0x600, instruction);
+            sim.set_core_register(0, 0x01);
+            sim.execute_bkpt(0x600);
+        }
+        session.wait_for_halt(CORE, WAIT).await.unwrap();
+        session.close_and_wait(WAIT).await.unwrap();
+        let mut sim = sim.sim.lock();
+        assert!(!sim.is_halted());
+        assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
+        assert_eq!(sim.core_register(15), pc_after);
+        assert_eq!(sim.core_register(0), r0_after);
+    }
+
+    // At a software breakpoint the instruction it replaced is back, and still to be run.
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().poke(0x2000_0200, 0x4770_BF00);
+    session.set_breakpoint(CORE, 0x2000_0200).await.unwrap();
+    assert!(sim.sim.lock().execute_to(0x2000_0200));
+    session.wait_for_halt(CORE, WAIT).await.unwrap();
+    session.close_and_wait(WAIT).await.unwrap();
+    let sim = sim.sim.lock();
+    assert!(!sim.is_halted());
+    assert_eq!(sim.peek(0x2000_0200), 0x4770_BF00);
+    assert_eq!(sim.core_register(15), 0x2000_0200);
 }
 
 #[tokio::test]

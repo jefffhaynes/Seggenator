@@ -300,8 +300,38 @@ impl Ses {
             .is_some_and(|c| matches!(c.run, engine::RunState::Halted | engine::RunState::LockedUp))
     }
 
+    /// Whether the session holds a core in reset.
+    pub fn is_in_reset(&self, core: engine::CoreId) -> bool {
+        self.core_state(core)
+            .is_some_and(|c| c.run == engine::RunState::InReset)
+    }
+
     /// An error saying a core must be halted first, with the call that does it.
     pub fn must_halt(&self, core: engine::CoreId, purpose: &str) -> ApiError {
+        if self.is_in_reset(core) {
+            return ApiError::new(
+                ErrorKind::NotHalted,
+                format!(
+                    "core {} is held in reset; {purpose} needs it halted",
+                    core.0
+                ),
+            )
+            .next(Next::new(
+                "core.reset",
+                json!({"session": self.handle, "mode": "halt"}),
+                "Let go of the reset and halt at the first instruction, then repeat the call.",
+            ));
+        }
+        if self
+            .core_state(core)
+            .is_some_and(|c| c.run == engine::RunState::Unreachable)
+        {
+            return ApiError::new(
+                ErrorKind::TargetNotResponding,
+                format!("the target stopped answering; {purpose} needs it halted"),
+            )
+            .hint("Check the target's power and cable. The session goes on by itself once the target answers again.");
+        }
         ApiError::new(
             ErrorKind::NotHalted,
             format!("core {} is running; {purpose} needs it halted", core.0),

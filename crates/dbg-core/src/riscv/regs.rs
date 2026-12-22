@@ -293,6 +293,16 @@ pub mod trigger {
 pub mod inst {
     /// `ebreak`.
     pub const EBREAK: u32 = 0x0010_0073;
+    /// `c.ebreak`, the 16-bit form.
+    pub const C_EBREAK: u16 = 0x9002;
+    /// `slli x0, x0, 0x1f`, which comes before the `ebreak` of a semihosting call.
+    pub const SEMIHOSTING_ENTRY: u32 = 0x01F0_1013;
+    /// `srai x0, x0, 7`, which comes after the `ebreak` of a semihosting call.
+    pub const SEMIHOSTING_EXIT: u32 = 0x4070_5013;
+    /// `fence iorw, iorw`: orders every access before it before every one after it.
+    pub const FENCE: u32 = 0x0FF0_000F;
+    /// `fence.i`: later instruction fetches see the writes before it.
+    pub const FENCE_I: u32 = 0x0000_100F;
 
     const LOAD: u32 = 0x03;
     const STORE: u32 = 0x23;
