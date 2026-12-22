@@ -21,6 +21,7 @@ use dbg_core::riscv::regs::csr;
 use dbg_core::riscv::{self as rv, DebugModule, HaltCause, Trigger, TriggerKind};
 use tokio::sync::broadcast;
 
+use crate::contact::{self, Contact};
 use crate::error::{Error, Result};
 use crate::image::FlashImage;
 use crate::types::*;
@@ -83,6 +84,7 @@ pub(crate) struct RiscvContext {
     events: broadcast::Sender<Event>,
     harts: Vec<HartTrack>,
     lost: Option<String>,
+    contact: Contact,
     held_in_reset: bool,
     leave_halted: bool,
 }
@@ -150,6 +152,7 @@ impl RiscvContext {
             events,
             harts,
             lost: None,
+            contact: Contact::default(),
             held_in_reset: false,
             leave_halted: false,
         }
@@ -263,9 +266,11 @@ impl RiscvContext {
         self.lost.is_some()
     }
 
-    /// Whether no hart runs code, so that polling can slow down.
+    /// Whether no hart is known to run code, so that polling can slow down.
     pub fn is_quiet(&self) -> bool {
-        self.held_in_reset || self.harts.iter().all(|h| h.run == RunState::Halted)
+        self.held_in_reset
+            || self.contact.is_lost()
+            || self.harts.iter().all(|h| h.run == RunState::Halted)
     }
 
     /// Marks the session closed and says so, once the worker has let the target go.
@@ -347,6 +352,10 @@ impl RiscvContext {
             self.mark_detached();
             self.emit(EventKind::ProbeLost { message: m.clone() });
         }
+        if self.contact.is_lost() && self.lost.is_none() {
+            // Whatever the probe says now comes down to this.
+            return contact::unreachable();
+        }
         e
     }
 
@@ -395,10 +404,10 @@ impl RiscvContext {
     }
 
     fn require_halted(&self, index: usize) -> Result<()> {
-        if self.harts[index].run == RunState::Halted {
-            Ok(())
-        } else {
-            Err(Error::NotHalted(CoreId(index as u8)))
+        match self.harts[index].run {
+            RunState::Halted => Ok(()),
+            RunState::Unreachable => Err(contact::unreachable()),
+            _ => Err(Error::NotHalted(CoreId(index as u8))),
         }
     }
 
@@ -469,10 +478,65 @@ impl RiscvContext {
         if self.held_in_reset {
             return self.poll_in_reset();
         }
-        for index in 0..self.harts.len() {
-            self.observe(index, None, true)?;
+        let observed = if self.contact.is_lost() {
+            self.recover()
+        } else {
+            (0..self.harts.len())
+                .try_for_each(|index| self.observe(index, None, true))
+                .or_else(|e| {
+                    if self.is_lost() {
+                        return Err(e);
+                    }
+                    self.recover()
+                })
+        };
+        if let Err(e) = observed {
+            if !self.is_lost() && self.contact.failed() {
+                for track in &mut self.harts {
+                    track.run = RunState::Unreachable;
+                    track.reason = None;
+                    track.pc = None;
+                    track.stepping = false;
+                }
+                self.emit(EventKind::ContactLost {
+                    message: e.to_string(),
+                });
+            }
+            return Err(e);
         }
+        self.contact.answered();
         self.publish();
+        Ok(())
+    }
+
+    /// Connects again to a target that stopped answering, sets up the harts that lost
+    /// their debug state with their power, reads their states and says what changed.
+    fn recover(&mut self) -> Result<()> {
+        let kept = self.dm.reconnect().map_err(|e| self.convert(e))?;
+        let before: Vec<RunState> = self.harts.iter().map(|h| h.run).collect();
+        let mut was_reset = false;
+        for index in 0..self.harts.len() {
+            let reset = self.with_hart(index, |dm| dm.status())?.have_reset || !kept;
+            if reset {
+                was_reset = true;
+                let track = &mut self.harts[index];
+                track.run = RunState::Unknown;
+                track.armed = false;
+                track.stepping = false;
+            }
+            self.observe(index, None, false)?;
+        }
+        if self.contact.answered() {
+            self.emit(EventKind::ContactRestored);
+        }
+        if was_reset {
+            self.emit(EventKind::Reset { kind: None });
+        }
+        for (index, before) in before.into_iter().enumerate() {
+            if let Some(change) = contact::change(before, self.core_state(index), was_reset) {
+                self.emit(change);
+            }
+        }
         Ok(())
     }
 

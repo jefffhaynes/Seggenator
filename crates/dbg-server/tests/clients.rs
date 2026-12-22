@@ -148,6 +148,43 @@ async fn a_held_reset_is_let_go_by_resume_and_run_until() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_that_loses_power_shows_as_detached_until_it_answers_again() {
+    let (demo, server) = steady(Duration::from_secs(120));
+    let a = client(1, "agent-a", ClientKind::Agent);
+    call(&server, &a, "session.open", json!({})).await.unwrap();
+    let latest = call(&server, &a, "events.wait", json!({"timeout_ms": 0})).await;
+    let after = latest.unwrap()["latest"].clone();
+    let event = |kind: &str, after: serde_json::Value| {
+        let params = json!({"kinds": [kind], "after": after, "timeout_ms": 5000});
+        let (server, a) = (server.clone(), a.clone());
+        async move {
+            let r = call(&server, &a, "events.wait", params).await.unwrap();
+            assert!(r["event"].is_object(), "{r}");
+            r["event"].clone()
+        }
+    };
+
+    demo.simulator.sim.lock().power_off();
+    let lost = event("power", after).await;
+    assert_eq!(lost["detail"]["answers"], false, "{lost}");
+    let status = call(&server, &a, "session.status", json!({})).await;
+    assert_eq!(status.unwrap()["state"]["run"], "detached");
+    for (method, params) in [("core.registers", json!({})), ("core.halt", json!({}))] {
+        let e = call(&server, &a, method, params).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::TargetNotResponding, "{method}: {e}");
+    }
+
+    demo.simulator.sim.lock().power_on();
+    let found = event("power", lost["seq"].clone()).await;
+    assert_eq!(found["detail"]["answers"], true, "{found}");
+    let reset = event("reset", lost["seq"].clone()).await;
+    assert_eq!(reset["detail"]["by_client"], false, "{reset}");
+    let status = call(&server, &a, "session.status", json!({})).await;
+    assert_eq!(status.unwrap()["state"]["run"], "running");
+    call(&server, &a, "core.halt", json!({})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_disconnects_mid_call_gives_up_control_at_once() {
     let (_demo, server) = steady(Duration::from_secs(120));
     let b = client(2, "agent-b", ClientKind::Agent);

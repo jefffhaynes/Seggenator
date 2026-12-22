@@ -66,7 +66,8 @@ pub enum RunState {
     LockedUp,
     /// Held in reset.
     InReset,
-    /// The probe lost contact with the target.
+    /// The probe lost contact with the target. If the target only lost power, the session
+    /// goes on by itself once it answers again.
     Detached,
     /// Not known yet.
     Unknown,

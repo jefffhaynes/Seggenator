@@ -53,6 +53,7 @@
 #![warn(missing_docs)]
 
 mod blocking;
+mod contact;
 mod context;
 mod engine;
 mod error;

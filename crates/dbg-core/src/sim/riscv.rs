@@ -293,6 +293,8 @@ pub struct SimDebugModule {
     in_reset: bool,
     /// The chip's reset line is held asserted.
     reset_line: bool,
+    /// The level the chip's TDO reads at while it has no power.
+    unpowered: Option<bool>,
     data: [u32; 12],
     datacount: usize,
     progbuf: [u32; 16],
@@ -325,6 +327,7 @@ impl SimDebugModule {
             hartsel: 0,
             in_reset: false,
             reset_line: false,
+            unpowered: None,
             data: [0; 12],
             datacount: 2,
             progbuf: [0; 16],
@@ -439,6 +442,23 @@ impl SimDebugModule {
     /// Whether the chip's reset line is asserted.
     pub fn reset_line(&self) -> bool {
         self.reset_line
+    }
+
+    /// Takes the power from the whole chip: memory, harts and the module lose their state,
+    /// and TDO reads at `tdo`, high where the board pulls it up.
+    pub fn power_off_chip(&mut self, tdo: bool) {
+        self.unpowered = Some(tdo);
+        self.write_dmcontrol(0);
+        for (_, bytes) in &mut self.memory {
+            bytes.fill(0);
+        }
+    }
+
+    /// Gives the chip its power again: the harts start from their reset vectors and the
+    /// module is inactive.
+    pub fn power_on_chip(&mut self) {
+        self.unpowered = None;
+        self.reset_harts();
     }
 
     /// Takes the power from hart `index`, which makes it unavailable.
@@ -1231,6 +1251,10 @@ impl SimTap for SimDtm {
 
     fn idle(&mut self) {
         self.idle += 1;
+    }
+
+    fn unpowered(&self) -> Option<bool> {
+        self.lock().unpowered
     }
 
     fn set_reset_line(&mut self, asserted: bool) {

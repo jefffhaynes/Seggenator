@@ -322,6 +322,16 @@ impl Ses {
                 "Let go of the reset and halt at the first instruction, then repeat the call.",
             ));
         }
+        if self
+            .core_state(core)
+            .is_some_and(|c| c.run == engine::RunState::Unreachable)
+        {
+            return ApiError::new(
+                ErrorKind::TargetNotResponding,
+                format!("the target stopped answering; {purpose} needs it halted"),
+            )
+            .hint("Check the target's power and cable. The session goes on by itself once the target answers again.");
+        }
         ApiError::new(
             ErrorKind::NotHalted,
             format!("core {} is running; {purpose} needs it halted", core.0),

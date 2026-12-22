@@ -157,7 +157,7 @@ function StatePill() {
       style={{ cursor: "pointer" }}
     >
       <span className="dot" />
-      <span className="run">{fault ? "Faulted" : state.run.replace("_", " ")}</span>
+      <span className="run">{fault ? "Faulted" : state.run === "detached" ? "No contact" : state.run.replace("_", " ")}</span>
       {(reason || where) && (
         <span className="where">
           {reason && state.run === "halted" ? `${reason} · ` : ""}

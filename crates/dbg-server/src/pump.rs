@@ -193,6 +193,28 @@ async fn handle(shared: &Shared, event: engine::Event) {
                 journal("target.reset", &summary);
             }
         }
+        engine::EventKind::ContactLost { message } => {
+            let summary = "the target stopped answering: it lost power, its cable came loose, \
+                           or it sleeps too deeply to be debugged"
+                .to_owned();
+            shared.events.push(
+                Some(handle),
+                EventKind::Power,
+                summary.clone(),
+                json!({"answers": false, "message": message}),
+            );
+            journal("target.lost", &summary);
+        }
+        engine::EventKind::ContactRestored => {
+            let summary = "the target answers again".to_owned();
+            shared.events.push(
+                Some(handle),
+                EventKind::Power,
+                summary.clone(),
+                json!({"answers": true}),
+            );
+            journal("target.found", &summary);
+        }
         engine::EventKind::TargetVoltage { millivolts } => {
             let summary = format!(
                 "target voltage is now {:.2} V",

@@ -14,7 +14,8 @@
 //! - Test-Logic-Reset selects IDCODE, or BYPASS on a device without an IDCODE register.
 //!
 //! TDO reads high outside the Shift states, like an undriven line with a pull-up.
-//! [`SimChain::stuck_tdo`] holds TDO at one level instead, as when no target is connected.
+//! [`SimChain::stuck_tdo`] holds TDO at one level instead, as when no target is connected,
+//! and so does a device without power ([`SimTap::unpowered`]).
 //! [`Probe::swj_sequence`] clocks its bits on TMS, as CMSIS-DAP's `DAP_SWJ_Sequence`
 //! does in JTAG mode.
 
@@ -62,6 +63,12 @@ pub trait SimTap: fmt::Debug + Send {
     /// One TCK cycle in Run-Test/Idle, the time a device gets to act on an update before
     /// the next scan.
     fn idle(&mut self) {}
+
+    /// The level TDO reads at while the device has no power, or `None` while it has. The
+    /// TAPs then keep no state, and start from Test-Logic-Reset once every device has power.
+    fn unpowered(&self) -> Option<bool> {
+        None
+    }
 
     /// The probe asserts or releases the chip's reset line.
     fn set_reset_line(&mut self, asserted: bool) {
@@ -235,6 +242,11 @@ impl SimChain {
     /// samples it on that edge.
     fn clock(&mut self, tms: bool, tdi: bool) -> bool {
         self.cycles += 1;
+        if let Some(level) = self.taps.iter().find_map(|tap| tap.unpowered()) {
+            self.state = TapState::TestLogicReset;
+            self.reset_taps();
+            return self.stuck_tdo.unwrap_or(level);
+        }
         let mut tdo = true;
         match self.state {
             TapState::RunTestIdle => {

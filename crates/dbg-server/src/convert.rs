@@ -105,6 +105,7 @@ pub(crate) fn run_state(run: engine::RunState, attached: bool) -> RunState {
         engine::RunState::Sleeping => RunState::Sleeping,
         engine::RunState::LockedUp => RunState::LockedUp,
         engine::RunState::InReset => RunState::InReset,
+        engine::RunState::Unreachable => RunState::Detached,
         _ => RunState::Unknown,
     }
 }

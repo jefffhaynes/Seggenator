@@ -396,16 +396,7 @@ impl<D: Dmi> DebugModule<D> {
     /// Activates the Debug Module behind `dmi`, checks its version and authentication,
     /// counts its harts and reads what it supports. Harts keep running.
     pub fn attach(mut dmi: D) -> Result<Self> {
-        let start = Instant::now();
-        if dmi.read(dm::DMCONTROL)? & dmcontrol::DMACTIVE == 0 {
-            dmi.write(dm::DMCONTROL, dmcontrol::DMACTIVE)?;
-            while dmi.read(dm::DMCONTROL)? & dmcontrol::DMACTIVE == 0 {
-                if start.elapsed() > Self::DEFAULT_TIMEOUT {
-                    return Err(Error::Timeout("the RISC-V Debug Module to become active"));
-                }
-            }
-        }
-        let status = dmi.read(dm::DMSTATUS)?;
+        let (status, _) = Self::activate(&mut dmi)?;
         match dmstatus::version(status) {
             2 | 3 => {}
             0 => return Err(Error::NoTarget("no RISC-V Debug Module answered")),
@@ -469,6 +460,47 @@ impl<D: Dmi> DebugModule<D> {
         })
     }
 
+    /// Activates the module behind `dmi` if it is not active. Returns `dmstatus`, and
+    /// whether the module was active already.
+    fn activate(dmi: &mut D) -> Result<(u32, bool)> {
+        let start = Instant::now();
+        let was_active = dmi.read(dm::DMCONTROL)? & dmcontrol::DMACTIVE != 0;
+        if !was_active {
+            dmi.write(dm::DMCONTROL, dmcontrol::DMACTIVE)?;
+            while dmi.read(dm::DMCONTROL)? & dmcontrol::DMACTIVE == 0 {
+                if start.elapsed() > Self::DEFAULT_TIMEOUT {
+                    return Err(Error::Timeout("the RISC-V Debug Module to become active"));
+                }
+            }
+        }
+        Ok((dmi.read(dm::DMSTATUS)?, was_active))
+    }
+
+    /// Connects again to a target that stopped answering: sets up the transport, activates
+    /// the module and selects the same hart. Returns whether the module kept its state; it
+    /// loses that with its power, and the harts then have lost their triggers and `dcsr`
+    /// too, which the caller must set again.
+    pub fn reconnect(&mut self) -> Result<bool> {
+        self.dmi.reconnect()?;
+        let (status, was_active) = Self::activate(&mut self.dmi)?;
+        self.check_version(status)?;
+        self.progbuf.fill(None);
+        self.dmi.write(dm::DMCONTROL, self.control(0))?;
+        // A command cut short may have left its error behind.
+        self.dmi.write(dm::ABSTRACTCS, abstractcs::CMDERR)?;
+        Ok(was_active)
+    }
+
+    /// Fails if `dmstatus` does not name the debug spec version the module had when the
+    /// debugger attached. A line that is stuck low reads as version 0: no module.
+    fn check_version(&self, status: u32) -> Result<()> {
+        if dmstatus::version(status) == self.version {
+            Ok(())
+        } else {
+            Err(Error::NoTarget("the RISC-V Debug Module stopped answering"))
+        }
+    }
+
     /// Changes how long operations wait for a hart.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -530,7 +562,9 @@ impl<D: Dmi> DebugModule<D> {
 
     /// The selected hart's state.
     pub fn status(&mut self) -> Result<HartStatus> {
-        Ok(HartStatus::from_dmstatus(self.dmi.read(dm::DMSTATUS)?))
+        let status = self.dmi.read(dm::DMSTATUS)?;
+        self.check_version(status)?;
+        Ok(HartStatus::from_dmstatus(status))
     }
 
     /// Halts the selected hart and waits until it is halted.

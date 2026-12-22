@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use dbg_core::Probe;
 use dbg_core::cortex_m::{
-    self, CoreRegister, CortexM, DHCSR_S_HALT, DHCSR_S_LOCKUP, DHCSR_S_RESET_ST, DHCSR_S_SLEEP,
-    VectorCatch, dfsr, dwt, fault, fpb,
+    self, CoreRegister, CortexM, DHCSR_C_DEBUGEN, DHCSR_S_HALT, DHCSR_S_LOCKUP, DHCSR_S_RESET_ST,
+    DHCSR_S_SLEEP, VectorCatch, dfsr, dwt, fault, fpb,
 };
 use dbg_core::memory::MemoryAccess;
 use dbg_core::proto::Ack;
 use dbg_core::target::{MemoryKind, Target};
 use tokio::sync::broadcast;
 
+use crate::contact::{self, Contact};
 use crate::error::{Error, Result};
 use crate::image::FlashImage;
 use crate::types::*;
@@ -61,7 +62,10 @@ pub(crate) struct ArmContext {
     pub events: broadcast::Sender<Event>,
     cores: Vec<CoreTrack>,
     lost: Option<String>,
+    contact: Contact,
     held_in_reset: bool,
+    /// The exceptions that halt a core.
+    vector_catch: VectorCatch,
     /// Leave halted cores halted when the session closes.
     leave_halted: bool,
     /// Software breakpoints: the address of each `BKPT` written into RAM, and the
@@ -74,6 +78,16 @@ pub(crate) struct ArmContext {
 
 /// `BKPT #0`, the instruction a software breakpoint writes.
 const BKPT: u16 = 0xBE00;
+
+/// The DWT's name for `kind`.
+fn dwt_kind(kind: WatchKind) -> dwt::WatchKind {
+    match kind {
+        WatchKind::Read => dwt::WatchKind::Read,
+        WatchKind::Write => dwt::WatchKind::Write,
+        WatchKind::ReadWrite => dwt::WatchKind::ReadWrite,
+    }
+}
+
 /// The bytes of `[address, address + len)` that the halfword at `at` covers, as
 /// (offset in the range, byte index in the halfword) pairs.
 fn halfword_overlap(address: u64, len: u64, at: u64) -> impl Iterator<Item = (usize, usize)> {
@@ -131,7 +145,9 @@ impl ArmContext {
             events,
             cores,
             lost: None,
+            contact: Contact::default(),
             held_in_reset: false,
+            vector_catch: VectorCatch::default(),
             leave_halted: false,
             soft_breakpoints: BTreeMap::new(),
             ram_image: None,
@@ -143,24 +159,12 @@ impl ArmContext {
     /// reset is halted on its first instruction; it is let run unless a halt was asked for.
     pub fn setup(&mut self, setup: &AttachSetup) -> Result<()> {
         self.leave_halted = setup.leave_halted;
+        if setup.catch_faults {
+            self.vector_catch = VectorCatch::ALL_FAULTS;
+        }
         for index in 0..self.cores.len() {
-            let watchpoints = self.cores[index].watchpoints.len() as u8;
+            self.arm(index)?;
             let mut core = self.target.core(index)?;
-            core.enable_debug()?;
-            let fpb_info = fpb::info(core.memory())?;
-            for slot in 0..fpb_info.code_comparators {
-                fpb::clear_comparator(core.memory(), &fpb_info, slot)?;
-            }
-            fpb::set_enabled(core.memory(), true)?;
-            for slot in 0..watchpoints {
-                dwt::clear_watchpoint(core.memory(), slot)?;
-            }
-            let catch = if setup.catch_faults {
-                VectorCatch::ALL_FAULTS
-            } else {
-                VectorCatch::default()
-            };
-            core.set_vector_catch(catch)?;
             if setup.halt {
                 core.halt()?;
             } else if setup.out_of_reset {
@@ -179,14 +183,48 @@ impl ArmContext {
         Ok(())
     }
 
+    /// Enables halting debug on core `index` and sets its breakpoint and watchpoint
+    /// comparators and vector catch to what the session has them at.
+    fn arm(&mut self, index: usize) -> dbg_core::Result<()> {
+        let arch = self.target.description().cores[index].arch;
+        let track = &self.cores[index];
+        let mut core = self.target.core(index)?;
+        core.enable_debug()?;
+        let info = fpb::info(core.memory())?;
+        for slot in 0..info.code_comparators {
+            match track.breakpoints.get(usize::from(slot)).copied().flatten() {
+                Some(address) => fpb::set_comparator(core.memory(), &info, slot, address)?,
+                None => fpb::clear_comparator(core.memory(), &info, slot)?,
+            }
+        }
+        fpb::set_enabled(core.memory(), true)?;
+        for (slot, watchpoint) in track.watchpoints.iter().enumerate() {
+            let slot = slot as u8;
+            match watchpoint {
+                Some(w) => dwt::set_watchpoint(
+                    core.memory(),
+                    arch,
+                    slot,
+                    w.address,
+                    w.len,
+                    dwt_kind(w.kind),
+                )?,
+                None => dwt::clear_watchpoint(core.memory(), slot)?,
+            }
+        }
+        core.set_vector_catch(self.vector_catch)
+    }
+
     /// Whether an earlier transfer lost the probe.
     pub fn is_lost(&self) -> bool {
         self.lost.is_some()
     }
 
-    /// Whether no core runs code, so that polling can slow down.
+    /// Whether no core is known to run code, so that polling can slow down.
     pub fn is_quiet(&self) -> bool {
-        self.held_in_reset || self.cores.iter().all(|c| c.run == RunState::Halted)
+        self.held_in_reset
+            || self.contact.is_lost()
+            || self.cores.iter().all(|c| c.run == RunState::Halted)
     }
 
     /// Marks the session closed and says so, once the worker has let the target go.
@@ -267,6 +305,10 @@ impl ArmContext {
             self.mark_detached();
             self.emit(EventKind::ProbeLost { message: m.clone() });
         }
+        if self.contact.is_lost() && self.lost.is_none() {
+            // Whatever the probe says now comes down to this.
+            return contact::unreachable();
+        }
         e
     }
 
@@ -309,10 +351,10 @@ impl ArmContext {
     }
 
     fn require_halted(&self, index: usize) -> Result<()> {
-        if self.cores[index].run == RunState::Halted {
-            Ok(())
-        } else {
-            Err(Error::NotHalted(CoreId(index as u8)))
+        match self.cores[index].run {
+            RunState::Halted => Ok(()),
+            RunState::Unreachable => Err(contact::unreachable()),
+            _ => Err(Error::NotHalted(CoreId(index as u8))),
         }
     }
 
@@ -340,10 +382,66 @@ impl ArmContext {
         if self.held_in_reset {
             return self.poll_in_reset();
         }
-        for index in 0..self.cores.len() {
-            self.observe(index, None, true)?;
+        let observed = if self.contact.is_lost() {
+            self.recover()
+        } else {
+            (0..self.cores.len())
+                .try_for_each(|index| self.observe(index, None, true))
+                .or_else(|e| {
+                    if self.is_lost() {
+                        return Err(e);
+                    }
+                    self.recover()
+                })
+        };
+        if let Err(e) = observed {
+            if !self.is_lost() && self.contact.failed() {
+                for track in &mut self.cores {
+                    track.run = RunState::Unreachable;
+                    track.reason = None;
+                    track.pc = None;
+                    track.stepping = false;
+                    track.reset_halt = false;
+                }
+                self.emit(EventKind::ContactLost {
+                    message: e.to_string(),
+                });
+            }
+            return Err(e);
         }
+        self.contact.answered();
         self.publish();
+        Ok(())
+    }
+
+    /// Connects again to a target that stopped answering, sets up the cores that lost
+    /// their debug state with their power, reads their states and says what changed.
+    fn recover(&mut self) -> Result<()> {
+        self.target.reconnect().map_err(|e| self.convert(e))?;
+        let before: Vec<RunState> = self.cores.iter().map(|c| c.run).collect();
+        let mut was_reset = false;
+        for index in 0..self.cores.len() {
+            let (dhcsr, reset) = self.read_status(index)?;
+            if reset {
+                was_reset = true;
+                let track = &mut self.cores[index];
+                track.run = RunState::Unknown;
+                track.stepping = false;
+                track.reset_halt = false;
+            }
+            self.note_status(index, dhcsr, None, false)?;
+        }
+        if self.contact.answered() {
+            self.emit(EventKind::ContactRestored);
+        }
+        if was_reset {
+            self.emit(EventKind::Reset { kind: None });
+        }
+        for (index, before) in before.into_iter().enumerate() {
+            if let Some(change) = contact::change(before, self.core_state(index), was_reset) {
+                self.emit(change);
+            }
+        }
         Ok(())
     }
 
@@ -363,18 +461,42 @@ impl ArmContext {
     /// Reads one core's `DHCSR` and updates its track. `known` is the halt reason when the
     /// caller already knows it; `notify` emits events for changes.
     fn observe(&mut self, index: usize, known: Option<HaltReason>, notify: bool) -> Result<()> {
-        let dhcsr = match self
-            .target
-            .core(index)
-            .and_then(|mut c| c.memory().read_u32(u64::from(cortex_m::regs::DHCSR)))
-        {
-            Ok(v) => v,
-            Err(e) => return Err(self.fail(e, u64::from(cortex_m::regs::DHCSR), 4)),
-        };
-        let before = self.cores[index].run;
-        if dhcsr & DHCSR_S_RESET_ST != 0 && notify && !self.cores[index].reset_halt {
+        let (dhcsr, reset) = self.read_status(index)?;
+        if reset && notify && !self.cores[index].reset_halt {
             self.emit(EventKind::Reset { kind: None });
         }
+        self.note_status(index, dhcsr, known, notify)
+    }
+
+    /// Reads one core's `DHCSR`, and whether the core was reset since the last read. A core
+    /// that lost its debug state, which only losing power does, is set up again first.
+    fn read_status(&mut self, index: usize) -> Result<(u32, bool)> {
+        let read = |this: &mut Self| {
+            this.with_core(index, |c| {
+                c.memory().read_u32(u64::from(cortex_m::regs::DHCSR))
+            })
+        };
+        let dhcsr = read(self)?;
+        let reset = dhcsr & DHCSR_S_RESET_ST != 0;
+        if dhcsr & DHCSR_C_DEBUGEN != 0 {
+            return Ok((dhcsr, reset));
+        }
+        self.arm(index)
+            .map_err(|e| self.fail(e, u64::from(cortex_m::regs::DHCSR), 4))?;
+        let dhcsr = read(self)?;
+        Ok((dhcsr, reset || dhcsr & DHCSR_C_DEBUGEN != 0))
+    }
+
+    /// Updates core `index`'s track from the `DHCSR` just read. See
+    /// [`observe`](Self::observe).
+    fn note_status(
+        &mut self,
+        index: usize,
+        dhcsr: u32,
+        known: Option<HaltReason>,
+        notify: bool,
+    ) -> Result<()> {
+        let before = self.cores[index].run;
         if dhcsr & DHCSR_S_HALT != 0 {
             if before != RunState::Halted || known.is_some() {
                 self.on_halted(index, known, notify)?;
@@ -1116,14 +1238,9 @@ impl ArmContext {
                 total: slots.len() as u8,
             })?;
         let arch = self.target.description().cores[index].arch;
-        let dwt_kind = match kind {
-            WatchKind::Read => dwt::WatchKind::Read,
-            WatchKind::Write => dwt::WatchKind::Write,
-            WatchKind::ReadWrite => dwt::WatchKind::ReadWrite,
-        };
         self.check_alive()?;
         let result = self.target.core(index).and_then(|mut c| {
-            dwt::set_watchpoint(c.memory(), arch, slot as u8, address, len, dwt_kind)
+            dwt::set_watchpoint(c.memory(), arch, slot as u8, address, len, dwt_kind(kind))
         });
         match result {
             Ok(()) => {}

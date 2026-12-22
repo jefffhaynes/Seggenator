@@ -1715,7 +1715,7 @@
         },
         {
           "const": "power",
-          "description": "Target power or VTREF changed.",
+          "description": "Target power or VTREF changed, or the target stopped answering or answers again.",
           "type": "string"
         },
         {
@@ -5080,7 +5080,7 @@
         },
         {
           "const": "detached",
-          "description": "The probe lost contact with the target.",
+          "description": "The probe lost contact with the target. If the target only lost power, the session goes on by itself once it answers again.",
           "type": "string"
         },
         {

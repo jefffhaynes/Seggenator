@@ -255,6 +255,34 @@ impl<P: Probe> Target<P> {
         Ok(())
     }
 
+    /// Connects again to a target that stopped answering: resets the wire protocol, which
+    /// one garbled transfer is enough to need, and requests debug power, which a target
+    /// that lost its own power has forgotten. Fails if another chip answers.
+    ///
+    /// A target that lost power has also lost the state of its cores' debug registers,
+    /// which this leaves to the caller to set again.
+    pub fn reconnect(&mut self) -> Result<()> {
+        const OTHER_CHIP: &str = "the chip that answers now is not the one the session was \
+                                  opened on; close the session and open a new one";
+        let (idr, selected) = chips::connect(&mut self.dp)?;
+        self.selected = selected;
+        if idr != self.description.dpidr {
+            return Err(Error::Target(OTHER_CHIP.into()));
+        }
+        self.dp.power_up(POWER_UP_TIMEOUT)?;
+        for index in 0..self.description.cores.len() {
+            let CoreDescription { access, cpuid, .. } = self.description.cores[index];
+            if access.targetsel.is_some() && access.targetsel != self.selected {
+                self.select(access.targetsel)?;
+                self.dp.power_up(POWER_UP_TIMEOUT)?;
+            }
+            if self.core(index)?.cpuid()? != cpuid {
+                return Err(Error::Target(OTHER_CHIP.into()));
+            }
+        }
+        Ok(())
+    }
+
     /// Lets go of a target whose attach failed part way, ignoring further errors: the
     /// target may be what failed.
     fn abandon(&mut self, reset_held: bool) {
