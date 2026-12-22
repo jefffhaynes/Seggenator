@@ -149,6 +149,29 @@ async fn a_held_reset_is_let_go_by_resume_and_run_until() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_until_does_not_stop_at_a_reset_from_before_the_call() {
+    let (_demo, server) = steady(Duration::from_secs(120));
+    let a = client(1, "agent-a", ClientKind::Agent);
+    call(&server, &a, "session.open", json!({})).await.unwrap();
+    // The reset's event reaches the event log on a task of its own, sometimes only after
+    // run_until has started, so one round would seldom catch run_until taking it.
+    for round in 0..40 {
+        call(&server, &a, "core.reset", json!({"mode": "run"}))
+            .await
+            .unwrap();
+        let r = call(
+            &server,
+            &a,
+            "core.run_until",
+            json!({"until": [{"reset": true}], "timeout_ms": 20, "on_timeout": "keep_running"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["stopped_by"], "timeout", "round {round}: {r}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_target_that_loses_power_shows_as_detached_until_it_answers_again() {
     let (demo, server) = steady(Duration::from_secs(120));
     let a = client(1, "agent-a", ClientKind::Agent);

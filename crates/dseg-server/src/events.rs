@@ -32,9 +32,22 @@ impl EventLog {
         }
     }
 
-    /// Appends an event and wakes waiters. Returns its sequence number.
+    /// Appends an event that happens now and wakes waiters. Returns its sequence number.
     pub fn push(
         &self,
+        session: Option<SessionHandle>,
+        kind: EventKind,
+        summary: impl Into<String>,
+        detail: Value,
+    ) -> u64 {
+        self.push_at(now_us(), session, kind, summary, detail)
+    }
+
+    /// Appends an event that happened at `time_us`, which is earlier than now when the
+    /// engine's events take a moment to reach this log.
+    pub fn push_at(
+        &self,
+        time_us: u64,
         session: Option<SessionHandle>,
         kind: EventKind,
         summary: impl Into<String>,
@@ -44,7 +57,7 @@ impl EventLog {
         let seq = *self.latest.borrow() + 1;
         events.push_back(Event {
             seq,
-            time_us: now_us(),
+            time_us,
             session,
             kind,
             summary: summary.into(),

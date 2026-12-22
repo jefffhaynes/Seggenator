@@ -89,7 +89,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
     };
     match event.kind {
         engine::EventKind::SessionOpened { probe } => {
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Session,
                 format!("{handle} opened on probe:{probe}"),
@@ -97,7 +98,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
             );
         }
         engine::EventKind::SessionClosed => {
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Session,
                 format!("{handle} closed"),
@@ -138,7 +140,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
                     format!("core {} halted{place}: {reason_api}", core.0),
                 ),
             };
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 kind,
                 summary.clone(),
@@ -164,7 +167,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
             if let Some(ses) = &ses {
                 ses.resumed(Some(core));
             }
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Resume,
                 format!("core {} resumed", core.0),
@@ -183,7 +187,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
                 Some(engine::ResetKind::Hold) => "the target is held in reset".to_owned(),
                 None => "the target reset itself".to_owned(),
             };
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Reset,
                 summary.clone(),
@@ -197,7 +202,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
             let summary = "the target stopped answering: it lost power, its cable came loose, \
                            or it sleeps too deeply to be debugged"
                 .to_owned();
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Power,
                 summary.clone(),
@@ -207,7 +213,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
         }
         engine::EventKind::ContactRestored => {
             let summary = "the target answers again".to_owned();
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Power,
                 summary.clone(),
@@ -220,7 +227,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
                 "target voltage is now {:.2} V",
                 f32::from(millivolts) / 1000.0
             );
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::Power,
                 summary.clone(),
@@ -230,7 +238,8 @@ async fn handle(shared: &Shared, event: engine::Event) {
         }
         engine::EventKind::ProbeLost { message } => {
             let summary = format!("the probe of {handle} stopped answering: {message}");
-            shared.events.push(
+            shared.events.push_at(
+                event.at_us,
                 Some(handle),
                 EventKind::ProbeDetached,
                 summary.clone(),
