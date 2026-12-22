@@ -48,7 +48,7 @@ export function TopBar() {
   const theme = useTheme();
   return (
     <header className="topbar">
-      <div className="brand" title="dbg">
+      <div className="brand" title="dseg">
         <Logo />
       </div>
       <SessionSwitcher />

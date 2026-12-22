@@ -1,6 +1,6 @@
 # STM32N6570-DK bench
 
-A first hardware run of `dbg` without probe-hs: the STM32N6570-DK's on-board STLINK-V3EC
+A first hardware run of `dseg` without probe-hs: the STM32N6570-DK's on-board STLINK-V3EC
 is the probe, and a small firmware image (`firmware/`) runs from SRAM and talks over RTT.
 Nothing is written to flash or fuses, and the chip is never reset.
 
@@ -24,7 +24,7 @@ From the repository root, in PowerShell:
 .\bench\stm32n6\bench.ps1
 ```
 
-It builds `dbg` and the firmware, starts a private `dbg daemon`, runs the checks, and
+It builds `dseg` and the firmware, starts a private `dseg daemon`, runs the checks, and
 prints a table of results. The firmware needs the `thumbv8m.main-none-eabihf` target,
 which `rust-toolchain.toml` installs. `-SkipBuild` reuses earlier builds, `-SpeedKhz`
 sets the SWD clock (8000 by default), `-Probe` picks the probe (an ST-LINK when several
@@ -50,7 +50,7 @@ Each run writes `logs/bench-<time>.log` (every call and answer), `logs/bench-<ti
 | RTT lines arrive, and a line comes back echoed | RTT up and down channels through the daemon |
 | A breakpoint in the running loop | FPB revision 2 on the M55 |
 | The session closes and leaves the firmware running | Detach without a reset |
-| `dbg rtt` and `dbg rtt send` | The standalone RTT tools on the same board |
+| `dseg rtt` and `dseg rtt send` | The standalone RTT tools on the same board |
 
 ## The firmware
 
@@ -63,8 +63,8 @@ lines received on down channel 0 as `echo: <line>`, and keeps `BENCH_COUNTER` ri
 
 ## GDB and VS Code
 
-Two more scripts test `dbg gdb` on the same board, after `bench.ps1` has built everything.
-Each starts a private daemon and `dbg gdb`, attaches without a reset, and leaves the bench
+Two more scripts test `dseg gdb` on the same board, after `bench.ps1` has built everything.
+Each starts a private daemon and `dseg gdb`, attaches without a reset, and leaves the bench
 firmware running at the end. Both need arm-none-eabi-gdb; give its full path with `-Gdb`
 when an older one comes first on PATH.
 
@@ -103,6 +103,6 @@ It checks that the launch stops at `main`, watches, the variables view and memor
 a line breakpoint, pause and continue, step over, Cortex-Debug's reset button and stopping
 the session, and logs every debug adapter message to `logs/vscode-<time>.log`. On the DK
 with VS Code 1.151.1, Cortex-Debug 1.12.1 and GDB 13.2, all eight checks pass. Stopping
-the session drops GDB's connection rather than detaching, and `dbg gdb` then lets the core
+the session drops GDB's connection rather than detaching, and `dseg gdb` then lets the core
 run as a detach would; the last check makes sure the firmware runs afterwards without
 anything resuming it.

@@ -4,7 +4,7 @@
 //! Tasks, all on one executor:
 //!
 //! * `usb_task` runs the USB device (see [`usb`]).
-//! * `dap_task` answers CMSIS-DAP commands; `native_task` answers `dbg-proto` frames. Both
+//! * `dap_task` answers CMSIS-DAP commands; `native_task` answers `dseg-proto` frames. Both
 //!   drive the target through the same [`probe::Probe`], behind one mutex, so commands from
 //!   the two interfaces never interleave mid-transfer.
 //! * `trace_task` streams captured SWO to the CMSIS-DAP trace endpoint.

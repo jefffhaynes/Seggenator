@@ -22,9 +22,9 @@ export type View = "console" | "debug" | "flash" | "probes" | "activity";
 
 export const VIEWS: readonly View[] = ["console", "debug", "flash", "probes", "activity"];
 
-/** The view to open with: the one the launch URL names (`dbg app --view`), else the last one. */
+/** The view to open with: the one the launch URL names (`dseg app --view`), else the last one. */
 function firstView(): View {
-  const asked = launchParams().get("view") ?? localStorage.getItem("dbg-view");
+  const asked = launchParams().get("view") ?? localStorage.getItem("dseg-view");
   return VIEWS.find((v) => v === asked) ?? "console";
 }
 
@@ -69,7 +69,7 @@ export const useApp = create<AppStore>((set) => ({
   methods: new Set(),
   toasts: [],
   setView(view) {
-    localStorage.setItem("dbg-view", view);
+    localStorage.setItem("dseg-view", view);
     set({ view });
   },
   toast(t) {
@@ -178,9 +178,9 @@ async function bootstrap() {
       probesLoaded: true,
       methods: new Set(described?.methods.map((m) => m.name) ?? []),
     });
-    const remembered = localStorage.getItem("dbg-session");
+    const remembered = localStorage.getItem("dseg-session");
     let session = sessions.find((s) => s.session === remembered)?.session ?? sessions[0]?.session;
-    if (!session && probes.length === 1 && localStorage.getItem("dbg-auto-open") !== "off") {
+    if (!session && probes.length === 1 && localStorage.getItem("dseg-auto-open") !== "off") {
       // Opening is non-invasive: the core keeps running.
       const opened = await api("session.open", { probe: probes[0].probe });
       session = opened.session;
@@ -203,7 +203,7 @@ export async function refreshProbes() {
 }
 
 export async function selectSession(session: string | undefined) {
-  if (session) localStorage.setItem("dbg-session", session);
+  if (session) localStorage.setItem("dseg-session", session);
   useApp.setState({ session, status: undefined, chip: undefined, state: undefined });
   if (!session) return;
   await refreshStatus();

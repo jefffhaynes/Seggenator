@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  dbg.app: opens the debugger's app. Its executable is dbg-app, which runs the dbg beside it
-  as `dbg app`; the app's window is a Chrome, Edge or Chromium window in app mode, or a tab
+  dseg.app: opens the debugger's app. Its executable is dseg-app, which runs the dseg beside it
+  as `dseg app`; the app's window is a Chrome, Edge or Chromium window in app mode, or a tab
   of the default browser, so this bundle has no window or Dock icon of its own
   (LSUIElement). packaging/macos/package.sh fills in @VERSION@.
 -->
@@ -11,17 +11,17 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>dbg</string>
+  <string>dseg</string>
   <key>CFBundleExecutable</key>
-  <string>dbg-app</string>
+  <string>dseg-app</string>
   <key>CFBundleIconFile</key>
-  <string>dbg</string>
+  <string>dseg</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.jefffhaynes.dbg</string>
+  <string>io.github.jefffhaynes.dseg</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>dbg</string>
+  <string>dseg</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

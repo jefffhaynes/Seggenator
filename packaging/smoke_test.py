@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Smoke test for a built or installed dbg: starts each of its servers and talks to it.
+"""Smoke test for a built or installed dseg: starts each of its servers and talks to it.
 
-    python3 packaging/smoke_test.py PATH_TO_DBG
+    python3 packaging/smoke_test.py PATH_TO_DSEG
 
 Checks that:
-  - dbg runs and reports its version;
-  - `dbg app` serves the app's front end that was built into it;
-  - `dbg call` starts a debug server (`dbg daemon`) when none is running, and answers
+  - dseg runs and reports its version;
+  - `dseg app` serves the app's front end that was built into it;
+  - `dseg call` starts a debug server (`dseg daemon`) when none is running, and answers
     through it;
-  - `dbg mcp` answers an MCP client's initialize and tools/list requests;
-  - `dbg gdb` answers GDB's first packet on a TCP port.
+  - `dseg mcp` answers an MCP client's initialize and tools/list requests;
+  - `dseg gdb` answers GDB's first packet on a TCP port.
 
-Every debug server it starts listens on an endpoint of the test's own, so a dbg already
+Every debug server it starts listens on an endpoint of the test's own, so a dseg already
 running is left alone, and all but the first one runs a simulated board with USB off, so
 no hardware is needed. The release workflow runs it on each package after installing it.
 Exits with status 1 at the first failure.
@@ -67,10 +67,10 @@ def wait_for(predicate, what, timeout=TIMEOUT):
 
 def private_endpoint(name):
     if os.name == "nt":
-        return f"dbg-smoke-{name}-{os.getpid()}"
-    folder = tempfile.mkdtemp(prefix="dbg-smoke-")
+        return f"dseg-smoke-{name}-{os.getpid()}"
+    folder = tempfile.mkdtemp(prefix="dseg-smoke-")
     atexit.register(shutil.rmtree, folder, ignore_errors=True)
-    return os.path.join(folder, "dbgd.sock")
+    return os.path.join(folder, "dsegd.sock")
 
 
 def stop(process):
@@ -83,7 +83,7 @@ def stop(process):
 
 
 def stop_daemons_on(endpoint):
-    """Stops debug servers that dbg started by itself on `endpoint`, found by command line."""
+    """Stops debug servers that dseg started by itself on `endpoint`, found by command line."""
     if os.name == "nt":
         script = (
             "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "
@@ -97,14 +97,14 @@ def stop_daemons_on(endpoint):
             print(f"note: pkill is not installed; stop the debug server on {endpoint} by hand")
 
 
-def run(dbg, *args, env=None):
-    """Runs dbg to the end of its output and returns the result.
+def run(dseg, *args, env=None):
+    """Runs dseg to the end of its output and returns the result.
 
     Fails rather than waits when the output stays open: subprocess.run would wait forever on
-    Windows after a timeout, for the end of output that a program dbg started still holds.
+    Windows after a timeout, for the end of output that a program dseg started still holds.
     """
     process = subprocess.Popen(
-        [dbg, *args],
+        [dseg, *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -118,23 +118,23 @@ def run(dbg, *args, env=None):
         process.kill()
         if exited:
             fail(
-                f"dbg {' '.join(args)} exited, but its output was still open {TIMEOUT:.0f} s"
+                f"dseg {' '.join(args)} exited, but its output was still open {TIMEOUT:.0f} s"
                 " later: a program it started holds on to it"
             )
-        fail(f"dbg {' '.join(args)} did not finish in {TIMEOUT:.0f} s")
+        fail(f"dseg {' '.join(args)} did not finish in {TIMEOUT:.0f} s")
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
-def check_version(dbg):
-    result = run(dbg, "--version")
-    if result.returncode != 0 or not result.stdout.startswith("dbg "):
-        fail(f"dbg --version: {result.stdout!r} {result.stderr!r}")
+def check_version(dseg):
+    result = run(dseg, "--version")
+    if result.returncode != 0 or not result.stdout.startswith("dseg "):
+        fail(f"dseg --version: {result.stdout!r} {result.stderr!r}")
     ok(result.stdout.strip())
 
 
-def check_app(dbg):
+def check_app(dseg):
     process = subprocess.Popen(
-        [dbg, "app", "--sim", "--no-open", "--port", "0"],
+        [dseg, "app", "--sim", "--no-open", "--port", "0"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -150,38 +150,38 @@ def check_app(dbg):
             except queue.Empty:
                 continue
             if line is None:
-                fail("dbg app exited before serving the app")
+                fail("dseg app exited before serving the app")
             if "http://127.0.0.1:" in line:
                 url = line[line.index("http://") :].split("#")[0]
         if url is None:
-            fail("dbg app printed no address")
+            fail("dseg app printed no address")
         with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
             page = response.read().decode("utf-8", "replace")
-        if "<title>dbg</title>" not in page or "not in this build" in page:
-            fail(f"dbg app at {url} does not serve the built front end")
-        ok(f"dbg app serves the front end at {url}")
+        if "<title>dseg</title>" not in page or "not in this build" in page:
+            fail(f"dseg app at {url} does not serve the built front end")
+        ok(f"dseg app serves the front end at {url}")
     finally:
         stop(process)
 
 
-def check_call_starts_a_daemon(dbg):
+def check_call_starts_a_daemon(dseg):
     endpoint = private_endpoint("call")
-    env = dict(os.environ, DBG_ENDPOINT=endpoint)
+    env = dict(os.environ, DSEG_ENDPOINT=endpoint)
     try:
-        result = run(dbg, "call", "probe.list", "--json", env=env)
+        result = run(dseg, "call", "probe.list", "--json", env=env)
         if result.returncode != 0:
-            fail(f"dbg call probe.list: {result.stdout} {result.stderr}")
+            fail(f"dseg call probe.list: {result.stdout} {result.stderr}")
         answer = json.loads(result.stdout)
         if "probes" not in json.dumps(answer):
-            fail(f"dbg call probe.list answered {result.stdout!r}")
-        ok("dbg call started a debug server and listed probes through it")
+            fail(f"dseg call probe.list answered {result.stdout!r}")
+        ok("dseg call started a debug server and listed probes through it")
     finally:
         stop_daemons_on(endpoint)
 
 
-def check_mcp(dbg, env):
+def check_mcp(dseg, env):
     process = subprocess.Popen(
-        [dbg, "mcp", "--no-start"],
+        [dseg, "mcp", "--no-start"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -203,13 +203,13 @@ def check_mcp(dbg, env):
                 except queue.Empty:
                     continue
                 if line is None:
-                    fail("dbg mcp exited")
+                    fail("dseg mcp exited")
                 message = json.loads(line)
                 if message.get("id") == id_:
                     if "error" in message:
-                        fail(f"dbg mcp: {message['error']}")
+                        fail(f"dseg mcp: {message['error']}")
                     return message["result"]
-            fail("dbg mcp did not answer")
+            fail("dseg mcp did not answer")
 
         request(
             {
@@ -228,8 +228,8 @@ def check_mcp(dbg, env):
         request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = answer(2).get("tools", [])
         if not tools:
-            fail("dbg mcp offers no tools")
-        ok(f"dbg mcp ({server.get('name')}) offers {len(tools)} tools")
+            fail("dseg mcp offers no tools")
+        ok(f"dseg mcp ({server.get('name')}) offers {len(tools)} tools")
     finally:
         process.stdin.close()
         stop(process)
@@ -240,12 +240,12 @@ def gdb_packet(payload):
     return f"${payload}#{checksum:02x}".encode()
 
 
-def check_gdb(dbg, env):
+def check_gdb(dseg, env):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     process = subprocess.Popen(
-        [dbg, "gdb", "--port", str(port), "--no-start", "--as", "app"],
+        [dseg, "gdb", "--port", str(port), "--no-start", "--as", "app"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -257,13 +257,13 @@ def check_gdb(dbg, env):
 
         def connected():
             if process.poll() is not None:
-                fail(f"dbg gdb exited with status {process.returncode}")
+                fail(f"dseg gdb exited with status {process.returncode}")
             try:
                 return socket.create_connection(("127.0.0.1", port), timeout=1)
             except OSError:
                 return None
 
-        conn = wait_for(connected, f"dbg gdb on port {port}")
+        conn = wait_for(connected, f"dseg gdb on port {port}")
         with conn:
             conn.settimeout(TIMEOUT)
             conn.sendall(gdb_packet("qSupported:multiprocess+;swbreak+;hwbreak+"))
@@ -275,9 +275,9 @@ def check_gdb(dbg, env):
                 reply += chunk
             conn.sendall(b"+")
             if b"PacketSize" not in reply:
-                fail(f"dbg gdb answered qSupported with {reply!r}")
+                fail(f"dseg gdb answered qSupported with {reply!r}")
             conn.sendall(gdb_packet("D"))
-        ok(f"dbg gdb answered GDB on port {port}")
+        ok(f"dseg gdb answered GDB on port {port}")
     finally:
         stop(process)
 
@@ -286,15 +286,15 @@ def main():
     if len(sys.argv) != 2:
         print(__doc__)
         sys.exit(2)
-    dbg = sys.argv[1]
-    check_version(dbg)
-    check_app(dbg)
-    check_call_starts_a_daemon(dbg)
+    dseg = sys.argv[1]
+    check_version(dseg)
+    check_app(dseg)
+    check_call_starts_a_daemon(dseg)
 
     endpoint = private_endpoint("sim")
-    env = dict(os.environ, DBG_ENDPOINT=endpoint)
+    env = dict(os.environ, DSEG_ENDPOINT=endpoint)
     daemon = subprocess.Popen(
-        [dbg, "daemon", "--sim", "--no-usb"],
+        [dseg, "daemon", "--sim", "--no-usb"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -302,12 +302,12 @@ def main():
     )
     try:
         wait_for(
-            lambda: run(dbg, "call", "api.describe", "--no-start", env=env).returncode == 0,
-            "dbg daemon --sim",
+            lambda: run(dseg, "call", "api.describe", "--no-start", env=env).returncode == 0,
+            "dseg daemon --sim",
         )
-        ok("dbg daemon --sim is answering")
-        check_mcp(dbg, env)
-        check_gdb(dbg, env)
+        ok("dseg daemon --sim is answering")
+        check_mcp(dseg, env)
+        check_gdb(dseg, env)
     finally:
         stop(daemon)
     print("All smoke tests passed.")

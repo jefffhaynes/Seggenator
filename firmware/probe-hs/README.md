@@ -78,7 +78,7 @@ Rules the code keeps (see the hardware README's firmware notes for the board sid
 
 | LED | Pin | On while |
 |---|---|---|
-| D1, blue, status | PC12 (`LED`) | the bootloader waits in DFU mode; in the application, a debugger holds a session (CMSIS-DAP's `DAP_HostStatus` "connected", which dbg and most other hosts send on connect and clear on disconnect) |
+| D1, blue, status | PC12 (`LED`) | the bootloader waits in DFU mode; in the application, a debugger holds a session (CMSIS-DAP's `DAP_HostStatus` "connected", which dseg and most other hosts send on connect and clear on disconnect) |
 | D2, green, target power | follows PB12 (`TPWR_EN`) | firmware asks for 3.3 V on VTREF (vendor command `0x80`); it shows the request, not the output, so the firmware drops `TPWR_EN` when VTREF leaves 3.0 to 3.5 V |
 
 So a probe running the application with no debugger attached shows no light; USB enumeration is the sign it runs.
@@ -120,7 +120,7 @@ bootloader enumerates as `1209:0002`):
 | Function | Notes |
 |---|---|
 | CMSIS-DAP v2 | Vendor interface with bulk OUT, IN and a trace IN endpoint, WinUSB descriptors and the standard GUID. 512-byte packets. Commands: Info, HostStatus, Connect, Disconnect, TransferConfigure, Transfer (with value match), TransferBlock, WriteABORT, Delay, ResetTarget, SWJ_Pins/Clock/Sequence, SWD_Configure/Sequence, JTAG_Sequence/Configure/IDCODE, SWO Transport/Mode/Baudrate/Control/Status/ExtendedStatus/Data, Execute/QueueCommands. Vendor commands: `0x80` target power, `0x81` voltages, `0x82` reboot into the bootloader, `0x83` SWD sampling point |
-| Native protocol | Vendor interface, string "probe-hs native", its own WinUSB GUID. Serves every `dbg-proto` command; frames up to 2 KiB |
+| Native protocol | Vendor interface, string "probe-hs native", its own WinUSB GUID. Serves every `dseg-proto` command; frames up to 2 KiB |
 | VCOM | CDC-ACM bridged to UART4, baud rate from the host's line coding |
 | DFU runtime | `dfu-util -e` (or vendor command `0x82`) restarts into the bootloader |
 
@@ -128,7 +128,7 @@ Both debug interfaces share one transfer engine (`src/probe.rs`), behind one loc
 pipeline (access-port reads over SWD, every read over JTAG) and reads `RDBUFF` after a batch's last write so a
 fault there is reported.
 
-`dbg-proto` will need commands for what only CMSIS-DAP has today: target power, SWO, VCOM settings and reboot to
+`dseg-proto` will need commands for what only CMSIS-DAP has today: target power, SWO, VCOM settings and reboot to
 update. They are left to a change in that crate.
 
 ### Bootloader (`../probe-hs-boot`)
@@ -197,6 +197,6 @@ The bootloader goes on first, through the test pads: `cargo run --release` in `.
 `wlink flash` for a WCH-LinkE. Without one, [`../pi-funprog`](../pi-funprog/) programs both images from a Raspberry
 Pi's GPIO pins.
 
-`cargo run -p dbg-core --example probe-hs-check`, from the repository root, checks a programmed board over CMSIS-DAP:
+`cargo run -p dseg-core --example probe-hs-check`, from the repository root, checks a programmed board over CMSIS-DAP:
 its identity, voltages, target power, the status LED and a `DPIDR` read.
 [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the full checklist for a new board.

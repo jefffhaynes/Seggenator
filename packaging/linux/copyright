@@ -1,14 +1,14 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: dbg (Seggenator)
-Source: https://github.com/jefffhaynes/Seggenator
+Upstream-Name: dseg
+Source: https://github.com/jefffhaynes/dseg
 
 Files: *
-Copyright: The Seggenator contributors
+Copyright: The dseg contributors
 License: MIT or Apache-2.0
- dbg is licensed under the MIT license or the Apache License, Version 2.0, at
+ dseg is licensed under the MIT license or the Apache License, Version 2.0, at
  your option. The texts are in the source repository, as LICENSE-MIT and
  LICENSE-APACHE, and the Apache License 2.0 is in
  /usr/share/common-licenses/Apache-2.0 on Debian systems.
  .
- dbg is built from third-party open-source software under licences of its own,
- listed with their texts in /usr/share/doc/dbg/THIRD-PARTY-NOTICES.txt.
+ dseg is built from third-party open-source software under licences of its own,
+ listed with their texts in /usr/share/doc/dseg/THIRD-PARTY-NOTICES.txt.

@@ -279,7 +279,7 @@ function useBytesPerRow(ref: React.RefObject<HTMLElement | null>): number {
 }
 
 export function Memory() {
-  const [target, setTarget] = useState(() => localStorage.getItem("dbg-mem") ?? "0x20000000");
+  const [target, setTarget] = useState(() => localStorage.getItem("dseg-mem") ?? "0x20000000");
   const [input, setInput] = useState(target);
   const [live, setLive] = useState(false);
   const running = !useHalted();
@@ -310,7 +310,7 @@ export function Memory() {
   const go = (t: string) => {
     setTarget(t);
     setInput(t);
-    localStorage.setItem("dbg-mem", t);
+    localStorage.setItem("dseg-mem", t);
   };
   const page = (dir: number) => go(hex32(Math.max(0, base + dir * BYTES)));
   const write = async (offset: number, text: string) => {
@@ -502,7 +502,7 @@ function WatchRow({ expression, frame, live, onRemove }: { expression: string; f
 export function Watch({ frame }: { frame: number }) {
   const [exprs, setExprs] = useState<string[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem("dbg-watch") ?? "[]");
+      return JSON.parse(localStorage.getItem("dseg-watch") ?? "[]");
     } catch {
       return [];
     }
@@ -512,7 +512,7 @@ export function Watch({ frame }: { frame: number }) {
   const halted = useHalted();
   const save = (next: string[]) => {
     setExprs(next);
-    localStorage.setItem("dbg-watch", JSON.stringify(next));
+    localStorage.setItem("dseg-watch", JSON.stringify(next));
   };
   const locals = useLoad(
     (signal) => api("core.backtrace", { max_frames: frame + 1, locals: true }, { signal, quiet: true }),

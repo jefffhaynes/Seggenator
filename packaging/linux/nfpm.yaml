@@ -1,68 +1,68 @@
-# nfpm configuration for the dbg .deb and .rpm packages. packaging/linux/package.sh runs
+# nfpm configuration for the dseg .deb and .rpm packages. packaging/linux/package.sh runs
 # nfpm with these environment variables set:
 #   VERSION    the release version, such as 0.1.0
 #   ARCH       the architecture in Go's names: amd64 or arm64
-#   BIN_DIR    the folder holding the built dbg and dbg-app
+#   BIN_DIR    the folder holding the built dseg and dseg-app
 #   GLIBC_MIN  the newest glibc symbol version the binaries need, such as 2.34
 # Paths are relative to the repository root, where package.sh runs nfpm.
-name: dbg
+name: dseg
 arch: ${ARCH}
 platform: linux
 version: ${VERSION}
 section: devel
 priority: optional
-maintainer: Seggenator <https://github.com/jefffhaynes/Seggenator>
-vendor: Seggenator
-homepage: https://github.com/jefffhaynes/Seggenator
+maintainer: dseg <https://github.com/jefffhaynes/dseg>
+vendor: dseg
+homepage: https://github.com/jefffhaynes/dseg
 license: MIT OR Apache-2.0
 description: |-
   Open debug probe tools for microcontrollers
-  dbg flashes and debugs Arm Cortex-M chips through CMSIS-DAP, ST-LINK and J-Link
+  dseg flashes and debugs Arm Cortex-M chips through CMSIS-DAP, ST-LINK and J-Link
   probes, and shows their RTT logs. A debug server shares each target between a desktop
   app, the command line, GDB and IDEs, and AI agents over MCP.
 
 contents:
-  - src: ${BIN_DIR}/dbg
-    dst: /usr/bin/dbg
+  - src: ${BIN_DIR}/dseg
+    dst: /usr/bin/dseg
     expand: true
     file_info:
       mode: 0755
-  - src: ${BIN_DIR}/dbg-app
-    dst: /usr/bin/dbg-app
+  - src: ${BIN_DIR}/dseg-app
+    dst: /usr/bin/dseg-app
     expand: true
     file_info:
       mode: 0755
-  - src: packaging/linux/60-dbg.rules
-    dst: /usr/lib/udev/rules.d/60-dbg.rules
+  - src: packaging/linux/60-dseg.rules
+    dst: /usr/lib/udev/rules.d/60-dseg.rules
     file_info:
       mode: 0644
-  - src: packaging/linux/dbg.desktop
-    dst: /usr/share/applications/dbg.desktop
+  - src: packaging/linux/dseg.desktop
+    dst: /usr/share/applications/dseg.desktop
     file_info:
       mode: 0644
   - src: app/public/icon.svg
-    dst: /usr/share/icons/hicolor/scalable/apps/dbg.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/dseg.svg
     file_info:
       mode: 0644
   - src: LICENSE-MIT
-    dst: /usr/share/licenses/dbg/LICENSE-MIT
+    dst: /usr/share/licenses/dseg/LICENSE-MIT
     type: license
     packager: rpm
   - src: LICENSE-APACHE
-    dst: /usr/share/licenses/dbg/LICENSE-APACHE
+    dst: /usr/share/licenses/dseg/LICENSE-APACHE
     type: license
     packager: rpm
   - src: target/notices/THIRD-PARTY-NOTICES.txt
-    dst: /usr/share/licenses/dbg/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/licenses/dseg/THIRD-PARTY-NOTICES.txt
     type: license
     packager: rpm
   - src: packaging/linux/copyright
-    dst: /usr/share/doc/dbg/copyright
+    dst: /usr/share/doc/dseg/copyright
     packager: deb
     file_info:
       mode: 0644
   - src: target/notices/THIRD-PARTY-NOTICES.txt
-    dst: /usr/share/doc/dbg/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/dseg/THIRD-PARTY-NOTICES.txt
     packager: deb
     file_info:
       mode: 0644
@@ -81,7 +81,7 @@ overrides:
 
 deb:
   fields:
-    Bugs: https://github.com/jefffhaynes/Seggenator/issues
+    Bugs: https://github.com/jefffhaynes/dseg/issues
 
 rpm:
   # The postinstall script makes the plugdev group with groupadd.

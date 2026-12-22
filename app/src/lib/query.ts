@@ -1,5 +1,5 @@
 // The RTT query language, evaluated in the app over the lines it holds, so filtering a live
-// console is instant. It follows the syntax of the server's rtt.query (the dbg_rtt::query
+// console is instant. It follows the syntax of the server's rtt.query (the dseg_rtt::query
 // module): terms separated by spaces must all match, `-` or `!` negates a term, and `or`
 // (or `|`) between two terms matches either.
 //

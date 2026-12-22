@@ -17,7 +17,7 @@ test = false
 bench = false
 
 [dependencies]
-dbg-proto = { path = "../../crates/dbg-proto" }
+dseg-proto = { path = "../../crates/dseg-proto" }
 
 ch32-hal = { git = "https://github.com/ch32-rs/ch32-hal", rev = "5bf44fe1ddbe653b28d6b40e231182de283be25b", default-features = false, features = [
     "ch32v305gbu6",

@@ -6,7 +6,7 @@ import { RpcError } from "../../api/rpc";
 import { send } from "../../store/rtt";
 import { Segmented } from "../../ui";
 
-const HISTORY_KEY = "dbg-send-history";
+const HISTORY_KEY = "dseg-send-history";
 
 function loadHistory(): string[] {
   try {

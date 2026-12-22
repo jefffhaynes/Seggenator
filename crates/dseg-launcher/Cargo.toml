@@ -1,0 +1,15 @@
+[package]
+name = "dseg-launcher"
+description = "Opens the debugger's app from a desktop shortcut or app bundle, without a console window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dseg-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true

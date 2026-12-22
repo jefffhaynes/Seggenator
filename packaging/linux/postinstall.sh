@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs after the dbg package is installed or upgraded.
+# Runs after the dseg package is installed or upgraded.
 #
 # Its udev rules give debug probes to the plugdev group, for people working over SSH or on
 # machines without a desktop. Debian, Ubuntu and Raspberry Pi OS have that group; Fedora,

@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Bench-tests dbg on an STM32N6570-DK through the board's own STLINK-V3EC, or through
+Bench-tests dseg on an STM32N6570-DK through the board's own STLINK-V3EC, or through
 another probe named with -Probe, such as probe-hs.
 
 .DESCRIPTION
-Builds dbg and the bench firmware (firmware/), starts a private dbg daemon, and runs
+Builds dseg and the bench firmware (firmware/), starts a private dseg daemon, and runs
 these checks against the board, printing a table of results at the end:
 
   1. The ST-LINK is listed.
@@ -16,7 +16,7 @@ these checks against the board, printing a table of results at the end:
   6. The firmware runs: BENCH_MAGIC reads by symbol and BENCH_COUNTER rises.
   7. RTT lines arrive, and a line sent on the down channel comes back echoed.
   8. A breakpoint in the running loop halts the core there.
-  9. The session closes, and the `dbg rtt` viewer and `dbg rtt send` work on their own.
+  9. The session closes, and the `dseg rtt` viewer and `dseg rtt send` work on their own.
 
 Nothing goes to flash or fuses, and the chip is never reset: on the STM32N6 a reset closes
 debug access until the board is power-cycled.
@@ -32,7 +32,7 @@ Everything the script runs and every answer goes to logs/bench-<time>.log next t
 script, and a JSON copy of the results table to logs/bench-<time>.json.
 
 .PARAMETER Probe
-The probe to use: its probe id from `dbg call probe.list` or its serial number. A probe
+The probe to use: its probe id from `dseg call probe.list` or its serial number. A probe
 named here is used whatever its kind, so probe-hs (listed as a CMSIS-DAP probe) works
 too. Left out, the only ST-LINK plugged in.
 
@@ -40,7 +40,7 @@ too. Left out, the only ST-LINK plugged in.
 SWD clock in kHz. The probe picks the fastest clock it offers at or below this.
 
 .PARAMETER SkipBuild
-Use the dbg and firmware builds already in place.
+Use the dseg and firmware builds already in place.
 
 .PARAMETER Simulate
 Run against a simulated STM32N6 instead of the board, to try the script without
@@ -62,8 +62,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Pipe JSON to dbg as UTF-8 without a byte order mark. Windows PowerShell adds one when
-# the console's code page is UTF-8 (dbg also skips it).
+# Pipe JSON to dseg as UTF-8 without a byte order mark. Windows PowerShell adds one when
+# the console's code page is UTF-8 (dseg also skips it).
 $OutputEncoding = New-Object System.Text.UTF8Encoding $false
 try { [Console]::InputEncoding = $OutputEncoding } catch { }
 
@@ -71,7 +71,7 @@ $here = $PSScriptRoot
 $repo = [IO.Path]::GetFullPath([IO.Path]::Combine($here, '..', '..'))
 $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $exe = if ($onWindows) { '.exe' } else { '' }
-$dbg = [IO.Path]::Combine($repo, 'target', 'release', "dbg$exe")
+$dseg = [IO.Path]::Combine($repo, 'target', 'release', "dseg$exe")
 $firmwareDir = [IO.Path]::Combine($here, 'firmware')
 $elf = [IO.Path]::Combine($firmwareDir, 'target', 'thumbv8m.main-none-eabihf', 'release', 'n6-rtt-bench')
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -106,20 +106,20 @@ function Hex([long]$Value) {
 
 # Calls one API method through the daemon and returns the answer. An answer with an error
 # throws, with the server's message and hint.
-function Invoke-Dbg([string]$Method, [hashtable]$Params = @{}) {
+function Invoke-Dseg([string]$Method, [hashtable]$Params = @{}) {
     $body = ConvertTo-Json -InputObject $Params -Compress -Depth 10
     $shown = if ($body.Length -gt 300) { $body.Substring(0, 300) + '...' } else { $body }
     Write-Log ">> $Method $shown"
-    $lines = $body | & $dbg call $Method - --json --as agent
+    $lines = $body | & $dseg call $Method - --json --as agent
     $code = $LASTEXITCODE
     $text = ($lines | Out-String).Trim()
-    if (-not $text) { throw "dbg call $Method printed nothing (exit $code); its error is above" }
+    if (-not $text) { throw "dseg call $Method printed nothing (exit $code); its error is above" }
     $logged = if ($text.Length -gt 4000) { $text.Substring(0, 4000) + "`n..." } else { $text }
     Write-Log "<< (exit $code) $logged"
     try {
         $answer = $text | ConvertFrom-Json
     } catch {
-        throw "dbg call $Method printed no JSON (exit $code): $text"
+        throw "dseg call $Method printed no JSON (exit $code): $text"
     }
     if ($answer.PSObject.Properties.Name -contains 'error') {
         $e = $answer.error
@@ -164,7 +164,7 @@ function Wait-RttLine([string]$Pattern, [int]$TimeoutMs, [ref]$Cursor) {
     while ((Get-Date) -lt $deadline) {
         $params = @{ wait_ms = 1000; max_lines = 200 }
         if ($null -ne $Cursor.Value) { $params.cursor = $Cursor.Value }
-        $answer = Invoke-Dbg 'rtt.read' $params
+        $answer = Invoke-Dseg 'rtt.read' $params
         if ($answer.PSObject.Properties.Name -contains 'next_cursor') { $Cursor.Value = $answer.next_cursor }
         foreach ($line in @($answer.lines)) {
             if ($null -eq $line) { continue }
@@ -177,14 +177,14 @@ function Wait-RttLine([string]$Pattern, [int]$TimeoutMs, [ref]$Cursor) {
 }
 
 function Get-Register([string]$Name) {
-    $answer = Invoke-Dbg 'core.registers' @{ names = @($Name) }
+    $answer = Invoke-Dseg 'core.registers' @{ names = @($Name) }
     [Convert]::ToInt64(([string]$answer.registers[0].value).Substring(2), 16)
 }
 
 function Wait-Run([string]$Want, [int]$TimeoutMs) {
     $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
     do {
-        $status = Invoke-Dbg 'session.status'
+        $status = Invoke-Dseg 'session.status'
         if ($status.state.run -eq $Want) { return $status }
         Start-Sleep -Milliseconds 100
     } while ((Get-Date) -lt $deadline)
@@ -197,11 +197,11 @@ Write-Host "Log: $log"
 
 # Build.
 if (-not $SkipBuild) {
-    Write-Step 'Building dbg (release)'
+    Write-Step 'Building dseg (release)'
     Push-Location $repo
     try {
-        & cargo build --release -p dbg-cli
-        if ($LASTEXITCODE -ne 0) { throw 'building dbg failed' }
+        & cargo build --release -p dseg-cli
+        if ($LASTEXITCODE -ne 0) { throw 'building dseg failed' }
     } finally { Pop-Location }
     Write-Step 'Building the bench firmware'
     Push-Location $firmwareDir
@@ -210,7 +210,7 @@ if (-not $SkipBuild) {
         if ($LASTEXITCODE -ne 0) { throw 'building the bench firmware failed' }
     } finally { Pop-Location }
 }
-foreach ($file in @($dbg, $elf)) {
+foreach ($file in @($dseg, $elf)) {
     if (-not (Test-Path $file)) { throw "$file is missing: run without -SkipBuild" }
 }
 $commit = & {
@@ -221,13 +221,13 @@ $commit = & {
 Write-Log "commit $commit"
 
 # A daemon of our own, so an older one left running cannot answer.
-$endpoint = if ($onWindows) { "dbg-bench-n6-$PID" } else { [IO.Path]::Combine([IO.Path]::GetTempPath(), "dbg-bench-n6-$PID.sock") }
-$env:DBG_ENDPOINT = $endpoint
+$endpoint = if ($onWindows) { "dseg-bench-n6-$PID" } else { [IO.Path]::Combine([IO.Path]::GetTempPath(), "dseg-bench-n6-$PID.sock") }
+$env:DSEG_ENDPOINT = $endpoint
 $daemonArgs = @('daemon', '--endpoint', $endpoint, '--journal', $journal)
 if ($Simulate) { $daemonArgs += @('--sim', 'stm32n6', '--no-usb') }
 $daemonOut = [IO.Path]::Combine($logDir, "daemon-$stamp.out")
 $daemonErr = [IO.Path]::Combine($logDir, "daemon-$stamp.err")
-$daemon = Start-Process -FilePath $dbg -ArgumentList $daemonArgs -PassThru `
+$daemon = Start-Process -FilePath $dseg -ArgumentList $daemonArgs -PassThru `
     -RedirectStandardOutput $daemonOut -RedirectStandardError $daemonErr
 Start-Sleep -Milliseconds 1500
 Write-Log "daemon pid $($daemon.Id) on $endpoint"
@@ -241,7 +241,7 @@ try {
     $anyKind = $Probe -and -not $Simulate
     $listStep = if ($anyKind) { 'The probe is listed' } else { 'The ST-LINK is listed' }
     $listed = Test-Step $listStep {
-        $answer = Invoke-Dbg 'probe.list'
+        $answer = Invoke-Dseg 'probe.list'
         $wanted = if ($Simulate) { 'simulator' } else { 'st-link' }
         $candidates = @($answer.probes | Where-Object { $anyKind -or $_.kind -eq $wanted })
         if ($Probe) {
@@ -261,7 +261,7 @@ try {
 
     $opened = Test-Step 'A session opens and finds an STM32N6' {
         # With the ELF, RTT finds its control block by symbol instead of searching RAM.
-        $answer = Invoke-Dbg 'session.open' @{ probe = $probeId; speed_khz = $SpeedKhz; connect = 'attach'; image = $elf }
+        $answer = Invoke-Dseg 'session.open' @{ probe = $probeId; speed_khz = $SpeedKhz; connect = 'attach'; image = $elf }
         $script:session = $answer.session
         Assert ($answer.chip.name -eq 'STM32N6') "the chip was identified as $($answer.chip.name)"
         Assert ([string]$answer.chip.core -match 'M55') "the core is $($answer.chip.core), not a Cortex-M55"
@@ -270,7 +270,7 @@ try {
     if (-not $opened) { throw 'no session' }
 
     Test-Step 'chip.info describes the N6' {
-        $info = Invoke-Dbg 'chip.info'
+        $info = Invoke-Dseg 'chip.info'
         $core = $info.cores[0]
         Assert ([bool]$core.trustzone) 'TrustZone is not reported on the Cortex-M55'
         $ram = @($info.memory | Where-Object { $_.name -eq 'AXISRAM2' })
@@ -282,11 +282,11 @@ try {
         $bytes = New-Object byte[] 4096
         for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [byte](($i * 7 + ($i -shr 8)) -band 0xFF) }
         $hex = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
-        Invoke-Dbg 'mem.write' @{ address = (Hex $scratch); hex = $hex } | Out-Null
+        Invoke-Dseg 'mem.write' @{ address = (Hex $scratch); hex = $hex } | Out-Null
         # mem.read answers at most 1 KiB inline.
         $got = ''
         for ($at = 0; $at -lt $bytes.Length; $at += 1024) {
-            $back = Invoke-Dbg 'mem.read' @{ address = (Hex ($scratch + $at)); length = 1024; format = 'hex' }
+            $back = Invoke-Dseg 'mem.read' @{ address = (Hex ($scratch + $at)); length = 1024; format = 'hex' }
             $got += ([string]$back.data) -replace '\s', ''
         }
         if ($got -ne $hex) {
@@ -305,10 +305,10 @@ try {
         $bin = [IO.Path]::Combine($logDir, "throughput-$stamp.bin")
         [IO.File]::WriteAllBytes($bin, $bytes)
         try {
-            $answer = Invoke-Dbg 'flash.program' @{ image = $bin; base_address = (Hex $scratch); then = 'halt'; verify = $true; wait_ms = 60000 }
+            $answer = Invoke-Dseg 'flash.program' @{ image = $bin; base_address = (Hex $scratch); then = 'halt'; verify = $true; wait_ms = 60000 }
         } finally {
             Remove-Item $bin -ErrorAction SilentlyContinue
-            Invoke-Dbg 'core.resume' | Out-Null
+            Invoke-Dseg 'core.resume' | Out-Null
         }
         Assert ($answer.verified -eq $true) "the 64 KiB did not verify: $($answer.summary)"
         $ms = [Math]::Max(1, [long]$answer.duration_ms)
@@ -316,14 +316,14 @@ try {
     } | Out-Null
 
     Test-Step 'Halt, registers, one instruction step, resume' {
-        $halt = Invoke-Dbg 'core.halt'
+        $halt = Invoke-Dseg 'core.halt'
         Assert ($halt.state.run -eq 'halted') "the core is $($halt.state.run) after core.halt"
-        $regs = Invoke-Dbg 'core.registers' @{ names = @('pc', 'sp', 'msp', 'xpsr', 'control') }
+        $regs = Invoke-Dseg 'core.registers' @{ names = @('pc', 'sp', 'msp', 'xpsr', 'control') }
         $text = ($regs.registers | ForEach-Object { "$($_.name)=$($_.value)" }) -join ' '
-        $step = Invoke-Dbg 'core.step' @{ mode = 'instruction' }
+        $step = Invoke-Dseg 'core.step' @{ mode = 'instruction' }
         Assert ($step.state.run -eq 'halted') "the core is $($step.state.run) after core.step"
         $after = $step.state.pc.address
-        $resume = Invoke-Dbg 'core.resume'
+        $resume = Invoke-Dseg 'core.resume'
         Assert ($resume.state.run -ne 'halted') 'the core did not resume'
         "$text; after a step pc=$after"
     } | Out-Null
@@ -331,10 +331,10 @@ try {
     # RTT lines from here on come from the firmware loaded next. Lines read earlier, from
     # whatever program was running before (such as an earlier run's bench firmware), stay
     # behind this cursor.
-    $cursor = (Invoke-Dbg 'rtt.read' @{ max_lines = 1 }).next_cursor
+    $cursor = (Invoke-Dseg 'rtt.read' @{ max_lines = 1 }).next_cursor
 
     $loaded = Test-Step 'The bench firmware loads into SRAM and starts' {
-        $answer = Invoke-Dbg 'flash.program' @{ image = $elf; then = 'run'; verify = $true; wait_ms = 60000 }
+        $answer = Invoke-Dseg 'flash.program' @{ image = $elf; then = 'run'; verify = $true; wait_ms = 60000 }
         Assert ([string]$answer.summary -match 'into RAM') "not loaded into RAM: $($answer.summary)"
         Assert ($answer.verified -eq $true) 'the image did not verify'
         $answer.summary
@@ -342,12 +342,12 @@ try {
 
     if ($loaded) {
         Test-Step 'The firmware runs (BENCH_MAGIC by symbol, BENCH_COUNTER rises)' {
-            $magic = Invoke-Dbg 'mem.read' @{ symbol = 'BENCH_MAGIC'; length = 4; format = 'hex' }
+            $magic = Invoke-Dseg 'mem.read' @{ symbol = 'BENCH_MAGIC'; length = 4; format = 'hex' }
             $got = ([string]$magic.data) -replace '\s', ''
             Assert ($got -eq '0fb0364e') "BENCH_MAGIC reads $got, not 0fb0364e"
-            $first = [long](Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
+            $first = [long](Invoke-Dseg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
             Start-Sleep -Milliseconds 300
-            $second = [long](Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
+            $second = [long](Invoke-Dseg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
             Assert ($second -ne $first) "BENCH_COUNTER stayed at ${first}: the core is not running the firmware"
             "BENCH_COUNTER went from $first to $second in 300 ms"
         } | Out-Null
@@ -360,26 +360,26 @@ try {
         } | Out-Null
 
         Test-Step 'A line sent on the down channel comes back' {
-            Invoke-Dbg 'rtt.send' @{ text = 'hello-n6'; newline = $true } | Out-Null
+            Invoke-Dseg 'rtt.send' @{ text = 'hello-n6'; newline = $true } | Out-Null
             $echo = Wait-RttLine 'echo: hello-n6' 10000 ([ref]$cursor)
             "'$echo'"
         } | Out-Null
 
         Test-Step 'A breakpoint in the running loop halts the core' {
-            Invoke-Dbg 'core.halt' | Out-Null
+            Invoke-Dseg 'core.halt' | Out-Null
             $pc = Get-Register 'pc'
             $location = Hex $pc
-            Invoke-Dbg 'breakpoint.set' @{ location = $location } | Out-Null
+            Invoke-Dseg 'breakpoint.set' @{ location = $location } | Out-Null
             try {
-                Invoke-Dbg 'core.resume' | Out-Null
+                Invoke-Dseg 'core.resume' | Out-Null
                 $status = Wait-Run 'halted' 3000
                 $reason = $status.state.halt_reason.kind
                 $now = Get-Register 'pc'
                 Assert ($now -eq $pc) "halted at $(Hex $now), not at the breakpoint $location"
                 "halted at $location ($reason)"
             } finally {
-                Invoke-Dbg 'breakpoint.clear' @{ all = $true } | Out-Null
-                Invoke-Dbg 'core.resume' | Out-Null
+                Invoke-Dseg 'breakpoint.clear' @{ all = $true } | Out-Null
+                Invoke-Dseg 'core.resume' | Out-Null
             }
         } | Out-Null
     } else {
@@ -389,7 +389,7 @@ try {
     }
 
     Test-Step 'The session closes and leaves the firmware running' {
-        $answer = Invoke-Dbg 'session.close' @{ session = $session }
+        $answer = Invoke-Dseg 'session.close' @{ session = $session }
         $script:session = $null
         $answer.summary
     } | Out-Null
@@ -398,7 +398,7 @@ try {
     Write-Log "stopped early: $($_.Exception.Message)"
 } finally {
     if ($session) {
-        try { Invoke-Dbg 'session.close' @{ session = $session } | Out-Null } catch { Write-Log "closing the session: $($_.Exception.Message)" }
+        try { Invoke-Dseg 'session.close' @{ session = $session } | Out-Null } catch { Write-Log "closing the session: $($_.Exception.Message)" }
     }
     Stop-Process -Id $daemon.Id -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
@@ -406,26 +406,26 @@ try {
 
 # The standalone RTT tools open the probe themselves, now that the daemon is gone.
 if ($Simulate) {
-    Skip-Step 'dbg rtt shows the tick lines' 'needs the board'
-    Skip-Step 'dbg rtt send gets its echo back' 'needs the board'
+    Skip-Step 'dseg rtt shows the tick lines' 'needs the board'
+    Skip-Step 'dseg rtt send gets its echo back' 'needs the board'
 } elseif ($serial) {
-    Test-Step 'dbg rtt shows the tick lines' {
+    Test-Step 'dseg rtt shows the tick lines' {
         # Windows PowerShell turns a native command's redirected stderr into errors.
         $ErrorActionPreference = 'Continue'
-        $output = & $dbg rtt --probe $serial --elf $elf --until '/tick=/' --duration 20s --no-record --no-color 2>&1
+        $output = & $dseg rtt --probe $serial --elf $elf --until '/tick=/' --duration 20s --no-record --no-color 2>&1
         $code = $LASTEXITCODE
         $text = ($output | Out-String).Trim()
         Write-Log $text
-        Assert ($code -eq 0) "dbg rtt exited with $code`: $text"
+        Assert ($code -eq 0) "dseg rtt exited with $code`: $text"
         ($output | Where-Object { "$_" -match 'tick=' } | Select-Object -First 1 | Out-String).Trim()
     } | Out-Null
-    Test-Step 'dbg rtt send gets its echo back' {
+    Test-Step 'dseg rtt send gets its echo back' {
         $ErrorActionPreference = 'Continue'
-        $output = & $dbg rtt send --probe $serial --elf $elf 'ping-n6' --expect '/echo: ping-n6/' --timeout 10s 2>&1
+        $output = & $dseg rtt send --probe $serial --elf $elf 'ping-n6' --expect '/echo: ping-n6/' --timeout 10s 2>&1
         $code = $LASTEXITCODE
         $text = ($output | Out-String).Trim()
         Write-Log $text
-        Assert ($code -eq 0) "dbg rtt send exited with $code`: $text"
+        Assert ($code -eq 0) "dseg rtt send exited with $code`: $text"
         $text
     } | Out-Null
 }

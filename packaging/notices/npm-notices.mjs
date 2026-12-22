@@ -1,4 +1,4 @@
-// Prints the licences of the npm packages bundled into dbg's app front end, in the format
+// Prints the licences of the npm packages bundled into dseg's app front end, in the format
 // of about.hbs. generate.sh runs it; see its header.
 //
 //   node packaging/notices/npm-notices.mjs APP_DIR

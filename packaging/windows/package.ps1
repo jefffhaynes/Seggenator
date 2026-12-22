@@ -1,4 +1,4 @@
-# Packages a Windows build of dbg as a .zip archive and an .msi installer.
+# Packages a Windows build of dseg as a .zip archive and an .msi installer.
 #
 #   packaging\windows\package.ps1 -Version 0.1.0 -Target x86_64-pc-windows-msvc -OutDir dist
 #
@@ -26,7 +26,7 @@ $arch = switch -Wildcard ($Target) {
 
 $repo = (Get-Location).Path
 $binDir = Join-Path $repo "target\$Target\release"
-foreach ($exe in 'dbg.exe', 'dbg-app.exe') {
+foreach ($exe in 'dseg.exe', 'dseg-app.exe') {
     if (-not (Test-Path (Join-Path $binDir $exe))) { throw "package.ps1: $binDir\$exe is not built" }
 }
 $notices = Join-Path $repo 'target\notices\THIRD-PARTY-NOTICES.txt'
@@ -37,11 +37,11 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $out = (Resolve-Path $OutDir).Path
 
 # The archive: the two programs, to put on the PATH by hand.
-$name = "dbg-$Version-$($arch.Name)-windows"
+$name = "dseg-$Version-$($arch.Name)-windows"
 $stage = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 $dir = Join-Path $stage $name
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Copy-Item (Join-Path $binDir 'dbg.exe'), (Join-Path $binDir 'dbg-app.exe') $dir
+Copy-Item (Join-Path $binDir 'dseg.exe'), (Join-Path $binDir 'dseg-app.exe') $dir
 Copy-Item packaging\archive-README.md (Join-Path $dir 'README.md')
 Copy-Item LICENSE-MIT (Join-Path $dir 'LICENSE-MIT.txt')
 Copy-Item LICENSE-APACHE (Join-Path $dir 'LICENSE-APACHE.txt')
@@ -56,7 +56,7 @@ Write-Host "Wrote $zip"
 # 0.2.0-rc.1 installs as 0.2.0.
 $msiVersion = ($Version -split '[-+]')[0]
 $msi = Join-Path $out "$name.msi"
-wix build packaging\windows\dbg.wxs `
+wix build packaging\windows\dseg.wxs `
     -arch $arch.Msi `
     -ext WixToolset.UI.wixext `
     -d "Version=$msiVersion" `

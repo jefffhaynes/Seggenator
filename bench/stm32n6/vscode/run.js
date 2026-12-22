@@ -1,15 +1,15 @@
-// A Cortex-Debug session against `dbg gdb`, run inside VS Code as an extension test
+// A Cortex-Debug session against `dseg gdb`, run inside VS Code as an extension test
 // (`--extensionTestsPath`): it starts the debug configuration a person would put in
 // launch.json, then presses what they would press (pause, continue, step, Cortex-Debug's
-// reset) and checks what VS Code shows. ../vscode.ps1 starts `dbg gdb` on the board first
+// reset) and checks what VS Code shows. ../vscode.ps1 starts `dseg gdb` on the board first
 // and sets these environment variables:
 //
-//   DBG_BENCH_GDB      arm-none-eabi-gdb for Cortex-Debug to run
-//   DBG_BENCH_ELF      the bench firmware's ELF file
-//   DBG_BENCH_SOURCE   the firmware's src/main.rs, for a line breakpoint
-//   DBG_BENCH_TARGET   where `dbg gdb` listens, such as localhost:3333
-//   DBG_BENCH_RESULTS  file to write the results table to, as JSON
-//   DBG_BENCH_LOG      file to append every debug adapter message to
+//   DSEG_BENCH_GDB      arm-none-eabi-gdb for Cortex-Debug to run
+//   DSEG_BENCH_ELF      the bench firmware's ELF file
+//   DSEG_BENCH_SOURCE   the firmware's src/main.rs, for a line breakpoint
+//   DSEG_BENCH_TARGET   where `dseg gdb` listens, such as localhost:3333
+//   DSEG_BENCH_RESULTS  file to write the results table to, as JSON
+//   DSEG_BENCH_LOG      file to append every debug adapter message to
 
 const vscode = require('vscode');
 const fs = require('fs');
@@ -17,7 +17,7 @@ const fs = require('fs');
 const env = process.env;
 
 function log(line) {
-  fs.appendFileSync(env.DBG_BENCH_LOG, `${new Date().toISOString()} ${line}\n`);
+  fs.appendFileSync(env.DSEG_BENCH_LOG, `${new Date().toISOString()} ${line}\n`);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -61,7 +61,7 @@ const results = [];
 // Writes the results so far, after every check, so that the table still shows the checks
 // that finished if VS Code has to be stopped part way.
 function saveResults() {
-  fs.writeFileSync(env.DBG_BENCH_RESULTS, JSON.stringify(results, null, 2));
+  fs.writeFileSync(env.DSEG_BENCH_RESULTS, JSON.stringify(results, null, 2));
 }
 
 async function check(name, body) {
@@ -167,17 +167,17 @@ exports.run = async function run() {
     const config = {
       type: 'cortex-debug',
       request: 'launch',
-      name: 'dbg gdb (STM32N6 bench)',
+      name: 'dseg gdb (STM32N6 bench)',
       servertype: 'external',
-      gdbTarget: env.DBG_BENCH_TARGET,
-      executable: env.DBG_BENCH_ELF,
-      gdbPath: env.DBG_BENCH_GDB,
+      gdbTarget: env.DSEG_BENCH_TARGET,
+      executable: env.DSEG_BENCH_ELF,
+      gdbPath: env.DSEG_BENCH_GDB,
       runToEntryPoint: 'main',
       showDevDebugOutput: 'raw',
     };
     log(`launch ${JSON.stringify(config)}`);
 
-    const launched = await check('Cortex-Debug launches through dbg gdb and stops at main', async () => {
+    const launched = await check('Cortex-Debug launches through dseg gdb and stops at main', async () => {
       const started = Date.now();
       const from = events.length;
       const ok = await vscode.debug.startDebugging(folder, config);
@@ -234,11 +234,11 @@ exports.run = async function run() {
 
       await check('A line breakpoint in the loop', async () => {
         // The line that adds one to BENCH_COUNTER.
-        const source = fs.readFileSync(env.DBG_BENCH_SOURCE, 'utf8').split(/\r?\n/);
+        const source = fs.readFileSync(env.DSEG_BENCH_SOURCE, 'utf8').split(/\r?\n/);
         const index = source.findIndex((l) => l.includes('write_volatile(addr_of_mut!(BENCH_COUNTER), c)'));
         assert(index >= 0, 'the BENCH_COUNTER line is not in main.rs');
         const bp = new vscode.SourceBreakpoint(
-          new vscode.Location(vscode.Uri.file(env.DBG_BENCH_SOURCE), new vscode.Position(index, 0)),
+          new vscode.Location(vscode.Uri.file(env.DSEG_BENCH_SOURCE), new vscode.Position(index, 0)),
         );
         vscode.debug.addBreakpoints([bp]);
         try {

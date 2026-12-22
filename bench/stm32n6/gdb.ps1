@@ -1,10 +1,10 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Bench-tests `dbg gdb` with GDB on an STM32N6570-DK through the board's own STLINK-V3EC.
+Bench-tests `dseg gdb` with GDB on an STM32N6570-DK through the board's own STLINK-V3EC.
 
 .DESCRIPTION
-Starts a private dbg daemon and `dbg gdb` on the board, then drives arm-none-eabi-gdb
+Starts a private dseg daemon and `dseg gdb` on the board, then drives arm-none-eabi-gdb
 through its machine interface (GDB/MI), the way IDEs such as VS Code with Cortex-Debug
 do, and prints a table of results at the end:
 
@@ -24,24 +24,24 @@ do, and prints a table of results at the end:
  10. GDB detaches and the firmware keeps running and printing over RTT.
 
 Only SRAM is written, never flash or fuses, and the chip is never reset. Run
-bench.ps1 first, or without -SkipBuild, so that dbg and the firmware are built.
+bench.ps1 first, or without -SkipBuild, so that dseg and the firmware are built.
 
 .PARAMETER Gdb
 arm-none-eabi-gdb to drive. Left out, the first one on PATH. Give the full path when an
 old GDB comes first on PATH; GDB 10 or later is known to work.
 
 .PARAMETER Probe
-The ST-LINK to use: its probe id from `dbg call probe.list` or its serial number. Left
+The ST-LINK to use: its probe id from `dseg call probe.list` or its serial number. Left
 out, the only ST-LINK plugged in.
 
 .PARAMETER Port
-TCP port for `dbg gdb`.
+TCP port for `dseg gdb`.
 
 .PARAMETER SpeedKhz
 SWD clock in kHz.
 
 .PARAMETER SkipBuild
-Use the dbg and firmware builds already in place.
+Use the dseg and firmware builds already in place.
 
 .PARAMETER Simulate
 Run against a simulated STM32N6 instead of the board, to try the script without
@@ -62,7 +62,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Pipe JSON to dbg as UTF-8 without a byte order mark.
+# Pipe JSON to dseg as UTF-8 without a byte order mark.
 $OutputEncoding = New-Object System.Text.UTF8Encoding $false
 try { [Console]::InputEncoding = $OutputEncoding } catch { }
 
@@ -70,7 +70,7 @@ $here = $PSScriptRoot
 $repo = [IO.Path]::GetFullPath([IO.Path]::Combine($here, '..', '..'))
 $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $exe = if ($onWindows) { '.exe' } else { '' }
-$dbg = [IO.Path]::Combine($repo, 'target', 'release', "dbg$exe")
+$dseg = [IO.Path]::Combine($repo, 'target', 'release', "dseg$exe")
 $firmwareDir = [IO.Path]::Combine($here, 'firmware')
 $elf = [IO.Path]::Combine($firmwareDir, 'target', 'thumbv8m.main-none-eabihf', 'release', 'n6-rtt-bench')
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -151,19 +151,19 @@ function Stop-Core {
 
 # Calls one API method through the daemon, as an agent, and returns the answer. An answer
 # with an error throws, with the server's message and hint.
-function Invoke-Dbg([string]$Method, [hashtable]$Params = @{}) {
+function Invoke-Dseg([string]$Method, [hashtable]$Params = @{}) {
     $body = ConvertTo-Json -InputObject $Params -Compress -Depth 10
-    Write-Log ">> dbg call $Method $body"
-    $lines = $body | & $dbg call $Method - --json --as agent
+    Write-Log ">> dseg call $Method $body"
+    $lines = $body | & $dseg call $Method - --json --as agent
     $code = $LASTEXITCODE
     $text = ($lines | Out-String).Trim()
-    if (-not $text) { throw "dbg call $Method printed nothing (exit $code); its error is above" }
+    if (-not $text) { throw "dseg call $Method printed nothing (exit $code); its error is above" }
     $logged = if ($text.Length -gt 2000) { $text.Substring(0, 2000) + "`n..." } else { $text }
     Write-Log "<< (exit $code) $logged"
     try {
         $answer = $text | ConvertFrom-Json
     } catch {
-        throw "dbg call $Method printed no JSON (exit $code): $text"
+        throw "dseg call $Method printed no JSON (exit $code): $text"
     }
     if ($answer.PSObject.Properties.Name -contains 'error') {
         $e = $answer.error
@@ -306,11 +306,11 @@ Write-Log "gdb $Gdb : $gdbVersion"
 Write-Host "GDB: $gdbVersion"
 
 if (-not $SkipBuild) {
-    Write-Step 'Building dbg (release)'
+    Write-Step 'Building dseg (release)'
     Push-Location $repo
     try {
-        & cargo build --release -p dbg-cli
-        if ($LASTEXITCODE -ne 0) { throw 'building dbg failed' }
+        & cargo build --release -p dseg-cli
+        if ($LASTEXITCODE -ne 0) { throw 'building dseg failed' }
     } finally { Pop-Location }
     Write-Step 'Building the bench firmware'
     Push-Location $firmwareDir
@@ -319,7 +319,7 @@ if (-not $SkipBuild) {
         if ($LASTEXITCODE -ne 0) { throw 'building the bench firmware failed' }
     } finally { Pop-Location }
 }
-foreach ($file in @($dbg, $elf)) {
+foreach ($file in @($dseg, $elf)) {
     if (-not (Test-Path $file)) { throw "$file is missing: run without -SkipBuild" }
 }
 $commit = & {
@@ -329,13 +329,13 @@ $commit = & {
 Write-Log "commit $commit"
 
 # A daemon of our own, so an older one left running cannot answer.
-$endpoint = if ($onWindows) { "dbg-gdb-n6-$PID" } else { [IO.Path]::Combine([IO.Path]::GetTempPath(), "dbg-gdb-n6-$PID.sock") }
-$env:DBG_ENDPOINT = $endpoint
+$endpoint = if ($onWindows) { "dseg-gdb-n6-$PID" } else { [IO.Path]::Combine([IO.Path]::GetTempPath(), "dseg-gdb-n6-$PID.sock") }
+$env:DSEG_ENDPOINT = $endpoint
 $daemonArgs = @('daemon', '--endpoint', $endpoint, '--journal', $journal)
 if ($Simulate) { $daemonArgs += @('--sim', 'stm32n6', '--no-usb') }
 $daemonOut = [IO.Path]::Combine($logDir, "gdb-daemon-$stamp.out")
 $daemonErr = [IO.Path]::Combine($logDir, "gdb-daemon-$stamp.err")
-$daemon = Start-Process -FilePath $dbg -ArgumentList $daemonArgs -PassThru `
+$daemon = Start-Process -FilePath $dseg -ArgumentList $daemonArgs -PassThru `
     -RedirectStandardOutput $daemonOut -RedirectStandardError $daemonErr
 Start-Sleep -Milliseconds 1500
 Write-Log "daemon pid $($daemon.Id) on $endpoint"
@@ -345,7 +345,7 @@ $session = $null
 $serverErr = [IO.Path]::Combine($logDir, "gdb-server-$stamp.err")
 try {
     # The probe, as bench.ps1 finds it.
-    $answer = Invoke-Dbg 'probe.list'
+    $answer = Invoke-Dseg 'probe.list'
     $wanted = if ($Simulate) { 'simulator' } else { 'st-link' }
     $candidates = @($answer.probes | Where-Object { $_.kind -eq $wanted })
     if ($Probe) {
@@ -355,22 +355,22 @@ try {
     if ($candidates.Count -ne 1) { throw "need exactly one ST-LINK, found: $all; pick one with -Probe" }
     $probeId = $candidates[0].probe
 
-    # `dbg gdb` opens the session on the probe, attaching without a reset, and serves it.
+    # `dseg gdb` opens the session on the probe, attaching without a reset, and serves it.
     $serverArgs = @('gdb', '--endpoint', $endpoint, '--probe', $probeId, '--image', $elf, '--port', "$Port", '--speed-khz', "$SpeedKhz", '--as', 'app')
     $serverOut = [IO.Path]::Combine($logDir, "gdb-server-$stamp.out")
-    $server = Start-Process -FilePath $dbg -ArgumentList $serverArgs -PassThru `
+    $server = Start-Process -FilePath $dseg -ArgumentList $serverArgs -PassThru `
         -RedirectStandardOutput $serverOut -RedirectStandardError $serverErr
     $deadline = (Get-Date).AddSeconds(20)
     while (-not ((Test-Path $serverErr) -and ((Get-Content $serverErr -Raw) -match 'serving'))) {
-        if ($server.HasExited) { throw "dbg gdb exited: $(Get-Content $serverErr -Raw)" }
-        if ((Get-Date) -gt $deadline) { throw "dbg gdb is not serving after 20 s: $(Get-Content $serverErr -Raw)" }
+        if ($server.HasExited) { throw "dseg gdb exited: $(Get-Content $serverErr -Raw)" }
+        if ((Get-Date) -gt $deadline) { throw "dseg gdb is not serving after 20 s: $(Get-Content $serverErr -Raw)" }
         Start-Sleep -Milliseconds 200
     }
-    $status = Invoke-Dbg 'session.status'
+    $status = Invoke-Dseg 'session.status'
     $session = $status.state.session
     # Needed at the end, to close the session and let go of the ST-LINK cleanly.
     if (-not $session) { throw 'session.status named no session' }
-    Write-Log "dbg gdb pid $($server.Id): $((Get-Content $serverErr -Raw).Trim())"
+    Write-Log "dseg gdb pid $($server.Id): $((Get-Content $serverErr -Raw).Trim())"
 
     # GDB on the machine interface, as IDEs run it, with the firmware's symbols.
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -467,11 +467,11 @@ try {
                 $magic = Get-MiNumber '*(unsigned int *)&BENCH_MAGIC'
                 Assert ($magic -eq 0x4E36B00F) "BENCH_MAGIC reads $(Hex $magic)"
                 # GDB holds control: an agent reads, but may not resume.
-                $agentRead = Invoke-Dbg 'mem.read' @{ symbol = 'BENCH_MAGIC'; length = 4; format = 'hex' }
+                $agentRead = Invoke-Dseg 'mem.read' @{ symbol = 'BENCH_MAGIC'; length = 4; format = 'hex' }
                 $refused = $false
-                try { Invoke-Dbg 'core.resume' | Out-Null } catch { $refused = $_.Exception.Message }
+                try { Invoke-Dseg 'core.resume' | Out-Null } catch { $refused = $_.Exception.Message }
                 Assert ([bool]$refused) "an agent resumed the core while GDB held control"
-                $state = (Invoke-Dbg 'session.status').state.run
+                $state = (Invoke-Dseg 'session.status').state.run
                 Assert ($state -eq 'halted') "the core is $state after the agent's refused resume"
                 "BENCH_MAGIC $(Hex $magic); the agent read $(([string]$agentRead.data) -replace '\s','') and its resume was refused: $refused"
             } | Out-Null
@@ -524,7 +524,7 @@ try {
                 Invoke-GdbConsole 'flushregs' | Out-Null
                 Send-Mi '-exec-continue' | Out-Null
                 Start-Sleep -Milliseconds 500
-                $state = (Invoke-Dbg 'session.status').state.run
+                $state = (Invoke-Dseg 'session.status').state.run
                 Assert ($state -eq 'running') "the core is $state after the restart, not running"
                 Send-Mi '-exec-interrupt' | Out-Null
                 Wait-Stopped 5000 | Out-Null
@@ -554,13 +554,13 @@ try {
     }
 
     Test-Step 'GDB detaches and the firmware keeps running' {
-        $cursor = (Invoke-Dbg 'rtt.read' @{ max_lines = 1 }).next_cursor
+        $cursor = (Invoke-Dseg 'rtt.read' @{ max_lines = 1 }).next_cursor
         Send-Mi '-target-detach' | Out-Null
-        $state = (Invoke-Dbg 'session.status').state.run
+        $state = (Invoke-Dseg 'session.status').state.run
         Assert ($state -ne 'halted') "the core is still halted after GDB detached"
-        $first = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
+        $first = (Invoke-Dseg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
         Start-Sleep -Milliseconds 300
-        $second = (Invoke-Dbg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
+        $second = (Invoke-Dseg 'var.inspect' @{ expression = 'BENCH_COUNTER' }).value
         Assert ($second -ne $first) "BENCH_COUNTER stayed at $first after the detach"
         # rtt.read answers as soon as any line arrives, and the first may be the firmware's
         # start-up line rather than a tick, so read until a tick comes or 6 s pass.
@@ -568,7 +568,7 @@ try {
         $tick = $null
         while (-not $tick -and $waited.ElapsedMilliseconds -lt 6000) {
             $left = [Math]::Max(1, 6000 - [int]$waited.ElapsedMilliseconds)
-            $read = Invoke-Dbg 'rtt.read' @{ cursor = $cursor; wait_ms = $left; max_lines = 20 }
+            $read = Invoke-Dseg 'rtt.read' @{ cursor = $cursor; wait_ms = $left; max_lines = 20 }
             $tick = $read.lines | Where-Object { [string]$_.text -match 'tick=' } | Select-Object -First 1
             $cursor = $read.next_cursor
         }
@@ -587,11 +587,11 @@ try {
     # cleanly and the firmware keeps running.
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
     if ($session) {
-        try { Invoke-Dbg 'session.close' @{ session = $session } | Out-Null } catch { Write-Log "closing the session: $($_.Exception.Message)" }
+        try { Invoke-Dseg 'session.close' @{ session = $session } | Out-Null } catch { Write-Log "closing the session: $($_.Exception.Message)" }
     }
     Stop-Process -Id $daemon.Id -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
-    if (Test-Path $serverErr) { Write-Log "dbg gdb said:`n$((Get-Content $serverErr -Raw))" }
+    if (Test-Path $serverErr) { Write-Log "dseg gdb said:`n$((Get-Content $serverErr -Raw))" }
 }
 
 $results | ConvertTo-Json -Depth 4 | Set-Content -Path $resultsFile -Encoding UTF8

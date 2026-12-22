@@ -1,7 +1,7 @@
 // A small key-value store in IndexedDB, for what localStorage cannot hold, such as file
 // handles, which the browser can store but not turn into text.
 
-const DATABASE = "dbg-app";
+const DATABASE = "dseg-app";
 const STORE = "kv";
 
 let database: Promise<IDBDatabase> | undefined;

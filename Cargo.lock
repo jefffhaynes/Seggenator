@@ -434,181 +434,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dbg-api"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dbg-bench"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dbg-engine",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "dbg-capi"
-version = "0.1.0"
-dependencies = [
- "cbindgen",
- "dbg-core",
-]
-
-[[package]]
-name = "dbg-cli"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "clap",
- "ctrlc",
- "dbg-api",
- "dbg-core",
- "dbg-engine",
- "dbg-gdb",
- "dbg-mcp",
- "dbg-rtt",
- "dbg-server",
- "dbg-web",
- "libc",
- "regex",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "dbg-core"
-version = "0.1.0"
-dependencies = [
- "dbg-proto",
- "nusb",
- "thiserror",
-]
-
-[[package]]
-name = "dbg-engine"
-version = "0.1.0"
-dependencies = [
- "dbg-core",
- "dbg-pack",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "dbg-gdb"
-version = "0.1.0"
-dependencies = [
- "dbg-api",
- "dbg-engine",
- "dbg-server",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "dbg-launcher"
-version = "0.1.0"
-
-[[package]]
-name = "dbg-mcp"
-version = "0.1.0"
-dependencies = [
- "dbg-api",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "dbg-pack"
-version = "0.1.0"
-dependencies = [
- "dbg-core",
- "miniz_oxide",
- "object 0.41.1",
- "roxmltree",
- "thiserror",
-]
-
-[[package]]
-name = "dbg-proto"
-version = "0.1.0"
-
-[[package]]
-name = "dbg-rtt"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "dbg-core",
- "dbg-engine",
- "defmt-decoder",
- "object 0.36.7",
- "regex",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "dbg-server"
-version = "0.1.0"
-dependencies = [
- "dbg-api",
- "dbg-core",
- "dbg-engine",
- "dbg-rtt",
- "dbg-sym",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "dbg-sym"
-version = "0.1.0"
-dependencies = [
- "gimli 0.34.1",
- "object 0.41.1",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "dbg-web"
-version = "0.1.0"
-dependencies = [
- "axum",
- "dbg-api",
- "futures-util",
- "getrandom 0.3.4",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "tracing",
-]
-
-[[package]]
 name = "defmt-decoder"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -696,6 +521,181 @@ name = "dissimilar"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aeda16ab4059c5fd2a83f2b9c9e9c981327b18aa8e3b313f7e6563799d4f093e"
+
+[[package]]
+name = "dseg-api"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dseg-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dseg-engine",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dseg-capi"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "dseg-core",
+]
+
+[[package]]
+name = "dseg-cli"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "ctrlc",
+ "dseg-api",
+ "dseg-core",
+ "dseg-engine",
+ "dseg-gdb",
+ "dseg-mcp",
+ "dseg-rtt",
+ "dseg-server",
+ "dseg-web",
+ "libc",
+ "regex",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dseg-core"
+version = "0.1.0"
+dependencies = [
+ "dseg-proto",
+ "nusb",
+ "thiserror",
+]
+
+[[package]]
+name = "dseg-engine"
+version = "0.1.0"
+dependencies = [
+ "dseg-core",
+ "dseg-pack",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "dseg-gdb"
+version = "0.1.0"
+dependencies = [
+ "dseg-api",
+ "dseg-engine",
+ "dseg-server",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "dseg-launcher"
+version = "0.1.0"
+
+[[package]]
+name = "dseg-mcp"
+version = "0.1.0"
+dependencies = [
+ "dseg-api",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "dseg-pack"
+version = "0.1.0"
+dependencies = [
+ "dseg-core",
+ "miniz_oxide",
+ "object 0.41.1",
+ "roxmltree",
+ "thiserror",
+]
+
+[[package]]
+name = "dseg-proto"
+version = "0.1.0"
+
+[[package]]
+name = "dseg-rtt"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "defmt-decoder",
+ "dseg-core",
+ "dseg-engine",
+ "object 0.36.7",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "dseg-server"
+version = "0.1.0"
+dependencies = [
+ "dseg-api",
+ "dseg-core",
+ "dseg-engine",
+ "dseg-rtt",
+ "dseg-sym",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "dseg-sym"
+version = "0.1.0"
+dependencies = [
+ "gimli 0.34.1",
+ "object 0.41.1",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "dseg-web"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dseg-api",
+ "futures-util",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+]
 
 [[package]]
 name = "dyn-clone"

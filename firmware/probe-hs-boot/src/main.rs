@@ -218,7 +218,7 @@ async fn main(spawner: Spawner) {
     let driver = Driver::new(p.USBHS, Irqs, p.PB7, p.PB6, buffers);
 
     let mut config = embassy_usb::Config::new(VID, PID);
-    config.manufacturer = Some("Seggenator");
+    config.manufacturer = Some("dseg");
     config.product = Some("probe-hs bootloader");
     config.max_speed = UsbDeviceSpeed::High;
     config.max_power = 100;

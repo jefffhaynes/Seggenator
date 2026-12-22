@@ -1,7 +1,7 @@
 // Renders the app's icon (app/public/icon.svg) into the icon files the installers need:
-//   dbg.ico   Windows: Start menu shortcut, and the entry in Installed apps
-//   dbg.icns  macOS: dbg.app
-//   dbg.png   512 px, for anything that wants a bitmap
+//   dseg.ico   Windows: Start menu shortcut, and the entry in Installed apps
+//   dseg.icns  macOS: dseg.app
+//   dseg.png   512 px, for anything that wants a bitmap
 // Linux desktops use the SVG itself.
 //
 // The results are checked in, so builds don't need this. Run it again after changing the
@@ -69,9 +69,9 @@ function icns(types) {
   return Buffer.concat([head, body]);
 }
 
-writeFileSync(join(out, "dbg.ico"), ico([16, 20, 24, 32, 40, 48, 64, 128, 256]));
+writeFileSync(join(out, "dseg.ico"), ico([16, 20, 24, 32, 40, 48, 64, 128, 256]));
 writeFileSync(
-  join(out, "dbg.icns"),
+  join(out, "dseg.icns"),
   icns([
     ["icp4", 16],
     ["icp5", 32],
@@ -85,5 +85,5 @@ writeFileSync(
     ["ic10", 1024], // 512 pt at 2x
   ]),
 );
-writeFileSync(join(out, "dbg.png"), png(512));
-console.log(`wrote dbg.ico, dbg.icns and dbg.png to ${out}`);
+writeFileSync(join(out, "dseg.png"), png(512));
+console.log(`wrote dseg.ico, dseg.icns and dseg.png to ${out}`);

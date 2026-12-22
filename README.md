@@ -1,13 +1,14 @@
-# Seggenator
+# dseg
 
-An open, AI-first debug probe ecosystem: probe hardware, probe firmware, a host-to-probe
-wire protocol, a Rust host core with a C ABI, and a command line and MCP surface that AI
-agents can drive as easily as people can.
+dseg, the **Debug Server for Embedded Gear**, is an open, AI-first debug probe ecosystem:
+probe hardware, probe firmware, a host-to-probe wire protocol, a Rust host core with a C
+ABI, and a command line and MCP surface that AI agents can drive as easily as people can.
 
 ![probe-hs Rev A, rendered from its board file with the project's own 3D models](docs/images/probe-hs-3d.png)
 
-*Seggenator is a working title.* Code, crates, binaries and C symbols use the neutral
-`dbg` prefix so that the project can be renamed without touching them.
+The command is `dseg`, and the crates, environment variables and C symbols share that
+prefix. The project is not related to the [DSEG](https://github.com/keshikan/DSEG)
+seven-segment font.
 
 The host tools and the probe firmware are written from scratch: the host core does not
 wrap or depend on existing debug stacks or vendor libraries. The exception is
@@ -29,12 +30,12 @@ programmer code, fetched at build time.
   and ADIv6, Cortex-M run control, breakpoints, watchpoints and fault diagnosis, and flash
   programming for STM32F4, nRF52 and RP2040, plus any other Cortex-M chip by name through
   its vendor's CMSIS-Pack.
-- **RTT tools** (`dbg rtt`): every channel at once, decoded (text, defmt, COBS, CBOR),
+- **RTT tools** (`dseg rtt`): every channel at once, decoded (text, defmt, COBS, CBOR),
   timestamped, recorded, searchable and plotted, across resets.
-- **One API for people and agents**, served by a debug server (`dbg daemon`) that shares
-  each target between its clients: an **MCP server** (`dbg mcp`) for AI agents, a **GDB
-  server** (`dbg gdb`) for GDB and the IDEs that drive it, and the `dbg` command line.
-- **A desktop app** (`dbg app`): an RTT viewer and flasher with source-level debugging and a
+- **One API for people and agents**, served by a debug server (`dseg daemon`) that shares
+  each target between its clients: an **MCP server** (`dseg mcp`) for AI agents, a **GDB
+  server** (`dseg gdb`) for GDB and the IDEs that drive it, and the `dseg` command line.
+- **A desktop app** (`dseg app`): an RTT viewer and flasher with source-level debugging and a
   log of what people and agents did. See [The app](#the-app).
 - Two more boards: [probe-lite](hardware/probe-lite/), a low-cost full-speed probe (parts
   placed, not routed), and the [target adapter](hardware/target-adapter/) (routed), which
@@ -42,7 +43,7 @@ programmer code, fetched at build time.
 
 [Status](#status) says what has run on real hardware so far. To try it,
 [docs/getting-started.md](docs/getting-started.md) goes from installing to flashing a board
-and adding the MCP server to Claude Code, and `dbg app --sim` runs everything on a
+and adding the MCP server to Claude Code, and `dseg app --sim` runs everything on a
 simulated board, with no hardware.
 
 ## probe-hs
@@ -92,15 +93,15 @@ The project is built in layers. Each one talks only to the layers next to it.
 |-------|------------|-------|
 | 1. Probe hardware | The physical probes, probe-hs and probe-lite, and the target adapter: target connectors, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
 | 2. Probe firmware | Runs on probe-hs. Drives SWD/JTAG, SWO, the virtual COM port and target power, and serves CMSIS-DAP v2 and the native wire protocol over high-speed USB. A USB DFU bootloader updates it. | [`firmware/`](firmware/) |
-| 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dbg-proto`](crates/dbg-proto) |
-| 4. Host core library | Probe abstraction, CMSIS-DAP v2, ST-LINK/V2 and V3, and SEGGER J-Link (SWD) over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM; any other Cortex-M chip through its vendor's CMSIS-Pack and flash algorithms), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dbg-core`](crates/dbg-core), [`crates/dbg-pack`](crates/dbg-pack), [`crates/dbg-capi`](crates/dbg-capi) |
-| 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dbg-engine`](crates/dbg-engine) |
-| 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dbg-rtt`](crates/dbg-rtt) |
-| 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dbg-bench`](crates/dbg-bench) |
-| 4e. Symbols | ELF and DWARF: functions, inlined frames, source lines, CFI unwinding, local and global variables, and C expressions over them. | [`crates/dbg-sym`](crates/dbg-sym) |
-| 5. The API | One typed, versioned API for every client: 49 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dbg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dbg-api`](crates/dbg-api), [`crates/dbg-server`](crates/dbg-server) |
-| 6. Clients | An MCP server for AI agents, a GDB server for GDB and the IDEs that drive it, and a command line tool that people and scripts use the same way. | [`crates/dbg-mcp`](crates/dbg-mcp), [`crates/dbg-gdb`](crates/dbg-gdb), [`crates/dbg-cli`](crates/dbg-cli) |
-| 7. App | A desktop app for people: a lightweight RTT viewer and flasher, debug views, probes and an activity log of what agents did. A client of the API like any other, served on localhost by `dbg app`. | [`app/`](app/), [`crates/dbg-web`](crates/dbg-web) |
+| 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dseg-proto`](crates/dseg-proto) |
+| 4. Host core library | Probe abstraction, CMSIS-DAP v2, ST-LINK/V2 and V3, and SEGGER J-Link (SWD) over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM; any other Cortex-M chip through its vendor's CMSIS-Pack and flash algorithms), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dseg-core`](crates/dseg-core), [`crates/dseg-pack`](crates/dseg-pack), [`crates/dseg-capi`](crates/dseg-capi) |
+| 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dseg-engine`](crates/dseg-engine) |
+| 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dseg-rtt`](crates/dseg-rtt) |
+| 4d. Bench | Runs the same reads and flashes through the engine and through the probe-rs command line tool (never linked) on a real board, reports differences and timings, and records each engine session so the test suite replays it without the board. | [`crates/dseg-bench`](crates/dseg-bench) |
+| 4e. Symbols | ELF and DWARF: functions, inlined frames, source lines, CFI unwinding, local and global variables, and C expressions over them. | [`crates/dseg-sym`](crates/dseg-sym) |
+| 5. The API | One typed, versioned API for every client: 49 methods over JSON-RPC, each with a JSON schema, a one-line summary in every answer, the target's state, suggested next calls, and errors that say how to recover. The debug server (`dseg daemon`) implements it on the engine and adds leases, confirmations for irreversible steps, a journal, events and idempotent retries. | [`crates/dseg-api`](crates/dseg-api), [`crates/dseg-server`](crates/dseg-server) |
+| 6. Clients | An MCP server for AI agents, a GDB server for GDB and the IDEs that drive it, and a command line tool that people and scripts use the same way. | [`crates/dseg-mcp`](crates/dseg-mcp), [`crates/dseg-gdb`](crates/dseg-gdb), [`crates/dseg-cli`](crates/dseg-cli) |
+| 7. App | A desktop app for people: a lightweight RTT viewer and flasher, debug views, probes and an activity log of what agents did. A client of the API like any other, served on localhost by `dseg app`. | [`app/`](app/), [`crates/dseg-web`](crates/dseg-web) |
 
 ### Design notes
 
@@ -108,9 +109,9 @@ The project is built in layers. Each one talks only to the layers next to it.
   central command is a batch of debug-port and access-port register operations. The probe
   hides the SWD posted-read pipeline and WAIT retries; every read in a batch returns the
   value of the register it names.
-- **One protocol implementation.** `dbg-proto` encodes into and decodes from caller
+- **One protocol implementation.** `dseg-proto` encodes into and decodes from caller
   buffers without allocating, so the same code runs in the probe firmware and on the host.
-- **Testable without hardware.** `dbg-core` ships a simulated target (`dbg_core::sim`)
+- **Testable without hardware.** `dseg-core` ships a simulated target (`dseg_core::sim`)
   that models DP banking, power-up acknowledges, sticky errors, MEM-AP auto-increment and
   the Cortex-M debug registers, with chip models (STM32F4, nRF52, RP2040) whose flash
   controllers behave like the real ones and an ARMv6-M interpreter that runs vendors'
@@ -128,24 +129,24 @@ The project is built in layers. Each one talks only to the layers next to it.
 
 ```
 crates/
-  dbg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
-  dbg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
-  dbg-pack/    CMSIS-Packs: chips by name, with their memory maps and flash algorithms (FLM)
-  dbg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
-  dbg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
-               and replays the recordings as tests (none checked in yet)
-  dbg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
-  dbg-sym/     ELF and DWARF: symbols, source lines, unwinding, variables, expressions
-  dbg-api/     the public API: method types, JSON schema (schema/), JSON-RPC transport
-  dbg-server/  the debug server: the API on the engine, with leases, journal and events
-  dbg-mcp/     MCP server over the API
-  dbg-gdb/     GDB server over the API: the GDB remote protocol on TCP, for GDB and IDEs
-  dbg-capi/    C ABI over dbg-core (cdylib); header generated to include/dbg.h
-  dbg-web/     serves the app, and the API over a WebSocket, on localhost
-  dbg-cli/     the `dbg` command line tool, including `dbg daemon`, `dbg mcp`, `dbg gdb` and `dbg app`
-  dbg-launcher/  `dbg-app`, which opens the app from a desktop shortcut without a console window
+  dseg-proto/   wire protocol: frame header, commands, transfer batches (no_std)
+  dseg-core/    host core: probe trait, ADI, memory, Cortex-M, chips, flash, USB discovery, simulator
+  dseg-pack/    CMSIS-Packs: chips by name, with their memory maps and flash algorithms (FLM)
+  dseg-engine/  the engine: probes, shared sessions, events, safety guard, flashing
+  dseg-bench/   bench harness: diffs the engine against probe-rs on real boards, records runs
+                and replays the recordings as tests (none checked in yet)
+  dseg-rtt/     RTT: every channel decoded, recorded, queryable; telnet compatibility
+  dseg-sym/     ELF and DWARF: symbols, source lines, unwinding, variables, expressions
+  dseg-api/     the public API: method types, JSON schema (schema/), JSON-RPC transport
+  dseg-server/  the debug server: the API on the engine, with leases, journal and events
+  dseg-mcp/     MCP server over the API
+  dseg-gdb/     GDB server over the API: the GDB remote protocol on TCP, for GDB and IDEs
+  dseg-capi/    C ABI over dseg-core (cdylib); header generated to include/dseg.h
+  dseg-web/     serves the app, and the API over a WebSocket, on localhost
+  dseg-cli/     the `dseg` command line tool, including `dseg daemon`, `dseg mcp`, `dseg gdb` and `dseg app`
+  dseg-launcher/  `dseg-app`, which opens the app from a desktop shortcut without a console window
 app/           the desktop app's front end (TypeScript, React)
-bench/         hardware bench runs on boards: stm32n6/ runs dbg on an STM32N6570-DK through
+bench/         hardware bench runs on boards: stm32n6/ runs dseg on an STM32N6570-DK through
                its on-board ST-LINK
 firmware/
   probe-hs/      probe-hs firmware: CMSIS-DAP v2, the native protocol, SWO, VCOM, target power
@@ -160,8 +161,8 @@ packaging/     installers and release archives for Windows, macOS and Linux, ude
 ## Installing
 
 Installers for Windows (.msi), macOS (.pkg) and Linux (.deb, .rpm and .tar.gz, for x86-64
-and 64-bit Arm) are on the [releases page](https://github.com/jefffhaynes/Seggenator/releases).
-Each one installs `dbg`, a desktop entry for the app, and on Linux the udev rules that let
+and 64-bit Arm) are on the [releases page](https://github.com/jefffhaynes/dseg/releases).
+Each one installs `dseg`, a desktop entry for the app, and on Linux the udev rules that let
 people use probes without root. [docs/getting-started.md](docs/getting-started.md) goes
 from installing to connecting a probe, flashing, RTT, GDB and VS Code, and adding the MCP
 server to Claude Code. [packaging/README.md](packaging/README.md) covers how releases are
@@ -175,7 +176,7 @@ toolchain and the embedded targets, so the first build fetches what it needs.
 ```
 cargo build
 cargo test
-cargo build -p dbg-proto --target thumbv8m.main-none-eabihf
+cargo build -p dseg-proto --target thumbv8m.main-none-eabihf
 ```
 
 On Windows the host build uses the MSVC toolchain.
@@ -197,32 +198,32 @@ it built as an artifact.
 List USB devices, recognised debug probes first:
 
 ```
-cargo run -p dbg-cli -- list
-cargo run -p dbg-cli -- list --probes --json
+cargo run -p dseg-cli -- list
+cargo run -p dseg-cli -- list --probes --json
 ```
 
 ### RTT
 
-`dbg rtt` shows every RTT channel live, timestamped by the host, and records everything
+`dseg rtt` shows every RTT channel live, timestamped by the host, and records everything
 to a JSON Lines file. `--sim` runs it against a simulated board, so it works without
 hardware:
 
 ```
-cargo run -p dbg-cli -- rtt --sim                       # every channel, live and recorded
-cargo run -p dbg-cli -- rtt --sim --halt-on /HardFault/ # halt the core on a match
-cargo run -p dbg-cli -- rtt query 'around:/HardFault/,2s'
-cargo run -p dbg-cli -- rtt summary                     # rates, step changes, top problems
-cargo run -p dbg-cli -- rtt plot -s rpm,temp            # numbers from name=value lines
+cargo run -p dseg-cli -- rtt --sim                       # every channel, live and recorded
+cargo run -p dseg-cli -- rtt --sim --halt-on /HardFault/ # halt the core on a match
+cargo run -p dseg-cli -- rtt query 'around:/HardFault/,2s'
+cargo run -p dseg-cli -- rtt summary                     # rates, step changes, top problems
+cargo run -p dseg-cli -- rtt plot -s rpm,temp            # numbers from name=value lines
 ```
 
 On a real target it attaches through the engine (`--elf app.elf` finds the control block
 by symbol and decodes defmt). Typed lines go to down channel 0; `--telnet` serves channel 0
 on J-Link's port 19021 so existing scripts keep working; `--until` and `--fail-on` turn it
-into a CI step with an exit status. `dbg rtt --help` lists the rest.
+into a CI step with an exit status. `dseg rtt --help` lists the rest.
 
-### The debug server, `dbg call` and MCP
+### The debug server, `dseg call` and MCP
 
-`dbg daemon` owns the probes and serves the API on a per-user socket (a named pipe on
+`dseg daemon` owns the probes and serves the API on a per-user socket (a named pipe on
 Windows). Every other command starts it when it is not running. `--sim` adds a simulated
 STM32F407 running real firmware, with its ELF and sources loaded when a session opens: it
 logs over RTT, then hard-faults on a division by zero and is reset by its watchdog, every
@@ -230,40 +231,40 @@ twelve seconds of run time. Everything works on it without hardware, source line
 backtraces and variables included:
 
 ```
-cargo run -p dbg-cli -- daemon --sim &
-cargo run -p dbg-cli -- call session.open
-cargo run -p dbg-cli -- call core.run_until '{"until": [{"fault": true}], "timeout_ms": 20000}'
-cargo run -p dbg-cli -- call fault.diagnose            # cause, faulting line, call stack, last logs
-cargo run -p dbg-cli -- call core.backtrace '{"locals": true}'
-cargo run -p dbg-cli -- call var.inspect '{"expression": "g_motor"}'
-cargo run -p dbg-cli -- schema --list                   # every method, by tier
-cargo run -p dbg-cli -- schema --method core.run_until  # one method's schema
+cargo run -p dseg-cli -- daemon --sim &
+cargo run -p dseg-cli -- call session.open
+cargo run -p dseg-cli -- call core.run_until '{"until": [{"fault": true}], "timeout_ms": 20000}'
+cargo run -p dseg-cli -- call fault.diagnose            # cause, faulting line, call stack, last logs
+cargo run -p dseg-cli -- call core.backtrace '{"locals": true}'
+cargo run -p dseg-cli -- call var.inspect '{"expression": "g_motor"}'
+cargo run -p dseg-cli -- schema --list                   # every method, by tier
+cargo run -p dseg-cli -- schema --method core.run_until  # one method's schema
 ```
 
 `--sim demo` and `--sim steady` offer a generic Cortex-M4F instead, without symbols.
 
 Each answer starts with a one-line summary and ends with suggested next calls, written as
-`dbg call` commands. Calls that cannot be undone, such as writing option bytes, stop with a
-confirmation request that only a person can grant, with `dbg confirm` at a terminal or in
-an app. The journal (`--journal`, or `dbg call record.query`) shows who did what.
+`dseg call` commands. Calls that cannot be undone, such as writing option bytes, stop with a
+confirmation request that only a person can grant, with `dseg confirm` at a terminal or in
+an app. The journal (`--journal`, or `dseg call record.query`) shows who did what.
 
-`dbg mcp` serves the same API to an AI agent over MCP on stdin and stdout, as task-level
-tools (`--full` offers every method). With `dbg` installed (see [Installing](#installing),
-or `cargo install --path crates/dbg-cli` after building the app's front end as in
+`dseg mcp` serves the same API to an AI agent over MCP on stdin and stdout, as task-level
+tools (`--full` offers every method). With `dseg` installed (see [Installing](#installing),
+or `cargo install --path crates/dseg-cli` after building the app's front end as in
 [The app](#the-app)), add it to Claude Code:
 
 ```
-claude mcp add dbg -- dbg mcp
+claude mcp add dseg -- dseg mcp
 ```
 
 or, for any MCP client that reads a JSON configuration:
 
 ```json
-{ "mcpServers": { "dbg": { "command": "dbg", "args": ["mcp"] } } }
+{ "mcpServers": { "dseg": { "command": "dseg", "args": ["mcp"] } } }
 ```
 
-`dbg mcp` uses the daemon that is running, so to try it without hardware start
-`dbg daemon --sim` first. The agent and a person at `dbg call` share the target: one of them controls it at a time,
+`dseg mcp` uses the daemon that is running, so to try it without hardware start
+`dseg daemon --sim` first. The agent and a person at `dseg call` share the target: one of them controls it at a time,
 a person can always take control from an agent, and the agent is told who has it.
 
 ### Chips
@@ -278,9 +279,9 @@ downloaded `.pack` file, an unpacked pack or a directory of packs.
 
 ```
 cpackget add Keil::STM32L4xx_DFP                               # once: install the pack
-cargo run -p dbg-cli -- call chip.search '{"query": "STM32L476"}'
-cargo run -p dbg-cli -- call session.open '{"chip": "STM32L476RG"}'
-cargo run -p dbg-cli -- rtt --chip STM32H745XIHx:CM4 --pack Keil.STM32H7xx_DFP.3.1.1.pack
+cargo run -p dseg-cli -- call chip.search '{"query": "STM32L476"}'
+cargo run -p dseg-cli -- call session.open '{"chip": "STM32L476RG"}'
+cargo run -p dseg-cli -- rtt --chip STM32H745XIHx:CM4 --pack Keil.STM32H7xx_DFP.3.1.1.pack
 ```
 
 A name may leave out the package and temperature codes (`STM32L476RG` for
@@ -294,15 +295,15 @@ simulator, which interprets ARMv6-M.
 
 ### GDB and IDEs
 
-`dbg gdb` serves the GDB remote protocol on a TCP port, 3333 by default, for GDB and the
+`dseg gdb` serves the GDB remote protocol on a TCP port, 3333 by default, for GDB and the
 IDEs that drive it: VS Code with Cortex-Debug, Eclipse-based IDEs such as STM32CubeIDE,
-and CLion. Like `dbg mcp` it is a client of the debug server, so GDB shares the target with
+and CLion. Like `dseg mcp` it is a client of the debug server, so GDB shares the target with
 agents and the app. It opens a session on the one probe plugged in (`--probe`, `--chip`
 and `--image` choose), or serves one that is already open (`--session ses:1`):
 
 ```
-cargo run -p dbg-cli -- daemon --sim &
-cargo run -p dbg-cli -- gdb
+cargo run -p dseg-cli -- daemon --sim &
+cargo run -p dseg-cli -- gdb
 arm-none-eabi-gdb firmware.elf -ex "target extended-remote localhost:3333"
 ```
 
@@ -320,20 +321,20 @@ debug access until the board is power-cycled, `run` and `monitor reset` do not r
 chip: they start the program GDB loaded into RAM again from its vector table, with `VTOR`,
 `MSP` and `PC` from the table, the core's special registers as after a reset, SysTick
 stopped and every interrupt disabled; memory and the other peripherals keep their state.
-`dbg gdb` listens on both `127.0.0.1` and `[::1]`, so GDB and IDEs can be pointed at
+`dseg gdb` listens on both `127.0.0.1` and `[::1]`, so GDB and IDEs can be pointed at
 `localhost`. A fault stops with
 SIGSEGV and the debug server's diagnosis (the fault, its cause and the faulting line) is
 printed in GDB's console. `monitor help` lists the monitor commands: `reset [halt|run]`,
 `halt`, `go`, `fault`, `status`, and `call`, which makes any API call, as in
 `monitor call rtt.read {"max_lines": 5}`.
 
-For VS Code, Cortex-Debug connects to a running `dbg gdb` as an external server:
+For VS Code, Cortex-Debug connects to a running `dseg gdb` as an external server:
 
 ```json
 {
   "type": "cortex-debug",
   "request": "launch",
-  "name": "dbg",
+  "name": "dseg",
   "servertype": "external",
   "gdbTarget": "localhost:3333",
   "executable": "build/firmware.elf",
@@ -346,10 +347,10 @@ button, start the program in RAM again instead of resetting the chip; this has r
 STM32N6570-DK with Cortex-Debug 1.12.1. In a Rust firmware, watch statics by their path,
 such as `my_crate::COUNTER`: Cortex-Debug's Global scope looks them up by their bare names,
 which GDB does not find while stopped in code inlined from another crate, so it can show
-them empty. Cortex-Debug's Live Watch opens a second GDB connection, which `dbg gdb`
+them empty. Cortex-Debug's Live Watch opens a second GDB connection, which `dseg gdb`
 refuses while the first is connected.
 
-GDB's calls are a person's when `dbg gdb` runs at a terminal, and an app's otherwise
+GDB's calls are a person's when `dseg gdb` runs at a terminal, and an app's otherwise
 (`--as`). While GDB holds control, agents can still read memory, variables and RTT, but
 their run-control calls are refused; a person in the app can take control from an app's
 GDB at any time, and GDB says so in its console. Detaching, or closing GDB, takes GDB's
@@ -361,7 +362,7 @@ session.
 
 ### The app
 
-`dbg app` opens the debugger's app in a window of its own. At its simplest it is a
+`dseg app` opens the debugger's app in a window of its own. At its simplest it is a
 lightweight RTT viewer and flasher, in the spirit of SEGGER's RTT Viewer and J-Flash Lite:
 
 - **Console**: every RTT channel live on one timeline, with search, filters, plots,
@@ -381,17 +382,17 @@ call people and agents made.
 
 ```
 (cd app && npm ci && npm run build)       # once, and after changing the front end
-cargo run -p dbg-cli -- app --sim         # a simulated STM32F407 that only this app sees
-cargo run -p dbg-cli -- app               # the debug server's probes, shared with agents
-cargo run -p dbg-cli -- app --view flash  # open straight into the flasher (or console)
+cargo run -p dseg-cli -- app --sim         # a simulated STM32F407 that only this app sees
+cargo run -p dseg-cli -- app               # the debug server's probes, shared with agents
+cargo run -p dseg-cli -- app --view flash  # open straight into the flasher (or console)
 ```
 
-Without `--sim`, the app is a client of the same debug server as `dbg mcp` and `dbg call`,
+Without `--sim`, the app is a client of the same debug server as `dseg mcp` and `dseg call`,
 and starts it if it is not running. A person in the app and an agent then share the
 target: the app shows the agent's calls and their effects as they happen, and once the
 person takes control of a core, the agent's run-control calls are refused until the
 person releases it or leaves it idle for two minutes. To try that without hardware, run
-`dbg daemon --sim` first.
+`dseg daemon --sim` first.
 
 The simulated STM32F407 runs real firmware whose ELF and sources load by themselves, so
 source lines, the call stack, locals and watches all work. It logs over RTT, then hits a
@@ -400,12 +401,12 @@ when resumed.
 
 The window is Chrome, Edge or Chromium in app mode, or a tab of the default browser when
 none is installed. The installers' Start menu, Applications and desktop entries open it
-through `dbg-app` ([`crates/dbg-launcher`](crates/dbg-launcher)), which runs
-`dbg app --exit-when-closed` without a console window and shows its errors in a dialog.
+through `dseg-app` ([`crates/dseg-launcher`](crates/dseg-launcher)), which runs
+`dseg app --exit-when-closed` without a console window and shows its errors in a dialog.
 [app/README.md](app/README.md) covers working on the front end.
 
-Building `dbg-capi` regenerates `crates/dbg-capi/include/dbg.h`.
-`crates/dbg-capi/examples/list_devices.c` shows the C API in use.
+Building `dseg-capi` regenerates `crates/dseg-capi/include/dseg.h`.
+`crates/dseg-capi/examples/list_devices.c` shows the C API in use.
 
 ## Status
 
@@ -414,20 +415,20 @@ Early, and mostly tested against the simulator.
 - **On real hardware:** the ST-LINK backend has run on an STM32N6570-DK through its
   on-board STLINK-V3 (see [bench/stm32n6](bench/stm32n6/)): chip identification, attaching
   to a running core, SRAM reads and writes, run control, breakpoints, loading firmware into
-  SRAM, RTT both ways, `dbg rtt`, and `dbg gdb` with GDB 13.2 (`load`, `run`, breakpoints, a
+  SRAM, RTT both ways, `dseg rtt`, and `dseg gdb` with GDB 13.2 (`load`, `run`, breakpoints, a
   watchpoint, stepping, a fault and its diagnosis, and a detach that leaves the firmware
   running). The J-Link backend, written from SEGGER's published USB protocol, has run on a
   J-Link V11 with an nRF5340 at 1, 4 and 12 MHz SWD: listing, attaching to a running core,
   memory reads and writes, halt, step and resume, and a close that leaves the firmware
-  running. `dbg list` enumerates real USB devices.
+  running. `dseg list` enumerates real USB devices.
 - **Written, not yet run on hardware:** the CMSIS-DAP v2 backend and every flash driver
   (STM32F4, nRF52, RP2040 and CMSIS-Pack flash algorithms). They are tested against the
-  simulator, as are the debug server, `dbg call`, `dbg mcp`, `dbg gdb` and the app, end to
+  simulator, as are the debug server, `dseg call`, `dseg mcp`, `dseg gdb` and the app, end to
   end, including faults, backtraces and variables on a simulated STM32F4 running real
   firmware.
 - **probe-hs:** Rev A is ordered; Rev B, which fixes its target-power interlock, is
   designed. Rev A's firmware and bootloader build but haven't run on a
-  board yet; `cargo run -p dbg-core --example probe-hs-check` is the first check for a new
+  board yet; `cargo run -p dseg-core --example probe-hs-check` is the first check for a new
   one (see [docs/probe-hs-bring-up.md](docs/probe-hs-bring-up.md)).
 
 ## Support matrix

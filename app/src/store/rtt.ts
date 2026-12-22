@@ -189,7 +189,7 @@ interface ConsoleSettings {
 
 const saved = (() => {
   try {
-    return JSON.parse(localStorage.getItem("dbg-console") ?? "{}") as Partial<ConsoleSettings>;
+    return JSON.parse(localStorage.getItem("dseg-console") ?? "{}") as Partial<ConsoleSettings>;
   } catch {
     return {};
   }
@@ -212,7 +212,7 @@ export const useConsole = create<ConsoleSettings>((set, get) => ({
     set(p);
     const { query, onlyMatching, showEvents, timeMode, wrap, plotOpen, plotted, minLevel } = get();
     localStorage.setItem(
-      "dbg-console",
+      "dseg-console",
       JSON.stringify({ query, onlyMatching, showEvents, timeMode, wrap, plotOpen, plotted, minLevel }),
     );
   },

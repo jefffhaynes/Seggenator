@@ -1,10 +1,10 @@
-//! Server for the project's own wire protocol (`dbg-proto`) on the vendor interface.
+//! Server for the project's own wire protocol (`dseg-proto`) on the vendor interface.
 //!
 //! Frames can be longer than a USB packet: a request is complete once its header and
 //! `payload_len` bytes have arrived. Responses go out as one bulk transfer, ended by a
 //! short packet (or a zero-length packet when the length is a multiple of 512).
 
-use dbg_proto::{
+use dseg_proto::{
     Ack, Capabilities, FirmwareVersion, HEADER_LEN, Header, ProbeInfo, ReadValues, Request,
     Response, Status, TransferResult, Wire,
 };
@@ -147,15 +147,15 @@ pub fn handle(probe: &mut Probe, frame: &[u8], out: &mut [u8]) -> usize {
                 let mut n = 0;
                 let batch = ops.iter().map(|op| {
                     let mut request = op.address & 0x0C;
-                    if op.port == dbg_proto::Port::Ap {
+                    if op.port == dseg_proto::Port::Ap {
                         request |= probe::REQ_APNDP;
                     }
                     let data = match op.access {
-                        dbg_proto::Access::Read => {
+                        dseg_proto::Access::Read => {
                             request |= probe::REQ_RNW;
                             0
                         }
-                        dbg_proto::Access::Write(value) => value,
+                        dseg_proto::Access::Write(value) => value,
                     };
                     Op { request, data }
                 });

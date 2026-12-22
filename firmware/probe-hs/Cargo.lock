@@ -165,10 +165,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
-name = "dbg-proto"
-version = "0.1.0"
-
-[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -176,6 +172,10 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
+
+[[package]]
+name = "dseg-proto"
+version = "0.1.0"
 
 [[package]]
 name = "embassy-executor"
@@ -602,7 +602,7 @@ version = "0.1.0"
 dependencies = [
  "ch32-hal",
  "critical-section",
- "dbg-proto",
+ "dseg-proto",
  "embassy-executor",
  "embassy-futures",
  "embassy-sync",
