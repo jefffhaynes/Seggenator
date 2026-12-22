@@ -114,7 +114,8 @@ pub struct Jtag {
     hz: u32,
     spi_br: Option<u8>,
     half_period: u32,
-    /// The instruction last loaded into the selected device, to skip repeated IR scans.
+    /// The instruction loaded into the selected device, to skip repeated IR scans. `None`
+    /// when it isn't known (see [`Jtag::forget_instruction`]).
     ir: Option<u32>,
 }
 
@@ -256,6 +257,26 @@ impl Jtag {
         tck_high();
         spin(self.half_period);
         bit
+    }
+
+    /// Makes the next access load its instruction even if it was the last one loaded.
+    ///
+    /// The instruction is lost when the TAP is reset, which the host can do with a TMS
+    /// sequence, nTRST or nRESET, and the target can do by itself at any time (a watchdog, a
+    /// brown-out). So a loaded instruction is only relied on within one batch of accesses.
+    pub fn forget_instruction(&mut self) {
+        self.ir = None;
+    }
+
+    /// Selects the device that accesses go to; returns whether the chain has it. The device
+    /// selected before is in BYPASS from the next instruction scan on.
+    pub fn select(&mut self, index: u8) -> bool {
+        if index >= self.chain.count {
+            return false;
+        }
+        self.chain.index = index;
+        self.ir = None;
+        true
     }
 
     /// Clocks a TMS sequence with TDI high, least significant bit first.

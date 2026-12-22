@@ -180,6 +180,12 @@ impl Probe {
         VCOM_TX_ALLOWED.store(false, Ordering::Relaxed);
     }
 
+    /// Selects the scan chain device that batches go to; returns whether there is one with
+    /// that index. SWD has no chain, and CMSIS-DAP ignores the index there.
+    pub fn select_device(&mut self, index: u8) -> bool {
+        self.mode != Mode::Jtag || self.jtag.select(index)
+    }
+
     /// Whether a read with this request byte is posted on the active wire.
     fn posted(&self, request: u8) -> bool {
         request & REQ_RNW != 0 && (self.mode == Mode::Jtag || request & REQ_APNDP != 0)
@@ -238,6 +244,7 @@ impl Probe {
         ops: impl Iterator<Item = Op>,
         mut read: impl FnMut(u32),
     ) -> BatchResult {
+        self.jtag.forget_instruction();
         let mut completed = 0u16;
         // A posted read has been issued and its value not yet collected.
         let mut pending = false;

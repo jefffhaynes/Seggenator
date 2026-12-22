@@ -230,6 +230,10 @@ impl Dap {
             // one to abort. No response, as the specification says.
             id::TRANSFER_ABORT => (1, 0),
             id::WRITE_ABORT if !short(6) => {
+                if !probe.select_device(req[1]) {
+                    resp[1] = ERROR;
+                    return (6, 2);
+                }
                 let op = Op {
                     request: 0x00,
                     data: u32_at(req, 2),
@@ -356,21 +360,21 @@ impl Dap {
                 (2, 2)
             }
             id::SWO_STATUS => {
-                resp[1] = swo_status(swo);
                 resp[2..6].copy_from_slice(&(swo.available() as u32).to_le_bytes());
+                resp[1] = swo_status(swo);
                 (1, 6)
             }
             id::SWO_EXTENDED_STATUS if !short(2) => {
-                resp[1] = swo_status(swo);
                 resp[2..6].copy_from_slice(&(swo.available() as u32).to_le_bytes());
+                resp[1] = swo_status(swo);
                 // Index and timestamp aren't tracked.
                 resp[6..14].fill(0);
                 (2, 14)
             }
             id::SWO_DATA if !short(3) => {
                 let max = usize::from(u16_at(req, 1)).min(resp.len() - 4);
-                resp[1] = swo_status(swo);
                 let n = swo.read(&mut resp[4..4 + max]);
+                resp[1] = swo_status(swo);
                 resp[2..4].copy_from_slice(&(n as u16).to_le_bytes());
                 (3, 4 + n)
             }
@@ -502,6 +506,11 @@ impl Dap {
             resp[2] = ERROR;
             return (end, 3);
         }
+        if !probe.select_device(req[1]) {
+            resp[1] = 0;
+            resp[2] = ERROR;
+            return (end, 3);
+        }
 
         let mut pos = 3;
         let ops = (0..count).map(|_| {
@@ -540,6 +549,11 @@ impl Dap {
         // As in `transfer`: a read block whose values would not fit is refused before
         // anything runs, instead of reading words that could not be returned.
         if !write && 4 + count * 4 > resp.len() {
+            resp[1..3].fill(0);
+            resp[3] = ERROR;
+            return (end, 4);
+        }
+        if !probe.select_device(req[1]) {
             resp[1..3].fill(0);
             resp[3] = ERROR;
             return (end, 4);
@@ -620,6 +634,7 @@ impl Dap {
 }
 
 /// `DAP_SWO_Status` status byte: bit 0 capture active, bit 6 stream error, bit 7 overrun.
+/// Ask after reading the buffer or its fill level, which is when an overrun is found.
 fn swo_status(swo: &mut Swo) -> u8 {
     u8::from(swo.running()) | if swo.take_overrun() { 0x80 } else { 0 }
 }
