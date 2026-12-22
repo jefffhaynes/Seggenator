@@ -116,6 +116,7 @@ class RttBuffer {
     this.byLevel.clear();
     this.series.clear();
     this.originUs = 0;
+    useConsole.setState({ selected: undefined });
     this.notify();
   }
 
@@ -126,6 +127,7 @@ class RttBuffer {
     this.byLevel.clear();
     this.series.clear();
     this.originUs = 0;
+    useConsole.setState({ selected: undefined });
     this.notify();
   }
 

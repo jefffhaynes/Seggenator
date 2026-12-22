@@ -217,12 +217,14 @@ export function Console({ compact = false }: { compact?: boolean }) {
     </div>
   );
 
+  // The selected row is gone once enough new lines have pushed it out of the buffer.
+  const inspected = c.selected !== undefined && !resultsView && buffer.at(c.selected) ? c.selected : undefined;
   const main = (
-    <Split storageKey="console-inspector" initial={c.selected !== undefined ? [0.7, 0.3] : [1]} min={200}>
+    <Split storageKey="console-inspector" initial={inspected !== undefined ? [0.7, 0.3] : [1]} min={200}>
       {resultsView ?? list}
-      {c.selected !== undefined && !resultsView && (
+      {inspected !== undefined && (
         <Inspector
-          abs={c.selected}
+          abs={inspected}
           channelNames={upChannels}
           onHaltOn={(q) => onHaltOn(q)}
           onAround={(seq) => {
