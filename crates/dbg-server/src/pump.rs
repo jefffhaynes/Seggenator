@@ -34,7 +34,7 @@ pub(crate) fn start(shared: &Shared) {
 }
 
 /// Whether a breakpoint hit counts, after its hit count and condition. Counts the hit.
-async fn breakpoint_counts(ses: &Arc<Ses>, core: engine::CoreId, address: u64) -> bool {
+pub(crate) async fn breakpoint_counts(ses: &Arc<Ses>, core: engine::CoreId, address: u64) -> bool {
     let (condition, enough) = {
         let mut bps = ses.breakpoints.lock().unwrap_or_else(|p| p.into_inner());
         let Some(bp) = bps.iter_mut().find(|b| b.address == address) else {

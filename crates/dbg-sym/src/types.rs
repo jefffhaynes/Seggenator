@@ -318,6 +318,20 @@ fn array_shape(index: &Index, d: DieRef, dim: usize) -> Shape {
     }
 }
 
+/// An enumerator's value, as the bits of a 64-bit integer.
+///
+/// The fixed-size forms do not say whether they are signed. Compilers write a value that
+/// is not negative in the shortest of them that holds it unsigned, so 200 is one byte,
+/// and use the signed variable-length form for negative values.
+fn enumerator(value: &AttributeValue<R>) -> Option<u64> {
+    match value {
+        AttributeValue::Sdata(v) => Some(*v as u64),
+        v => v
+            .udata_value()
+            .or_else(|| v.sdata_value().map(|s| s as u64)),
+    }
+}
+
 fn enum_shape(index: &Index, d: DieRef, entry: &DebuggingInformationEntry<R>) -> Shape {
     let underlying = index.die_type(d.unit, entry).map(TyRef::Die);
     let size = udata(entry, constants::DW_AT_byte_size)
@@ -349,11 +363,9 @@ fn enum_shape(index: &Index, d: DieRef, entry: &DebuggingInformationEntry<R>) ->
             let Some(name) = index.die_name(d.unit, e) else {
                 continue;
             };
-            let value = e.attr_value(constants::DW_AT_const_value).and_then(|v| {
-                v.sdata_value()
-                    .map(|s| s as u64)
-                    .or_else(|| v.udata_value())
-            });
+            let value = e
+                .attr_value(constants::DW_AT_const_value)
+                .and_then(|v| enumerator(&v));
             if let Some(value) = value {
                 enumerators.push((name, value & mask));
             }

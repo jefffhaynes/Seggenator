@@ -40,6 +40,7 @@ impl TempBreakpoints {
 
     /// Sets a breakpoint at `address` unless one is already there.
     pub async fn add(&mut self, address: u64, shared: &Shared) -> ApiResult<()> {
+        let _changing = self.ses.breakpoint_changes.lock().await;
         let exists = self
             .ses
             .breakpoints
@@ -81,16 +82,25 @@ impl TempBreakpoints {
         Ok(())
     }
 
-    /// Clears the breakpoints this set.
+    /// Clears the breakpoints this set, except those a client has set at the same address
+    /// since, which are the client's now.
     pub async fn clear(self) {
-        for address in &self.added {
-            let _ = self.ses.engine.clear_breakpoint(self.core, *address).await;
-        }
+        let _changing = self.ses.breakpoint_changes.lock().await;
+        let mut gone = Vec::new();
         self.ses
             .breakpoints
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|b| !(b.temporary && self.added.contains(&b.address)));
+            .retain(|b| {
+                let ours = b.temporary && self.added.contains(&b.address);
+                if ours {
+                    gone.push(b.address);
+                }
+                !ours
+            });
+        for address in gone {
+            let _ = self.ses.engine.clear_breakpoint(self.core, address).await;
+        }
     }
 }
 
@@ -200,12 +210,97 @@ async fn run_to(
     result
 }
 
-/// The function containing an address: its start and end.
-fn function_range(image: &Image, address: u64) -> Option<(u64, u64)> {
-    image
-        .symbols
-        .function_at(address)
-        .map(|f| (f.address, f.address + f.size.max(1)))
+/// Runs until the core is back at `address` with the stack pointer at `sp` or above it:
+/// until a call made with the stack pointer at `sp` returns. A deeper call of the same
+/// function can return to the same address first, with the stack pointer lower.
+async fn run_back(
+    shared: &Shared,
+    ses: &Arc<Ses>,
+    core: engine::CoreId,
+    address: u64,
+    sp: u64,
+    deadline: Instant,
+) -> ApiResult<Option<Event>> {
+    loop {
+        if let Some(e) = run_to(shared, ses, core, address, deadline).await? {
+            return Ok(Some(e));
+        }
+        if register(ses, core, engine::Register::SP).await? >= sp {
+            return Ok(None);
+        }
+    }
+}
+
+/// Where the call that the instruction at `from` just made returns to, or None when that
+/// instruction was not a call. A call leaves the address after itself in the link
+/// register; it does not move the stack pointer.
+async fn call_returns_to(
+    ses: &Ses,
+    core: engine::CoreId,
+    riscv: bool,
+    from: u64,
+) -> ApiResult<Option<u64>> {
+    let after_call = |link: u64| {
+        let back = link & !1;
+        (back == from + 2 || back == from + 4).then_some(back)
+    };
+    let link = register(ses, core, engine::Register::LR).await?;
+    if let Some(back) = after_call(link) {
+        return Ok(Some(back));
+    }
+    // RISC-V has a second link register by convention, t0.
+    if riscv && let Ok(t0) = "t0".parse() {
+        return Ok(after_call(register(ses, core, t0).await?));
+    }
+    Ok(None)
+}
+
+/// Whether a function is a piece of its caller that the compiler moved out of line:
+/// GCC's switch helpers for ARMv6-M, which return past a table that follows the call, and
+/// the register save and restore routines of RISC-V, which run before a function has a
+/// frame and after it has given it up. They follow no calling convention, so they are
+/// stepped through rather than run to their return address.
+fn is_out_of_line_piece(function: &str) -> bool {
+    ["__gnu_thumb1_case_", "__riscv_save_", "__riscv_restore_"]
+        .iter()
+        .any(|prefix| function.starts_with(prefix))
+}
+
+/// A function's name without the suffix GCC gives the part of it that rarely runs, which
+/// it places away from the rest.
+fn without_cold(function: &str) -> &str {
+    function.split(".cold").next().unwrap_or(function)
+}
+
+fn has_line(image: &Image, address: u64) -> bool {
+    image.symbols.line_at(address).is_some_and(|s| s.line != 0)
+}
+
+/// Finishes a step into the function whose first instruction the core is halted at: runs
+/// to its first line, past the instructions that set up its frame.
+async fn enter_function(
+    shared: &Shared,
+    ses: &Arc<Ses>,
+    image: &Arc<Image>,
+    core: engine::CoreId,
+    entry: u64,
+    deadline: Instant,
+) -> ApiResult<Ended> {
+    let body = image.symbols.function_at(entry).and_then(|f| {
+        let end = f.address + f.size.max(1);
+        let places = image.symbols.resolve_location(&f.name).ok()?;
+        places
+            .addresses
+            .into_iter()
+            .find(|a| *a >= f.address && *a < end)
+    });
+    if let Some(body) = body
+        && body != entry
+        && let Some(e) = run_to(shared, ses, core, body, deadline).await?
+    {
+        return Ok(Ended::Interrupted(e));
+    }
+    Ok(Ended::Done)
 }
 
 /// One source line step, over or into calls.
@@ -217,10 +312,18 @@ async fn line_step(
     into: bool,
     deadline: Instant,
 ) -> ApiResult<Ended> {
+    let riscv = crate::symbolic::core_arch(ses, core) != dbg_sym::Arch::CortexM;
     let start = pc(ses, core).await?;
     let start_line = image.symbols.line_at(start).map(|s| (s.file, s.line));
-    let start_fn = function_range(image, start);
-    let start_sp = register(ses, core, engine::Register::SP).await?;
+    let start_fn = image.symbols.function_at(start);
+    // A function the step runs over stops it if a client's breakpoint is on its first
+    // instruction: the core is halted there already, so the breakpoint cannot halt it.
+    let stops_here = async |address| {
+        !into
+            && ses.breakpoint_at(address).is_some()
+            && crate::pump::breakpoint_counts(ses, core, address).await
+    };
+    let mut from = start;
     for _ in 0..MAX_INSTRUCTIONS {
         if Instant::now() >= deadline {
             return Err(ApiError::new(
@@ -234,38 +337,66 @@ async fn line_step(
         {
             return Ok(Ended::Done);
         }
-        let here = match state.pc {
+        let mut here = match state.pc {
             Some(pc) => pc,
             None => pc(ses, core).await?,
         };
-        let in_start_fn = start_fn.is_some_and(|(a, b)| here >= a && here < b);
-        if !in_start_fn && start_fn.is_some() {
+        let stepped = std::mem::replace(&mut from, here);
+        let mut function = image.symbols.function_at(here);
+        if function
+            .as_ref()
+            .is_some_and(|f| is_out_of_line_piece(&f.name))
+        {
+            continue;
+        }
+
+        let jumped = here < stepped || here > stepped + 4;
+        if jumped && let Some(back) = call_returns_to(ses, core, riscv, stepped).await? {
+            if into && has_line(image, here) {
+                return enter_function(shared, ses, image, core, here, deadline).await;
+            }
+            if stops_here(here).await {
+                return Ok(Ended::Done);
+            }
             let sp = register(ses, core, engine::Register::SP).await?;
-            if sp < start_sp {
-                // Entered a call.
-                let has_lines = image.symbols.line_at(here).is_some_and(|s| s.line != 0);
-                if into && has_lines {
-                    let body = image
-                        .symbols
-                        .function_at(here)
-                        .and_then(|f| image.symbols.resolve_location(&f.name).ok())
-                        .and_then(|r| {
-                            let (a, b) = function_range(image, here)?;
-                            r.addresses.into_iter().find(|x| *x >= a && *x < b)
-                        });
-                    if let Some(body) = body
-                        && body != here
-                        && let Some(e) = run_to(shared, ses, core, body, deadline).await?
-                    {
-                        return Ok(Ended::Interrupted(e));
-                    }
+            if let Some(e) = run_back(shared, ses, core, back, sp, deadline).await? {
+                return Ok(Ended::Interrupted(e));
+            }
+            here = back;
+            from = back;
+            function = image.symbols.function_at(here);
+        }
+
+        let inside = match (&start_fn, &function) {
+            (None, _) => true,
+            (Some(start), Some(now)) => {
+                start.address == now.address || without_cold(&start.name) == without_cold(&now.name)
+            }
+            (Some(_), None) => false,
+        };
+        if !inside {
+            if function.is_some_and(|f| f.address == here) {
+                // Left through a jump to another function's start: a tail call, or a trap.
+                if riscv
+                    && let Ok(mepc) = "mepc".parse()
+                    && register(ses, core, mepc).await? == stepped
+                {
                     return Ok(Ended::Done);
                 }
-                let lr = register(ses, core, engine::Register::LR).await? & !1;
-                if let Some(e) = run_to(shared, ses, core, lr, deadline).await? {
-                    return Ok(Ended::Interrupted(e));
+                if into && has_line(image, here) {
+                    return enter_function(shared, ses, image, core, here, deadline).await;
                 }
-                continue;
+                if stops_here(here).await {
+                    return Ok(Ended::Done);
+                }
+                // The function it jumped to returns to this one's caller.
+                let back = register(ses, core, engine::Register::LR).await? & !1;
+                if image.symbols.function_at(back.saturating_sub(1)).is_some() {
+                    let sp = register(ses, core, engine::Register::SP).await?;
+                    if let Some(e) = run_back(shared, ses, core, back, sp, deadline).await? {
+                        return Ok(Ended::Interrupted(e));
+                    }
+                }
             }
             // Returned to the caller, which stops the step as a debugger's "next" does.
             return Ok(Ended::Done);
@@ -278,8 +409,7 @@ async fn line_step(
         }
         let same_line = start_line
             .as_ref()
-            .is_some_and(|(f, l)| *f == span.file && *l == span.line)
-            && in_start_fn;
+            .is_some_and(|(f, l)| *f == span.file && *l == span.line);
         if !same_line && span.start == here && span.is_stmt {
             return Ok(Ended::Done);
         }
@@ -312,17 +442,12 @@ async fn step_out(
                 .unwrap_or_else(|| "The stack could not be unwound past this frame.".into()),
         ));
     };
-    let return_to = caller.pc;
-    let start_sp = register(ses, core, engine::Register::SP).await?;
-    loop {
-        if let Some(e) = run_to(shared, ses, core, return_to, deadline).await? {
-            return Ok(Ended::Interrupted(e));
-        }
-        // Recursion: the same return address can be hit by a deeper call returning.
-        let sp = register(ses, core, engine::Register::SP).await?;
-        if sp > start_sp {
-            return Ok(Ended::Done);
-        }
+    // The unwinder gives the caller's stack pointer as it is after the return, which is
+    // the same as now in a function that has no stack frame.
+    let sp = caller.regs.sp().unwrap_or(0);
+    match run_back(shared, ses, core, caller.pc, sp, deadline).await? {
+        Some(e) => Ok(Ended::Interrupted(e)),
+        None => Ok(Ended::Done),
     }
 }
 
