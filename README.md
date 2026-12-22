@@ -20,6 +20,7 @@ programmer code, fetched at build time.
 - **probe-hs**, our own high-speed debug probe: a 64 × 38 mm board with 480 Mbit/s USB-C,
   SWD and JTAG, SWO, a virtual COM port and target I/O from 1.2 to 5.5 V, aimed at what
   SEGGER's J-Link BASE does. Rev A is ordered from JLCPCB, and it has a 3D-printed case.
+  Rev B, designed, fixes Rev A's target-power protection.
   See [probe-hs](#probe-hs).
 - **Probe firmware** for it, in [`firmware/`](firmware/): CMSIS-DAP v2 and our native wire
   protocol over high-speed USB, SWO, the virtual COM port and target power, with a USB DFU
@@ -46,7 +47,7 @@ simulated board, with no hardware.
 
 ## probe-hs
 
-![probe-hs from above, rendered from its board file](docs/images/probe-hs-top.png)
+![probe-hs Rev A from above, rendered from its board file](docs/images/probe-hs-top.png)
 
 probe-hs is the project's own probe. [hardware/probe-hs](hardware/probe-hs/) has the
 design in full; in short:
@@ -57,10 +58,10 @@ design in full; in short:
 | MCU | WCH CH32V305GBU6: 144 MHz RISC-V with a high-speed USB controller and PHY |
 | Target interface | SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying), SWO, a virtual COM port, nTRST and reset |
 | Target voltage | 1.2 to 5.5 V, with a 74LVC1T45 translator on every line |
-| Target power | 3.3 V on VTREF, switched, about 300 mA, with an interlock that turns it off if VTREF is driven above about 3.6 V |
+| Target power | 3.3 V on VTREF, switched, about 300 mA. Rev B feeds it from a regulator of its own, so a target with a higher supply can't reach the probe's 3.3 V rail; on Rev A, as ordered, the interlock meant to stop that doesn't work (see [Target power](hardware/probe-hs/README.md#target-power)) |
 | Connectors | J-Link's 20-pin 2.54 mm and Arm's 10-pin 1.27 mm Cortex Debug, both keyed box headers. The [target adapter](hardware/target-adapter/) adds STM32's STDC14, TI's 14-pin JTAG, Arm's 20-pin Cortex Debug+ETM and Raspberry Pi's 3-pin debug connector |
 | Board | 64 × 38 mm, two layers, every fitted part on the top side so JLCPCB assembles it in one pass |
-| Parts | about $4.05 for one board and $2.28 each at 1,000, at JLCPCB's prices in December 2026 |
+| Parts | about $4.51 for one board and $2.51 each at 1,000 (Rev B), at JLCPCB's prices in December 2026 |
 
 The board is a Waffle EDA project. The renders on this page come from its board file and
 from 3D models we draw ourselves ([`tools/models3d`](hardware/probe-hs/tools/models3d/)),
@@ -424,7 +425,8 @@ Early, and mostly tested against the simulator.
   simulator, as are the debug server, `dbg call`, `dbg mcp`, `dbg gdb` and the app, end to
   end, including faults, backtraces and variables on a simulated STM32F4 running real
   firmware.
-- **probe-hs:** Rev A is ordered. Its firmware and bootloader build but haven't run on a
+- **probe-hs:** Rev A is ordered; Rev B, which fixes its target-power interlock, is
+  designed. Rev A's firmware and bootloader build but haven't run on a
   board yet; `cargo run -p dbg-core --example probe-hs-check` is the first check for a new
   one (see [docs/probe-hs-bring-up.md](docs/probe-hs-bring-up.md)).
 

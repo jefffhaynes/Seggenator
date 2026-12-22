@@ -190,7 +190,8 @@ Nothing on the target headers yet.
 - [ ] **The status LED.** `probe-hs-check led on` lights D1 and `probe-hs-check led off` puts it out.
 - [ ] **Target power.** `probe-hs-check power on` answers "target power on" with VTREF about 3.2 to 3.3 V, D2 (green)
   lights, and the meter reads the same at J2 pin 1 and J3 pin 1. `probe-hs-check power off` puts D2 out and VTREF falls
-  back to 0 V.
+  back to 0 V. On Rev A, do every target-power check with nothing on the target headers but what the step names: its
+  interlock doesn't work (see [Known gaps](#known-gaps)).
 - [ ] **Power under load (optional).** With a 33 Ω resistor from VTREF to GND (about 100 mA), power on: VTREF should
   stay above 3.0 V. Below that the firmware turns power off again by itself within about 10 ms.
 - [ ] **Power is refused on a powered target.** With a target that has its own supply attached (the N6 DK in the next
@@ -284,12 +285,18 @@ Nothing on the target headers yet.
   product string, with no configuration.
 - **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0002 -D probe-hs.bin`, then unplug and
   replug: the new image runs.
-- **The interlock.** With target power on and a bench supply limited to 20 mA, raise VTREF to 5 V: Q5 turns the FETs
-  off and the firmware drops `TPWR_EN` within about 10 ms, so D2 goes out.
 
 ## Known gaps
 
-What the firmware and tools don't do yet, which shows up during bring-up:
+What the board, the firmware and the tools don't do yet, which shows up during bring-up:
+
+- **Rev A's target-power interlock doesn't work. Don't test it.** Q5 takes its reference from the probe's own 3.3 V
+  rail, so a target that drives VTREF higher while target power is on pulls that rail up with it, to about 4.9 V from
+  a 5 V target, past the MCU's 4.0 V absolute maximum, and Q5 never turns the FETs off. The firmware is the only guard:
+  it refuses to switch power on while VTREF reads above 0.3 V, and drops `TPWR_EN` within about 10 ms if VTREF goes
+  above 3.5 V. So on Rev A, switch target power on only for a target with no supply of its own, and switch it off
+  before connecting one that has one. Rev B gives target power its own regulator and a load switch instead (see the
+  [probe-hs README](../hardware/probe-hs/README.md#target-power)).
 
 - **After a DFU download the bootloader stays in DFU mode** until the probe is unplugged and plugged in again. It
   declares itself manifestation-tolerant, and a USB reset in that state doesn't restart it (embassy-usb's DFU class

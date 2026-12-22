@@ -61,6 +61,7 @@
 {"kind":"signal","id":"01a28f50-740c-7737-8a13-d218b6e8bbff","order":"V","value":{"kind":"diff","id":"01a28f50-740c-7737-8a13-d218b6e8bbff","legs":[{"nets":["USB_DP"],"polarity":1},{"nets":["USB_DM"],"polarity":-1}],"name":"USB","span":false}}
 {"kind":"projectSetting","id":"01a28f50-7425-7700-9780-d0b9ca041281","key":"signals","value":{"nets":{"+3V3":{"tags":["Power"]},"GND":{"tags":["Power"]},"TPWR_S":{"tags":["Power"]},"VBUS":{"tags":["Power"]},"VTREF":{"tags":["Power"]}},"version":1}}
 {"kind":"tag","id":"01a28f50-7425-7700-9780-d0b9ca041282","order":"V","value":{"as":{"net":"Power","pair":null,"xsignal":null},"name":"Power"}}
+{"kind":"library","id":"01a29b40-91a6-7334-901b-3147769bfa13","order":"zzzzzV","path":"libraries/TPS22917DBVR.wlib"}
 {"kind":"library","id":"gen-cap-0402-688d649e","order":"zzzzk","path":"libraries/Capacitor, 0402.wlib"}
 {"kind":"library","id":"gen-cap-0603-11537b57","order":"zzzz","path":"libraries/Capacitor, 0603.wlib"}
 {"kind":"library","id":"gen-cap-0805-8368dd1f","order":"zzzzV","path":"libraries/Capacitor, 0805.wlib"}
