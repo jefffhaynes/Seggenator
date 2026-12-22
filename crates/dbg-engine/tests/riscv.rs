@@ -425,6 +425,26 @@ async fn reset_with_halt_stops_at_the_reset_vector_with_triggers_kept() {
 }
 
 #[tokio::test]
+async fn a_held_reset_lasts_until_the_next_reset_or_resume() {
+    let engine = engine();
+    let harts = SimDebugModule::new(vec![SimHart::rv32(); 2]);
+    let (sim, session) = open(&engine, harts).await;
+    session.set_breakpoint(HART, RAM + 0x400).await.unwrap();
+    let state = session.reset(ResetKind::Hold).await.unwrap();
+    assert!(state.cores.iter().all(|c| c.run == RunState::InReset));
+    assert!(sim.module.lock().unwrap().reset_line());
+    let state = session.refresh().await.unwrap();
+    assert_eq!(state.cores[0].run, RunState::InReset);
+    assert!(session.halt(HART).await.is_err());
+
+    let state = session.resume(HART).await.unwrap();
+    assert_eq!(state.run, RunState::Running);
+    assert_eq!(session.state().cores[1].run, RunState::Running);
+    assert!(!sim.module.lock().unwrap().reset_line());
+    assert!(trigger_set(&sim, 0, 0));
+}
+
+#[tokio::test]
 async fn breakpoints_survive_a_reset_the_session_did_not_ask_for() {
     let engine = engine();
     let (sim, session) = open(&engine, one_hart()).await;

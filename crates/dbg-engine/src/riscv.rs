@@ -263,9 +263,9 @@ impl RiscvContext {
         self.lost.is_some()
     }
 
-    /// Whether every hart is halted, so that polling can slow down.
-    pub fn all_halted(&self) -> bool {
-        self.harts.iter().all(|h| h.run == RunState::Halted)
+    /// Whether no hart runs code, so that polling can slow down.
+    pub fn is_quiet(&self) -> bool {
+        self.held_in_reset || self.harts.iter().all(|h| h.run == RunState::Halted)
     }
 
     /// Marks the session closed and says so, once the worker has let the target go.
@@ -466,11 +466,24 @@ impl RiscvContext {
     /// Reads every hart's status and turns changes into events.
     pub fn poll(&mut self) -> Result<()> {
         self.check_alive()?;
+        if self.held_in_reset {
+            return self.poll_in_reset();
+        }
         for index in 0..self.harts.len() {
             self.observe(index, None, true)?;
         }
         self.publish();
         Ok(())
+    }
+
+    /// Checks that the probe still answers while it holds the target in reset. The harts do
+    /// nothing until they are let go, and the Debug Module may be in reset with them.
+    fn poll_in_reset(&mut self) -> Result<()> {
+        let read = self.dm.dmi().dtmcs();
+        match read.map_err(|e| self.convert(e)) {
+            Err(e @ Error::ProbeLost(_)) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Reads one hart's status and updates its track. `known` is the halt reason when
@@ -580,6 +593,13 @@ impl RiscvContext {
         if self.harts[index].run == RunState::Halted {
             return Ok(self.core_state(index));
         }
+        if self.held_in_reset {
+            return Err(Error::InvalidArgument(
+                "the target is held in reset; reset it with a halt to stop it on its first \
+                 instruction"
+                    .into(),
+            ));
+        }
         self.require_available(index)?;
         self.with_hart(index, |dm| dm.halt())?;
         self.on_halted(index, Some(HaltReason::Request), true)?;
@@ -587,9 +607,15 @@ impl RiscvContext {
         Ok(self.core_state(index))
     }
 
+    /// Lets a hart run. While the session holds the target in reset, lets go of the reset,
+    /// after which every hart runs.
     pub fn resume(&mut self, core: CoreId) -> Result<CoreState> {
         let index = self.core_index(core)?;
         self.check_alive()?;
+        if self.held_in_reset {
+            self.reset(ResetKind::Run, None)?;
+            return Ok(self.core_state(index));
+        }
         if self.harts[index].run == RunState::Halted {
             self.step_over_breakpoint(index)?;
         }
@@ -677,8 +703,9 @@ impl RiscvContext {
                 let held = self.dm.dmi().chain().probe().set_reset(true);
                 held.map_err(|e| self.convert(e))?;
                 self.held_in_reset = true;
-                for track in &mut self.harts {
-                    track.run = RunState::Unknown;
+                // A hart that was unavailable before stays unknown.
+                for track in self.harts.iter_mut().filter(|h| h.run != RunState::Unknown) {
+                    track.run = RunState::InReset;
                     track.reason = None;
                     track.pc = None;
                 }

@@ -187,11 +187,13 @@ export function RunControls() {
   };
   const halted = state?.run === "halted" || state?.run === "locked_up";
   const running = state?.run === "running" || state?.run === "sleeping";
+  // Resuming also lets go of a target held in reset.
+  const resumable = halted || state?.run === "in_reset";
   const step = (mode: StepMode) => run(() => api("core.step", { mode, count: 1 }));
   const reset = (mode: ResetMode) => run(() => api("core.reset", { mode }));
   const disabled = !session || busy;
 
-  useHotkey("F5", (e) => { e.preventDefault(); if (halted && !disabled) void run(() => api("core.resume", {}))(); }, [halted, disabled]);
+  useHotkey("F5", (e) => { e.preventDefault(); if (resumable && !disabled) void run(() => api("core.resume", {}))(); }, [resumable, disabled]);
   useHotkey("F6", (e) => { e.preventDefault(); if (running && !disabled) void run(() => api("core.halt", {}))(); }, [running, disabled]);
   useHotkey("F10", (e) => { e.preventDefault(); if (halted && !disabled) void step("over")(); }, [halted, disabled]);
   useHotkey("F11", (e) => { e.preventDefault(); if (halted && !disabled) void step("into")(); }, [halted, disabled]);
@@ -204,7 +206,7 @@ export function RunControls() {
           <Pause size={16} />
         </IconButton>
       ) : (
-        <IconButton label="Resume" shortcut="F5" disabled={disabled || !halted} onClick={run(() => api("core.resume", {}))}>
+        <IconButton label="Resume" shortcut="F5" disabled={disabled || !resumable} onClick={run(() => api("core.resume", {}))}>
           <Play size={16} />
         </IconButton>
       )}

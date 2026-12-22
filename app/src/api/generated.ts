@@ -396,7 +396,7 @@ export type CoreReset = {
   vector_table?: Addr | null;
 };
 
-/** Resume a halted core. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call. */
+/** Resume a halted core, or let go of a target held in reset by core.reset. To run until something happens and find out what, use core.run_until instead: it resumes and waits in one call. */
 export type CoreResume = {
   /** Core index from chip.info. Defaults to 0. */
   core?: number | null;

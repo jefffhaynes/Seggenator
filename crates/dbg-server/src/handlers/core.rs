@@ -63,12 +63,15 @@ pub(crate) async fn resume(shared: Shared, _ctx: Ctx, p: CoreResume) -> ApiResul
     let ses = shared.session(p.session)?;
     let core = ses.core(p.core)?;
     let was_halted = ses.is_halted(core);
+    let was_in_reset = ses.is_in_reset(core);
     let latest = shared.events.latest();
-    if was_halted {
+    if was_halted || was_in_reset {
         ses.resuming(core);
         ses.engine.resume(core).await.map_err(engine_error)?;
     }
-    let summary = if was_halted {
+    let summary = if was_in_reset {
+        "Let go of the reset; the target runs.".to_owned()
+    } else if was_halted {
         format!("Resumed core {}.", core.0)
     } else {
         format!("Core {} was already running.", core.0)

@@ -449,6 +449,43 @@ async fn reset_reports_the_reset_vector_catch() {
 }
 
 #[tokio::test]
+async fn a_held_reset_lasts_until_the_next_reset_or_resume() {
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    for halted in [false, true] {
+        if halted {
+            session.halt(CORE).await.unwrap();
+        }
+        let state = session.reset(ResetKind::Hold).await.unwrap();
+        assert_eq!(state.cores[0].run, RunState::InReset);
+        assert!(sim.sim.lock().reset_asserted());
+        // Polling does not take the core for one that runs.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let state = session.refresh().await.unwrap();
+        assert_eq!(state.cores[0].run, RunState::InReset);
+        assert!(session.halt(CORE).await.is_err());
+
+        let mut events = session.subscribe();
+        let state = session.resume(CORE).await.unwrap();
+        assert_eq!(state.run, RunState::Running);
+        assert!(!sim.sim.lock().reset_asserted());
+        assert!(!sim.sim.lock().is_halted());
+        let event = events.recv().await.unwrap();
+        assert_eq!(
+            event.kind,
+            EventKind::Reset {
+                kind: Some(ResetKind::Run)
+            }
+        );
+    }
+
+    session.reset(ResetKind::Hold).await.unwrap();
+    let state = session.reset(ResetKind::Halt).await.unwrap();
+    assert_eq!(state.cores[0].halt_reason, Some(HaltReason::ResetCatch));
+    assert!(!sim.sim.lock().reset_asserted());
+}
+
+#[tokio::test]
 async fn registers_need_a_halted_core() {
     let engine = engine();
     let (_sim, session) = open(&engine).await;

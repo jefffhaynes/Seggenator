@@ -228,6 +228,8 @@ pub enum RunState {
     Sleeping,
     /// Locked up after an unrecoverable fault; only a reset recovers it.
     LockedUp,
+    /// Held in reset by the session, until its next reset or resume.
+    InReset,
     /// Not known yet, or the probe stopped answering.
     Unknown,
 }

@@ -109,6 +109,45 @@ async fn a_holder_busy_in_a_long_call_keeps_control_until_a_person_takes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_reset_is_let_go_by_resume_and_run_until() {
+    let (demo, server) = steady(Duration::from_secs(120));
+    let a = client(1, "agent-a", ClientKind::Agent);
+    call(&server, &a, "session.open", json!({})).await.unwrap();
+    let held = || demo.simulator.sim.lock().reset_asserted();
+
+    let r = call(&server, &a, "core.reset", json!({"mode": "hold"}))
+        .await
+        .unwrap();
+    assert_eq!(r["state"]["run"], "in_reset", "{r}");
+    assert!(held());
+    let e = call(&server, &a, "core.registers", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotHalted);
+    assert!(e.message.contains("held in reset"), "{}", e.message);
+    let r = call(&server, &a, "core.resume", json!({})).await.unwrap();
+    assert!(!held());
+    assert_eq!(r["state"]["run"], "running", "{r}");
+    assert!(r["summary"].as_str().unwrap().contains("reset"), "{r}");
+
+    // run_until lets go of the reset too, and doesn't take that for the reset it waits for.
+    call(&server, &a, "core.reset", json!({"mode": "hold"}))
+        .await
+        .unwrap();
+    let r = call(
+        &server,
+        &a,
+        "core.run_until",
+        json!({"until": [{"reset": true}], "timeout_ms": 500, "on_timeout": "keep_running"}),
+    )
+    .await
+    .unwrap();
+    assert!(!held());
+    assert_eq!(r["stopped_by"], "timeout", "{r}");
+    assert_eq!(r["state"]["run"], "running", "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_disconnects_mid_call_gives_up_control_at_once() {
     let (_demo, server) = steady(Duration::from_secs(120));
     let b = client(2, "agent-b", ClientKind::Agent);

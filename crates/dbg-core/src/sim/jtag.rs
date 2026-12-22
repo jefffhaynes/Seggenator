@@ -62,6 +62,11 @@ pub trait SimTap: fmt::Debug + Send {
     /// One TCK cycle in Run-Test/Idle, the time a device gets to act on an update before
     /// the next scan.
     fn idle(&mut self) {}
+
+    /// The probe asserts or releases the chip's reset line.
+    fn set_reset_line(&mut self, asserted: bool) {
+        let _ = asserted;
+    }
 }
 
 /// A device with BYPASS, an IDCODE register if it has an IDCODE, and optionally a
@@ -353,7 +358,10 @@ impl Probe for SimChain {
         Err(Error::ProbeStatus(Status::Unsupported))
     }
 
-    fn set_reset(&mut self, _asserted: bool) -> Result<()> {
+    fn set_reset(&mut self, asserted: bool) -> Result<()> {
+        for tap in &mut self.taps {
+            tap.set_reset_line(asserted);
+        }
         Ok(())
     }
 

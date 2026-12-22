@@ -291,6 +291,8 @@ pub struct SimDebugModule {
     active: bool,
     hartsel: u32,
     in_reset: bool,
+    /// The chip's reset line is held asserted.
+    reset_line: bool,
     data: [u32; 12],
     datacount: usize,
     progbuf: [u32; 16],
@@ -322,6 +324,7 @@ impl SimDebugModule {
             active: false,
             hartsel: 0,
             in_reset: false,
+            reset_line: false,
             data: [0; 12],
             datacount: 2,
             progbuf: [0; 16],
@@ -422,6 +425,20 @@ impl SimDebugModule {
                 hart.halt(5);
             }
         }
+    }
+
+    /// Asserts or releases the chip's reset line. The harts are unavailable while it is
+    /// asserted, and start at their reset vectors when it is released.
+    pub fn set_reset_line(&mut self, asserted: bool) {
+        if self.reset_line && !asserted {
+            self.reset_harts();
+        }
+        self.reset_line = asserted;
+    }
+
+    /// Whether the chip's reset line is asserted.
+    pub fn reset_line(&self) -> bool {
+        self.reset_line
     }
 
     /// Takes the power from hart `index`, which makes it unavailable.
@@ -670,7 +687,7 @@ impl SimDebugModule {
             return value | dmstatus::ANYNONEXISTENT | dmstatus::ALLNONEXISTENT;
         };
         let hart = &self.harts[index];
-        if self.in_reset || !hart.powered {
+        if self.in_reset || self.reset_line || !hart.powered {
             return value | dmstatus::ANYUNAVAIL | dmstatus::ALLUNAVAIL;
         }
         // anyhalted and allhalted, or anyrunning and allrunning.
@@ -719,7 +736,7 @@ impl SimDebugModule {
             }
         }
         let has_reset_halt_req = self.has_reset_halt_req;
-        let in_reset = self.in_reset;
+        let in_reset = self.in_reset || self.reset_line;
         let Some(index) = self.selected() else {
             return;
         };
@@ -1214,5 +1231,9 @@ impl SimTap for SimDtm {
 
     fn idle(&mut self) {
         self.idle += 1;
+    }
+
+    fn set_reset_line(&mut self, asserted: bool) {
+        self.lock().set_reset_line(asserted);
     }
 }

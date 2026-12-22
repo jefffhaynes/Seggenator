@@ -184,9 +184,9 @@ impl ArmContext {
         self.lost.is_some()
     }
 
-    /// Whether every core is halted, so that polling can slow down.
-    pub fn all_halted(&self) -> bool {
-        self.cores.iter().all(|c| c.run == RunState::Halted)
+    /// Whether no core runs code, so that polling can slow down.
+    pub fn is_quiet(&self) -> bool {
+        self.held_in_reset || self.cores.iter().all(|c| c.run == RunState::Halted)
     }
 
     /// Marks the session closed and says so, once the worker has let the target go.
@@ -337,11 +337,27 @@ impl ArmContext {
     /// Reads every core's status and turns changes into events.
     pub fn poll(&mut self) -> Result<()> {
         self.check_alive()?;
+        if self.held_in_reset {
+            return self.poll_in_reset();
+        }
         for index in 0..self.cores.len() {
             self.observe(index, None, true)?;
         }
         self.publish();
         Ok(())
+    }
+
+    /// Checks that the probe still answers while it holds the target in reset. The cores do
+    /// nothing until they are let go, and on many chips can't be read meanwhile.
+    fn poll_in_reset(&mut self) -> Result<()> {
+        let read = self
+            .target
+            .debug_port()
+            .read_dp(dbg_core::adi::DpRegister::CTRL_STAT);
+        match read.map_err(|e| self.convert(e)) {
+            Err(e @ Error::ProbeLost(_)) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Reads one core's `DHCSR` and updates its track. `known` is the halt reason when the
@@ -493,15 +509,28 @@ impl ArmContext {
         if self.cores[index].run == RunState::Halted {
             return Ok(self.core_state(index));
         }
+        if self.held_in_reset {
+            return Err(Error::InvalidArgument(
+                "the target is held in reset; reset it with a halt to stop it on its first \
+                 instruction"
+                    .into(),
+            ));
+        }
         self.with_core(index, |c| c.halt())?;
         self.on_halted(index, Some(HaltReason::Request), true)?;
         self.publish();
         Ok(self.core_state(index))
     }
 
+    /// Lets a core run. While the session holds the target in reset, lets go of the reset,
+    /// after which every core runs.
     pub fn resume(&mut self, core: CoreId) -> Result<CoreState> {
         let index = self.core_index(core)?;
         self.check_alive()?;
+        if self.held_in_reset {
+            self.reset(ResetKind::Run, None)?;
+            return Ok(self.core_state(index));
+        }
         if self.cores[index].run == RunState::Halted {
             self.step_over_breakpoint(index)?;
         }
@@ -587,7 +616,7 @@ impl ArmContext {
                     .map_err(|e| self.convert(e))?;
                 self.held_in_reset = true;
                 for track in &mut self.cores {
-                    track.run = RunState::Unknown;
+                    track.run = RunState::InReset;
                     track.reason = None;
                     track.pc = None;
                 }

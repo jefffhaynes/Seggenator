@@ -441,7 +441,10 @@ async fn run(
         .any(|w| matches!(w, Watch::Rtt { .. } | Watch::Variable { .. }));
     let mut rtt_cursor = ses.rtt_log.next_seq();
     let mut after = shared.events.latest();
-    if ses.is_halted(core) {
+    // Letting go of a held reset shows as a reset of its own, which is where the wait starts
+    // rather than what it waits for.
+    let mut releases_reset = ses.is_in_reset(core);
+    if ses.is_halted(core) || releases_reset {
         ses.resuming(core);
         ses.engine.resume(core).await.map_err(engine_error)?;
     }
@@ -499,6 +502,9 @@ async fn run(
                     ApiError::new(dbg_api::ErrorKind::ProbeDisconnected, event.summary)
                         .hint("Check the cable and the target's power, then open a new session."),
                 );
+            }
+            if event.kind == EventKind::Reset && std::mem::take(&mut releases_reset) {
+                continue;
             }
             if let Some(stop) = classify(ses, core, &watches, event) {
                 return Ok((stop, started.elapsed()));
