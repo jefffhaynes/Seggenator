@@ -5,6 +5,11 @@
 //! triggers, which only a halted hart can change, so setting or clearing one on a running
 //! hart halts it for the moment that takes. Memory goes through System Bus Access where
 //! the Debug Module has it, and otherwise through the program buffer of a halted hart.
+//!
+//! A hart can be unavailable: powered down or held in reset. The session carries on with
+//! the others and prepares that one when it becomes available. A hart that was reset or
+//! unavailable has lost its triggers, so they are set again as soon as a poll sees it;
+//! code that runs before then goes past its breakpoints.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,7 +74,12 @@ struct HartTrack {
     pc: Option<u64>,
     /// The next halt is the end of a single step.
     stepping: bool,
-    /// What each trigger is set to.
+    /// The hart has been available since the session opened, so that its width, ISA and
+    /// number of triggers are known.
+    prepared: bool,
+    /// The hart itself has the triggers below, and halts on `ebreak`.
+    armed: bool,
+    /// What each trigger is set to, or will be once the hart is armed.
     triggers: Vec<Option<TriggerUse>>,
 }
 
@@ -106,6 +116,14 @@ fn isa_string(xlen: u8, misa: u64) -> String {
     isa
 }
 
+/// The registers every hart has: `x0` to `x31` and `pc`.
+fn core_registers() -> Vec<Register> {
+    rv::Register::core()
+        .into_iter()
+        .map(Register::RiscV)
+        .collect()
+}
+
 /// The RISC-V register `reg` names.
 fn riscv_register(reg: Register) -> Result<rv::Register> {
     reg.riscv()
@@ -128,6 +146,8 @@ impl RiscvContext {
                 reason: None,
                 pc: None,
                 stepping: false,
+                prepared: false,
+                armed: false,
                 triggers: Vec::new(),
             })
             .collect();
@@ -144,10 +164,8 @@ impl RiscvContext {
         }
     }
 
-    /// Prepares every hart: halts it for a moment (unless a halt was asked for, when it
-    /// stays halted) to read its width, ISA and triggers, clears stale triggers, makes
-    /// `ebreak` halt it, and reads the initial state. Harts halted before the session
-    /// stay halted.
+    /// Prepares every hart that is available (see [`prepare`](Self::prepare)) and reads the
+    /// initial state. Harts halted before the session stay halted.
     pub fn setup(&mut self, setup: &AttachSetup) -> Result<()> {
         if setup.out_of_reset {
             return Err(Error::Unsupported(
@@ -158,12 +176,49 @@ impl RiscvContext {
         }
         self.leave_halted = setup.leave_halted;
         for index in 0..self.harts.len() {
-            let keep_halted = setup.halt;
-            let (xlen, misa, triggers) = self.with_hart(index, |dm| {
-                let was_halted = dm.status()?.halted;
-                if !was_halted {
-                    dm.halt()?;
-                }
+            self.prepare(index, setup.halt)?;
+        }
+        let Some(known) = self.harts.iter().position(|h| h.prepared) else {
+            return Err(Error::NoTarget(
+                "the chip's Debug Module answers, but every hart is powered down or held in reset"
+                    .into(),
+            ));
+        };
+        // Clients get the description now and keep it, so a hart that can't be asked is
+        // described like one that could, as far as harts of one chip are usually alike.
+        let alike = self.info.cores[known].clone();
+        for (track, core) in self.harts.iter().zip(&mut self.info.cores) {
+            if !track.prepared {
+                core.arch = alike.arch.clone();
+                core.breakpoints = alike.breakpoints;
+                core.watchpoints = alike.watchpoints;
+                core.registers = core_registers();
+            }
+        }
+        if self.info.chip.is_empty() {
+            self.info.chip = format!("{} (unknown chip)", alike.core_type);
+        }
+        for index in 0..self.harts.len() {
+            let known = setup.halt.then_some(HaltReason::Request);
+            self.observe(index, known, false)?;
+        }
+        self.publish();
+        Ok(())
+    }
+
+    /// Reads the width, ISA and triggers of hart `index`, clears stale triggers and makes
+    /// `ebreak` halt it. A running hart is halted for the moment that takes, or for good
+    /// with `keep_halted`. An unavailable hart is left for later.
+    fn prepare(&mut self, index: usize, keep_halted: bool) -> Result<()> {
+        let found = self.with_hart(index, |dm| {
+            let status = dm.status()?;
+            if status.unavailable {
+                return Ok(None);
+            }
+            if status.have_reset {
+                dm.acknowledge_reset()?;
+            }
+            let ask = |dm: &mut RiscvDebug| {
                 let xlen = dm.xlen()?;
                 // misa may read 0, or not exist: it then says nothing about extensions.
                 let misa = dm.read_csr(csr::MISA).unwrap_or(0);
@@ -172,36 +227,38 @@ impl RiscvContext {
                     dm.clear_trigger(slot)?;
                 }
                 dm.set_ebreak_halts(true)?;
-                if !was_halted && !keep_halted {
-                    dm.resume()?;
-                }
-                Ok((xlen, misa, triggers))
-            })?;
-            let has_fpu = misa & ((1 << 5) | (1 << 3)) != 0;
-            let mut registers: Vec<Register> = rv::Register::core()
-                .into_iter()
-                .map(Register::RiscV)
-                .collect();
-            if has_fpu {
-                registers.extend((0..32).map(|n| Register::RiscV(rv::Register::Fpr(n))));
+                Ok(Some((xlen, misa, triggers)))
+            };
+            if status.halted {
+                return ask(dm);
             }
-            let core = &mut self.info.cores[index];
-            core.core_type = isa_string(xlen, misa);
-            core.arch = format!("rv{xlen}");
-            core.has_fpu = has_fpu;
-            core.breakpoints = triggers.min(255) as u8;
-            core.watchpoints = core.breakpoints;
-            core.registers = registers;
-            self.harts[index].triggers = vec![None; triggers];
+            dm.halt()?;
+            let found = ask(dm);
+            if keep_halted {
+                return found;
+            }
+            let resumed = dm.resume();
+            found.and_then(|f| resumed.map(|()| f))
+        })?;
+        let Some((xlen, misa, triggers)) = found else {
+            return Ok(());
+        };
+        let has_fpu = misa & ((1 << 5) | (1 << 3)) != 0;
+        let mut registers = core_registers();
+        if has_fpu {
+            registers.extend((0..32).map(|n| Register::RiscV(rv::Register::Fpr(n))));
         }
-        if self.info.chip.is_empty() {
-            self.info.chip = format!("{} (unknown chip)", self.info.cores[0].core_type);
-        }
-        for index in 0..self.harts.len() {
-            let known = setup.halt.then_some(HaltReason::Request);
-            self.observe(index, known, false)?;
-        }
-        self.publish();
+        let core = &mut self.info.cores[index];
+        core.core_type = isa_string(xlen, misa);
+        core.arch = format!("rv{xlen}");
+        core.has_fpu = has_fpu;
+        core.breakpoints = triggers.min(255) as u8;
+        core.watchpoints = core.breakpoints;
+        core.registers = registers;
+        let track = &mut self.harts[index];
+        track.triggers = vec![None; triggers];
+        track.prepared = true;
+        track.armed = true;
         Ok(())
     }
 
@@ -376,6 +433,21 @@ impl RiscvContext {
         result.map_err(|e| self.convert(e))
     }
 
+    /// Fails if hart `index` is unavailable. A hart that has become available since the
+    /// last poll is prepared.
+    fn require_available(&mut self, index: usize) -> Result<()> {
+        if self.with_hart(index, |dm| dm.status())?.unavailable {
+            return Err(Error::NoTarget(format!(
+                "{} is powered down or held in reset",
+                self.info.cores[index].name
+            )));
+        }
+        if !self.harts[index].armed {
+            self.rearm(index)?;
+        }
+        Ok(())
+    }
+
     /// Runs `f` with hart `index` selected and halted: a running hart is halted for it
     /// and let run again afterwards, without that showing as a halt.
     fn with_hart_halted<R>(
@@ -408,16 +480,30 @@ impl RiscvContext {
     /// Reads one hart's status and updates its track. `known` is the halt reason when
     /// the caller already knows it; `notify` emits events for changes.
     fn observe(&mut self, index: usize, known: Option<HaltReason>, notify: bool) -> Result<()> {
-        let status = self.with_hart(index, |dm| dm.status())?;
-        if status.have_reset {
+        let mut status = self.with_hart(index, |dm| dm.status())?;
+        let was_reset = status.have_reset;
+        if was_reset || status.unavailable {
+            self.harts[index].armed = false;
+        }
+        if was_reset {
             self.with_hart(index, |dm| dm.acknowledge_reset())?;
             if notify {
                 self.emit(EventKind::Reset { kind: None });
             }
         }
+        if !self.harts[index].armed && !status.unavailable {
+            // This can fail while the chip is still starting. The hart then stays
+            // unarmed, and the next poll tries again.
+            if let Err(e) = self.rearm(index)
+                && self.is_lost()
+            {
+                return Err(e);
+            }
+            status = self.with_hart(index, |dm| dm.status())?;
+        }
         let before = self.harts[index].run;
         if status.halted {
-            if before != RunState::Halted || known.is_some() {
+            if before != RunState::Halted || known.is_some() || was_reset {
                 self.on_halted(index, known, notify)?;
             }
             return Ok(());
@@ -498,6 +584,7 @@ impl RiscvContext {
         if self.harts[index].run == RunState::Halted {
             return Ok(self.core_state(index));
         }
+        self.require_available(index)?;
         self.with_hart(index, |dm| dm.halt())?;
         self.on_halted(index, Some(HaltReason::Request), true)?;
         self.publish();
@@ -636,7 +723,15 @@ impl RiscvContext {
                     released.map_err(|e| self.convert(e))?;
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                self.with_hart(0, |dm| dm.reset(true))?;
+                // The wait for the reset to end goes by one hart, which must be one that
+                // comes out of it.
+                let lead = self
+                    .harts
+                    .iter()
+                    .position(|h| h.run != RunState::Unknown)
+                    .or_else(|| self.harts.iter().position(|h| h.prepared))
+                    .unwrap_or(0);
+                self.with_hart(lead, |dm| dm.reset(true))?;
                 for index in 0..self.harts.len() {
                     self.rearm(index)?;
                 }
@@ -662,32 +757,44 @@ impl RiscvContext {
         })
     }
 
-    /// After a reset: acknowledges it on hart `index`, and sets its triggers and
-    /// `ebreak` halting again, halting it for a moment if it runs.
+    /// Sets the triggers and `ebreak` halting of hart `index` again after it was reset or
+    /// unavailable, halting it for a moment if it runs, and acknowledges a reset. A hart
+    /// the session has not seen available before is prepared instead, and one that is
+    /// unavailable stays unarmed.
     fn rearm(&mut self, index: usize) -> Result<()> {
+        if !self.harts[index].prepared {
+            return self.prepare(index, false);
+        }
+        self.harts[index].armed = false;
         let uses = self.harts[index].triggers.clone();
-        self.with_hart(index, |dm| {
+        let armed = self.with_hart(index, |dm| {
             let status = dm.status()?;
             if status.have_reset {
                 dm.acknowledge_reset()?;
             }
             if status.unavailable {
-                return Ok(());
+                return Ok(false);
             }
-            if !status.halted {
-                dm.halt()?;
-            }
-            dm.set_ebreak_halts(true)?;
-            for (slot, u) in uses.iter().enumerate() {
-                if let Some(u) = u {
-                    dm.set_trigger(slot, &u.trigger())?;
+            let set = |dm: &mut RiscvDebug| {
+                dm.set_ebreak_halts(true)?;
+                for (slot, u) in uses.iter().enumerate() {
+                    match u {
+                        Some(u) => dm.set_trigger(slot, &u.trigger())?,
+                        None => dm.clear_trigger(slot)?,
+                    }
                 }
+                Ok(true)
+            };
+            if status.halted {
+                return set(dm);
             }
-            if !status.halted {
-                dm.resume()?;
-            }
-            Ok(())
-        })
+            dm.halt()?;
+            let result = set(dm);
+            let resumed = dm.resume();
+            result.and_then(|armed| resumed.map(|()| armed))
+        })?;
+        self.harts[index].armed = armed;
+        Ok(())
     }
 
     // Registers.
@@ -797,9 +904,12 @@ impl RiscvContext {
         }
     }
 
-    /// Turns trigger `slot` of hart `index` off and forgets it.
+    /// Turns trigger `slot` of hart `index` off and forgets it. An unarmed hart is only
+    /// given the triggers still recorded when it is armed.
     fn disarm(&mut self, index: usize, slot: usize) -> Result<()> {
-        self.with_hart_halted(index, |dm| dm.clear_trigger(slot))?;
+        if self.harts[index].armed {
+            self.with_hart_halted(index, |dm| dm.clear_trigger(slot))?;
+        }
         self.harts[index].triggers[slot] = None;
         Ok(())
     }
@@ -822,6 +932,7 @@ impl RiscvContext {
                 comparator: Some(slot as u8),
             });
         }
+        self.require_available(index)?;
         let slot = self.free_trigger(index, "breakpoint")?;
         self.arm(index, slot, using)?;
         Ok(Breakpoint {
@@ -851,6 +962,7 @@ impl RiscvContext {
         kind: WatchKind,
     ) -> Result<Watchpoint> {
         let index = self.core_index(core)?;
+        self.require_available(index)?;
         let slot = self.free_trigger(index, "watchpoint")?;
         let watchpoint = Watchpoint {
             address,
