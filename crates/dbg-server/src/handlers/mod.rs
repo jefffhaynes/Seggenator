@@ -20,7 +20,7 @@ use dbg_api::methods::events::EventKind;
 use dbg_api::methods::{
     api as m_api, breakpoint as m_bp, chip, confirm, core as m_core, events, fault,
     flash as m_flash, job, lease, mem as m_mem, probe, record, resource, rtt as m_rtt,
-    session as m_session, sym as m_sym, var, watchpoint as m_wp,
+    server as m_server, session as m_session, sym as m_sym, var, watchpoint as m_wp,
 };
 use dbg_api::tier::Tier;
 use dbg_sym::ResolvedLocation;
@@ -81,16 +81,18 @@ pub(crate) fn router(shared: Shared) -> Router<Shared> {
         .route::<confirm::ConfirmGrant, _, _>(meta::confirm_grant)
         .route::<confirm::ConfirmList, _, _>(meta::confirm_list)
         .route::<resource::ResourceRead, _, _>(meta::resource_read)
+        .route::<m_server::ServerStop, _, _>(meta::stop)
 }
 
 /// Control-tier methods that do not need the session's lease: they open a session, are
-/// about the lease itself, or are a person's decision.
+/// about the lease itself or the server, or are a person's decision.
 const LEASE_EXEMPT: &[&str] = &[
     "session.open",
     "lease.take",
     "lease.release",
     "job.cancel",
     "confirm.grant",
+    "server.stop",
 ];
 
 /// Successful calls not worth a journal entry: reads that clients repeat.
@@ -147,7 +149,9 @@ impl Hooks<Shared> for Policy {
             let Some(ses) = shared.session_of_params(call.params) else {
                 return Ok(());
             };
-            if let Some(change) = ses.claim(&call.ctx.client, shared.config.lease_idle, true)? {
+            let change = ses.claim(&call.ctx.client, shared.config.lease_idle, true)?;
+            let _ = call.session.set(ses.handle);
+            if let Some(change) = change {
                 shared.events.push(
                     Some(ses.handle),
                     EventKind::Lease,
@@ -176,10 +180,7 @@ impl Hooks<Shared> for Policy {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             // The control call `before` counted on the lease has finished.
-            if call.tier >= Tier::Control
-                && !LEASE_EXEMPT.contains(&call.method)
-                && let Some(ses) = shared.session_of_params(call.params)
-            {
+            if let Some(ses) = call.session.get().and_then(|h| shared.find_session(*h)) {
                 ses.end_call(call.ctx.client.id);
             }
             let session = match outcome {

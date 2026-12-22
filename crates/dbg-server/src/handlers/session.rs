@@ -77,6 +77,13 @@ pub(crate) async fn probes(shared: Shared, _ctx: Ctx, _p: ProbeList) -> ApiResul
                 capabilities,
                 session: d.session.map(|s| dbg_api::SessionHandle(s.0)),
                 note: ses.as_ref().map(|s| {
+                    if !s.engine.is_open() {
+                        return format!(
+                            "{} was open on it when it stopped answering; opening a session \
+                             on it closes that one.",
+                            s.handle
+                        );
+                    }
                     format!(
                         "In use by {} ({}{}).",
                         s.handle,
@@ -105,7 +112,10 @@ pub(crate) async fn probes(shared: Shared, _ctx: Ctx, _p: ProbeList) -> ApiResul
         ),
     };
     let mut reply = Reply::new(summary, Probes { probes: Vec::new() });
-    if let Some(free) = probes.iter().find(|p| p.session.is_none()) {
+    let free = probes
+        .iter()
+        .find(|p| p.session.is_none_or(|s| shared.is_dead(s)));
+    if let Some(free) = free {
         reply = reply.next(Next::new(
             "session.open",
             json!({"probe": free.probe}),
@@ -122,7 +132,13 @@ async fn pick_probe(shared: &Shared, probe: Option<ProbeHandle>) -> ApiResult<en
         return Ok(engine::ProbeId(p.id().to_owned()));
     }
     let found = shared.engine.probes().await.map_err(engine_error)?;
-    let free: Vec<_> = found.iter().filter(|d| d.session.is_none()).collect();
+    let free: Vec<_> = found
+        .iter()
+        .filter(|d| {
+            d.session
+                .is_none_or(|s| shared.is_dead(dbg_api::SessionHandle(s.0)))
+        })
+        .collect();
     match (found.len(), free.len()) {
         (0, _) => Err(
             ApiError::new(ErrorKind::ProbeNotFound, "no probe is plugged in")
@@ -184,13 +200,23 @@ pub(crate) async fn open(
     p: SessionOpen,
 ) -> ApiResult<Reply<SessionOpened>> {
     let _opening = shared.opening.lock().await;
+    if *shared.stopping.borrow() {
+        return Err(
+            ApiError::new(ErrorKind::Transport, "the debug server is stopping")
+                .hint("Connect again in a moment; every dbg command starts a new debug server when none is running."),
+        );
+    }
     let probe = pick_probe(&shared, p.probe).await?;
-    // Joining: a session on this probe is already open.
-    if let Some(existing) = shared
+    let mut existing = shared
         .sessions()
         .into_iter()
-        .find(|s| s.probe.id() == probe.0)
-    {
+        .find(|s| s.probe.id() == probe.0);
+    // A session whose probe stopped answering never recovers, and still holds the probe.
+    if let Some(dead) = existing.take_if(|s| !s.engine.is_open()) {
+        close_session(&shared, &dead, false).await;
+    }
+    // Joining: a session on this probe is already open.
+    if let Some(existing) = existing {
         let mut image = existing.image().map(|i| i.info(existing.image_status()));
         if let Some(path) = p.image
             && image.as_ref().is_none_or(|i| i.path != path)

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbg_api::{Api, ApiResult, Call, ClientInfo, ClientKind, ErrorKind};
+use dbg_engine::sim::SimTarget;
 use dbg_server::sim::{Demo, Scenario};
 use dbg_server::{Server, ServerConfig};
 use serde_json::{Value, json};
@@ -269,4 +270,75 @@ async fn writes_past_the_end_of_the_address_space_are_refused() {
     .await
     .unwrap_err();
     assert_eq!(e.kind, ErrorKind::OutOfRange, "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn opening_after_the_probe_dropped_out_starts_a_new_session() {
+    let (demo, server) = steady(Duration::from_secs(120));
+    let a = client(1, "agent-a", ClientKind::Agent);
+    let first = call(&server, &a, "session.open", json!({})).await.unwrap();
+    let old = first["session"].as_str().unwrap().to_owned();
+
+    demo.simulator.sim.lock().unplugged = true;
+    let e = call(&server, &a, "core.halt", json!({})).await.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::ProbeDisconnected, "{e}");
+    let s = call(&server, &a, "session.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(s["state"]["run"], "detached", "{s}");
+
+    // Plugged in again, the probe is offered as free although the old session is listed.
+    demo.simulator.sim.lock().unplugged = false;
+    let probes = call(&server, &a, "probe.list", json!({})).await.unwrap();
+    assert_eq!(probes["next"][0]["method"], "session.open", "{probes}");
+
+    let second = call(&server, &a, "session.open", json!({})).await.unwrap();
+    assert_eq!(second["opened"], true, "{second}");
+    assert_ne!(second["session"], old.as_str(), "{second}");
+    assert_eq!(second["state"]["run"], "running", "{second}");
+    let sessions = call(&server, &a, "session.list", json!({})).await.unwrap();
+    assert_eq!(
+        sessions["sessions"].as_array().map(Vec::len),
+        Some(1),
+        "the dead session is closed: {sessions}"
+    );
+    // The new session works without naming it.
+    call(&server, &a, "core.halt", json!({})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_names_no_session_ends_its_hold_when_a_second_session_opens() {
+    let (demo, server) = steady(Duration::from_millis(300));
+    let a = client(1, "agent-a", ClientKind::Agent);
+    let b = client(2, "agent-b", ClientKind::Agent);
+    let first = call(&server, &a, "session.open", json!({})).await.unwrap();
+    wait_for_rtt(&server, &a).await;
+
+    // The call goes to the only session, and is still running when a second one opens.
+    let waiting = tokio::spawn({
+        let (server, a) = (server.clone(), a.clone());
+        async move { call(&server, &a, "core.run_until", never(700)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let other = demo.engine.add_simulator(SimTarget::free_running());
+    call(
+        &server,
+        &b,
+        "session.open",
+        json!({"probe": format!("probe:{}", other.id)}),
+    )
+    .await
+    .unwrap();
+    waiting.await.unwrap().unwrap();
+
+    // Once the holder has been idle for long enough, another agent can take over.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    call(
+        &server,
+        &b,
+        "core.halt",
+        json!({"session": first["session"]}),
+    )
+    .await
+    .expect("the first session is idle, not busy with a call that has ended");
 }

@@ -341,8 +341,13 @@ folder: `%LOCALAPPDATA%\dbg` on Windows, `~/Library/Application Support/dbg` on 
 **The debug server's log.** Every command starts the debug server when it isn't running,
 and it keeps running in the background for the next one. It logs to `dbgd.log`: in
 `%TEMP%` on Windows, and next to its socket elsewhere (`$XDG_RUNTIME_DIR/dbg` or
-`~/.dbg`). To stop it: `pkill -f "dbg daemon"` on Linux and macOS, or end `dbg.exe` in
-Task Manager on Windows.
+`~/.dbg`). To stop it: `dbg daemon --stop`.
+
+**After updating dbg.** A debug server from before the update keeps running until something
+stops it. The next `dbg` command replaces it if nothing uses it, and otherwise says so and
+carries on with the old one: close the app and restart the agents that use `dbg mcp`, or run
+`dbg daemon --stop --force`, which closes their sessions. On Windows, run `dbg daemon --stop`
+before the update if the installer says that `dbg.exe` is in use.
 
 Something else? [Open an issue](https://github.com/jefffhaynes/Seggenator/issues) with
 the output of `dbg --version`, `dbg list --json` and the command that failed.

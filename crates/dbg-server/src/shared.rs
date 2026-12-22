@@ -36,6 +36,11 @@ pub(crate) struct Inner {
     /// Clients whose connection has closed. Their long polls can still finish afterwards,
     /// and must not list them as users of a session again.
     gone: Mutex<HashSet<u64>>,
+    /// Clients with an open connection.
+    connected: Mutex<HashSet<u64>>,
+    /// Whether the server is about to stop. Set with `opening` held, so that a session
+    /// either is open before the server decides to stop or does not open.
+    pub stopping: tokio::sync::watch::Sender<bool>,
 }
 
 /// The server's shared state; cheap to clone.
@@ -62,6 +67,8 @@ impl Inner {
             next_breakpoint: AtomicU32::new(1),
             opening: tokio::sync::Mutex::new(()),
             gone: Mutex::new(HashSet::new()),
+            connected: Mutex::new(HashSet::new()),
+            stopping: tokio::sync::watch::Sender::new(false),
         }
     }
 
@@ -76,6 +83,13 @@ impl Inner {
 
     pub fn find_session(&self, handle: SessionHandle) -> Option<Arc<Ses>> {
         self.map().get(&handle.0).cloned()
+    }
+
+    /// Whether `handle` is a session that is still listed although its probe stopped
+    /// answering, so that nothing can be done with it but close it.
+    pub fn is_dead(&self, handle: SessionHandle) -> bool {
+        self.find_session(handle)
+            .is_some_and(|s| !s.engine.is_open())
     }
 
     pub fn insert_session(&self, ses: Arc<Ses>) {
@@ -126,8 +140,30 @@ impl Inner {
         BreakpointHandle(self.next_breakpoint.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// Notes that a client's connection opened.
+    pub fn client_connected(&self, client: u64) {
+        self.connected
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(client);
+    }
+
+    /// How many clients other than `client` are connected.
+    pub fn connected_besides(&self, client: u64) -> usize {
+        self.connected
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|c| **c != client)
+            .count()
+    }
+
     /// Releases every lease a client holds and forgets it as a user of sessions.
     pub fn release_leases_of(&self, client: u64) {
+        self.connected
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&client);
         self.gone
             .lock()
             .unwrap_or_else(|p| p.into_inner())

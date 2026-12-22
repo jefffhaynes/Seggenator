@@ -1,11 +1,11 @@
 //! Methods about the API and the server rather than the target: api.*, client.*,
-//! events.*, job.*, record.*, lease.*, confirm.* and resource.*.
+//! events.*, job.*, record.*, lease.*, confirm.*, resource.* and server.*.
 
 use std::time::Duration;
 
 use dbg_api::api::Ctx;
 use dbg_api::client::ClientKind;
-use dbg_api::error::{ApiError, ApiResult};
+use dbg_api::error::{ApiError, ApiResult, ErrorKind};
 use dbg_api::methods::api::{
     ApiDescribe, ClientHello, Description, Hello, MethodSummary, TierPolicy,
 };
@@ -15,6 +15,7 @@ use dbg_api::methods::job::{JobCancel, JobInfo, JobState, JobStatus, JobWait};
 use dbg_api::methods::lease::{LeaseInfo, LeaseRelease, LeaseStatus, LeaseTake};
 use dbg_api::methods::record::{RecordQuery, Records};
 use dbg_api::methods::resource::{ResourceRead, ResourceSlice};
+use dbg_api::methods::server::{ServerStop, ServerStopping};
 use dbg_api::reply::{Next, Reply, ResourceRef};
 use dbg_api::tier::Tier;
 use dbg_api::uri::ResourceUri;
@@ -116,6 +117,9 @@ pub(crate) async fn describe(
         Description {
             api_version: API_VERSION.into(),
             server: shared.config.name.clone(),
+            outdated: (shared.config.process.as_ref())
+                .and_then(|p| p.program.as_ref())
+                .is_some_and(crate::ProgramFile::replaced),
             client: (*ctx.client).clone(),
             methods,
             tiers,
@@ -514,4 +518,66 @@ pub(crate) async fn resource_read(
         },
     )
     .with_state(ses.map(|s| s.state())))
+}
+
+pub(crate) async fn stop(
+    shared: Shared,
+    ctx: Ctx,
+    p: ServerStop,
+) -> ApiResult<Reply<ServerStopping>> {
+    let Some(process) = &shared.config.process else {
+        return Err(ApiError::unsupported(format!(
+            "{} is part of the program that uses it, so it has no process of its own to stop",
+            shared.config.name
+        ))
+        .hint("Close that program instead."));
+    };
+    if p.force && ctx.client.kind != ClientKind::Person {
+        return Err(ApiError::new(
+            ErrorKind::PolicyDenied,
+            "only a person may stop the debug server while others use it",
+        )
+        .hint("Ask a person to run `dbg daemon --stop --force`, or stop it without `force` once nothing uses it."));
+    }
+    if p.background_only && !process.background {
+        return Err(ApiError::new(
+            ErrorKind::PolicyDenied,
+            "it was started by hand, possibly with options of its own",
+        ));
+    }
+    // No session opens between the checks and the decision to stop.
+    let _opening = shared.opening.lock().await;
+    let sessions: Vec<_> = shared.sessions().iter().map(|s| s.handle).collect();
+    let others = shared.connected_besides(ctx.client.id);
+    if !p.force {
+        let open = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("one {one}")),
+            n => Some(format!("{n} {many}")),
+        };
+        let uses: Vec<String> = [
+            open(sessions.len(), "open session", "open sessions"),
+            open(others, "other connected client", "other connected clients"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !uses.is_empty() {
+            return Err(ApiError::new(
+                ErrorKind::Busy,
+                format!("the debug server is in use: {}", uses.join(" and ")),
+            )
+            .hint("Close the sessions with session.close and the programs connected to it (the app, an agent's `dbg mcp`), or have a person run `dbg daemon --stop --force`."));
+        }
+    }
+    shared.stopping.send_replace(true);
+    let summary = match sessions.len() {
+        0 => format!("{} is stopping.", shared.config.name),
+        n => format!(
+            "{} is stopping, which closes {n} session{}; the targets run on.",
+            shared.config.name,
+            if n == 1 { "" } else { "s" }
+        ),
+    };
+    Ok(Reply::new(summary, ServerStopping { sessions }))
 }

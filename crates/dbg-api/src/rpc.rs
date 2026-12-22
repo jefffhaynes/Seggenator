@@ -252,7 +252,9 @@ async fn hello(client: &Arc<RwLock<Arc<ClientInfo>>>, params: Value) -> ApiResul
     serde_json::to_value(reply).map_err(|e| ApiError::internal(e.to_string()))
 }
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RpcErrorObject>>>>>;
+/// Calls waiting for their answer, by request id, or `None` once the connection has closed
+/// and no answer can come any more.
+type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, RpcErrorObject>>>>>>;
 
 /// An [`Api`] that forwards calls to a server over a JSON-RPC stream.
 ///
@@ -278,7 +280,7 @@ impl RpcClient {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, mut rx) = mpsc::channel::<String>(64);
-        let pending: Pending = Arc::default();
+        let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         tokio::spawn(async move {
             let mut writer = writer;
             while let Some(line) = rx.recv().await {
@@ -311,10 +313,11 @@ impl RpcClient {
                     deliver(&reader_pending, m);
                 }
             }
-            // The connection closed: fail every call still waiting.
-            let waiting: Vec<_> = reader_pending
+            // The connection closed: fail every call still waiting, and any made later.
+            let waiting = reader_pending
                 .lock()
-                .map(|mut p| p.drain().collect())
+                .ok()
+                .and_then(|mut p| p.take())
                 .unwrap_or_default();
             for (_, sender) in waiting {
                 let _ = sender.send(Err(ApiError::new(
@@ -344,10 +347,6 @@ impl RpcClient {
     pub async fn request(&self, method: &str, params: Value) -> ApiResult<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
-        self.pending
-            .lock()
-            .map_err(|_| ApiError::internal("client state poisoned"))?
-            .insert(id, sender);
         let line =
             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         let gone = || {
@@ -357,6 +356,12 @@ impl RpcClient {
             )
             .hint("Check that the daemon is running (dbg daemon), then reconnect.")
         };
+        self.pending
+            .lock()
+            .map_err(|_| ApiError::internal("client state poisoned"))?
+            .as_mut()
+            .ok_or_else(gone)?
+            .insert(id, sender);
         self.tx.send(line).await.map_err(|_| gone())?;
         match receiver.await {
             Ok(Ok(value)) => Ok(value),
@@ -370,7 +375,7 @@ fn deliver(pending: &Pending, message: Value) {
     let Some(id) = message.get("id").and_then(Value::as_u64) else {
         return;
     };
-    let Some(sender) = pending.lock().ok().and_then(|mut p| p.remove(&id)) else {
+    let Some(sender) = (pending.lock().ok()).and_then(|mut p| p.as_mut()?.remove(&id)) else {
         return;
     };
     let outcome = match (message.get("result"), message.get("error")) {
@@ -482,15 +487,17 @@ impl Endpoint {
     /// Fails with [`io::ErrorKind::AddrInUse`] if another server already answers here. A
     /// stale socket file left by a server that died is removed.
     pub async fn serve(&self, api: Arc<dyn Api>) -> io::Result<()> {
-        self.serve_with(api, |_| {}).await
+        self.serve_with(api, |_| {}, |_| {}).await
     }
 
-    /// Like [`serve`](Self::serve), calling `gone` with a connection's client id so that
-    /// the server can release what that client held: as soon as the peer disconnects, and
-    /// again once the last call it made has finished. `gone` must tolerate repeats.
+    /// Like [`serve`](Self::serve), calling `came` with each new connection's client id
+    /// before it can call anything, and `gone` with it so that the server can release what
+    /// that client held: as soon as the peer disconnects, and again once the last call it
+    /// made has finished. `gone` must tolerate repeats.
     pub async fn serve_with(
         &self,
         api: Arc<dyn Api>,
+        came: impl Fn(u64) + Send + Sync + 'static,
         gone: impl Fn(u64) + Send + Sync + 'static,
     ) -> io::Result<()> {
         let gone = Arc::new(gone);
@@ -522,9 +529,10 @@ impl Endpoint {
                     let (stream, _) = listener.accept().await?;
                     let api = api.clone();
                     let gone = gone.clone();
+                    let id = next_client_id();
+                    came(id);
                     tokio::spawn(async move {
                         let (r, w) = stream.into_split();
-                        let id = next_client_id();
                         let client = ClientInfo::new(id, format!("client-{id}"), ClientKind::Agent);
                         let closed = {
                             let gone = gone.clone();
@@ -564,9 +572,10 @@ impl Endpoint {
                         .create(name)?;
                     let api = api.clone();
                     let gone = gone.clone();
+                    let id = next_client_id();
+                    came(id);
                     tokio::spawn(async move {
                         let (r, w) = tokio::io::split(connected);
-                        let id = next_client_id();
                         let client = ClientInfo::new(id, format!("client-{id}"), ClientKind::Agent);
                         let closed = {
                             let gone = gone.clone();
@@ -732,6 +741,20 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, ErrorKind::InvalidParams);
         assert!(e.message.contains("unknown field `bogus`"), "{}", e.message);
+    }
+
+    #[tokio::test]
+    async fn calls_fail_at_once_after_the_server_closed_the_connection() {
+        let (client_end, server_end) = tokio::io::duplex(1 << 16);
+        let (cr, cw) = tokio::io::split(client_end);
+        let client = RpcClient::new(cr, cw);
+        drop(server_end);
+        for _ in 0..3 {
+            let asked = client.request("probe.list", json!({}));
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(5), asked).await;
+            let e = answer.expect("the call does not wait forever").unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Transport, "{e}");
+        }
     }
 
     #[tokio::test]

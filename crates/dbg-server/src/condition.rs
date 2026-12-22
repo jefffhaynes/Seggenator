@@ -39,12 +39,16 @@ impl Condition {
         let mut found = None;
         let mut i = 0;
         while i < bytes.len() {
+            // Compared as bytes: `i` can be inside a character of more than one byte.
             match bytes[i] {
                 b'[' | b'(' => depth += 1,
                 b']' | b')' => depth -= 1,
                 b'"' => break,
                 _ if depth == 0 => {
-                    if let Some((sym, op)) = ops.iter().find(|(s, _)| text[i..].starts_with(s)) {
+                    if let Some((sym, op)) = ops
+                        .iter()
+                        .find(|(s, _)| bytes[i..].starts_with(s.as_bytes()))
+                    {
                         let arrow = *sym == ">" && i > 0 && bytes[i - 1] == b'-';
                         if !arrow {
                             found = Some((i, sym.len(), *op));
@@ -207,5 +211,18 @@ mod tests {
         assert!(Condition::parse(" ").is_err());
         assert_eq!(number(&json!("0x20000004 <g_motor+4>")), Some(536870916.0));
         assert!(Condition::parse("t <= -1.5").unwrap().holds(&json!(-2.0)));
+    }
+    #[test]
+    fn conditions_may_hold_characters_outside_ascii() {
+        let c = Condition::parse("größe > 100").unwrap();
+        assert_eq!(c.expression, "größe");
+        assert!(c.holds(&json!(101)) && !c.holds(&json!(99)));
+
+        let c = Condition::parse("état == PRÊT").unwrap();
+        assert_eq!(c.expression, "état");
+        assert!(c.holds(&json!("PRÊT (1)")) && !c.holds(&json!("ARRÊT (0)")));
+
+        let c = Condition::parse("データ").unwrap();
+        assert_eq!((c.expression.as_str(), c.test), ("データ", None));
     }
 }

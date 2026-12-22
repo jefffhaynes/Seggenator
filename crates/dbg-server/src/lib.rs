@@ -83,6 +83,49 @@ pub struct ServerConfig {
     /// files, unpacked packs, or directories of packs. Searched after a session.open
     /// call's own pack and before the packs installed in the CMSIS pack root.
     pub packs: Vec<PathBuf>,
+    /// Set when the server is a process of its own, which `server.stop` may end: whoever
+    /// runs it then ends the process once [`Server::stopped`] returns.
+    pub process: Option<ServerProcess>,
+}
+
+/// The process a server runs as.
+#[derive(Clone, Debug)]
+pub struct ServerProcess {
+    /// A dbg command started it because none was running, rather than a person.
+    pub background: bool,
+    /// The program file it runs, as it was when the server started.
+    pub program: Option<ProgramFile>,
+}
+
+/// A program file at one moment, to tell later whether it was replaced.
+#[derive(Clone, Debug)]
+pub struct ProgramFile {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+impl ProgramFile {
+    /// The file this process runs, or `None` if it cannot be found. Call it as the process
+    /// starts, before anything can replace the file.
+    pub fn current() -> Option<ProgramFile> {
+        Self::at(std::env::current_exe().ok()?)
+    }
+
+    fn at(path: PathBuf) -> Option<ProgramFile> {
+        let metadata = std::fs::metadata(&path).ok()?;
+        Some(ProgramFile {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            path,
+        })
+    }
+
+    /// Whether another file is in its place now.
+    pub fn replaced(&self) -> bool {
+        Self::at(self.path.clone())
+            .is_some_and(|now| (now.modified, now.len) != (self.modified, self.len))
+    }
 }
 
 impl Default for ServerConfig {
@@ -96,6 +139,7 @@ impl Default for ServerConfig {
             confirm_writes: false,
             images: Vec::new(),
             packs: Vec::new(),
+            process: None,
         }
     }
 }
@@ -174,6 +218,23 @@ impl Server {
     /// Methods the server answers.
     pub fn methods(&self) -> Vec<&'static str> {
         self.router.methods()
+    }
+
+    /// Tells the server a client connected, so that `server.stop` does not end the server
+    /// under a client that has not called anything yet.
+    pub fn client_connected(&self, client: u64) {
+        self.shared.client_connected(client);
+    }
+
+    /// Returns once a `server.stop` call is to end the server, and its answer has had time
+    /// to go out. No session opens from then on.
+    pub async fn stopped(&self) {
+        let mut stopping = self.shared.stopping.subscribe();
+        if stopping.wait_for(|stopping| *stopping).await.is_err() {
+            // The sender lives as long as the server does.
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     /// Tells the server a client disconnected: its leases are released at once instead of

@@ -165,6 +165,9 @@ pub struct SimTarget {
     pub resets: u32,
     /// What resuming the core does.
     pub run_mode: RunMode,
+    /// The probe is unplugged: everything asked of it fails in the transport, until it is
+    /// plugged in again. The target keeps its state.
+    pub unplugged: bool,
     /// Debug access is closed, as on an STM32N6 after a reset or after the debug domain
     /// powered down: access-port transfers fault while the debug port still answers.
     /// Only a new simulator (a power cycle) opens it again.
@@ -219,6 +222,7 @@ impl SimTarget {
             call_result: 0,
             resets: 0,
             run_mode: RunMode::CallReturn,
+            unplugged: false,
             debug_closed: false,
             faults_after_reset: 0,
             faults_pending: 0,
@@ -767,6 +771,14 @@ impl SimTarget {
         }
     }
 
+    /// Fails the way a real probe's transport does while the probe is unplugged.
+    fn plugged_in(&self) -> Result<()> {
+        if self.unplugged {
+            return Err(Error::Transport("the simulated probe is unplugged".into()));
+        }
+        Ok(())
+    }
+
     /// Whether the chip closes debug access on a reset or a debug power-down.
     fn closes_debug(&self) -> bool {
         matches!(self.chip, SimChip::Stm32N6)
@@ -799,6 +811,7 @@ impl SimTarget {
 
 impl Probe for SimTarget {
     fn info(&mut self) -> Result<ProbeInfo> {
+        self.plugged_in()?;
         Ok(ProbeInfo {
             firmware: FirmwareVersion {
                 major: 0,
@@ -811,11 +824,13 @@ impl Probe for SimTarget {
     }
 
     fn set_clock(&mut self, hz: u32) -> Result<u32> {
+        self.plugged_in()?;
         self.clock_hz = hz.clamp(1_000, 50_000_000);
         Ok(self.clock_hz)
     }
 
     fn connect(&mut self, wire: Wire) -> Result<()> {
+        self.plugged_in()?;
         match wire {
             Wire::Swd => {
                 self.connected = Some(wire);
@@ -826,11 +841,13 @@ impl Probe for SimTarget {
     }
 
     fn disconnect(&mut self) -> Result<()> {
+        self.plugged_in()?;
         self.connected = None;
         Ok(())
     }
 
     fn swj_sequence(&mut self, bit_count: u16, bits: &[u8]) -> Result<()> {
+        self.plugged_in()?;
         if self.connected.is_none() {
             return Err(Error::ProbeStatus(Status::NotConnected));
         }
@@ -845,6 +862,7 @@ impl Probe for SimTarget {
     }
 
     fn transfer(&mut self, ops: &[TransferOp], reads: &mut Vec<u32>) -> Result<()> {
+        self.plugged_in()?;
         if self.connected.is_none() {
             return Err(Error::ProbeStatus(Status::NotConnected));
         }
@@ -892,6 +910,7 @@ impl Probe for SimTarget {
     }
 
     fn set_reset(&mut self, asserted: bool) -> Result<()> {
+        self.plugged_in()?;
         if self.reset_asserted && !asserted {
             self.system_reset();
         }
@@ -900,6 +919,7 @@ impl Probe for SimTarget {
     }
 
     fn target_voltage(&mut self) -> Result<u16> {
+        self.plugged_in()?;
         Ok(3300)
     }
 }

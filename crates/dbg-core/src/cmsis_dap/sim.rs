@@ -305,6 +305,11 @@ impl<P: Probe> DapTransport for DapSim<P> {
                 "more commands queued than the probe's packet count".into(),
             ));
         }
+        // An inner probe with no working transport is one that was unplugged: the packet has
+        // nowhere to go.
+        if let Err(e @ Error::Transport(_)) = self.probe.info() {
+            return Err(e);
+        }
         self.commands += 1;
         let mut response = self.serve(packet);
         if self.garble_response == Some(self.commands) {
