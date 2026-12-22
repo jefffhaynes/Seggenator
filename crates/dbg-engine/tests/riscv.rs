@@ -606,6 +606,41 @@ async fn closing_clears_triggers_and_lets_the_harts_run() {
 }
 
 #[tokio::test]
+async fn closing_at_an_ebreak_lets_the_hart_run_past_it() {
+    // c.ebreak; ebreak; the ebreak of a semihosting call; and nop, which is still to be run.
+    let nop = 0x0000_0013u32;
+    for (code, pc_after, a0_after) in [
+        ([nop, 0x9002_9002, nop], 0x302, 5),
+        ([nop, 0x0010_0073, nop], 0x304, 5),
+        (
+            [0x01F0_1013, 0x0010_0073, 0x4070_5013],
+            0x304,
+            u64::from(u32::MAX),
+        ),
+        ([nop, nop, nop], 0x300, 5),
+    ] {
+        for module in [one_hart(), one_hart().without_system_bus()] {
+            let engine = engine();
+            let (sim, session) = open(&engine, module).await;
+            {
+                let mut module = sim.module.lock().unwrap();
+                let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+                assert!(module.write_memory(RAM + 0x2FC, &bytes));
+                module.hart_mut(0).gprs[10] = 5;
+                module.hit(0, RAM + 0x300, 1);
+            }
+            session.wait_for_halt(HART, WAIT).await.unwrap();
+            session.close_and_wait(WAIT).await.unwrap();
+            let module = sim.module.lock().unwrap();
+            assert!(!module.hart(0).halted());
+            assert_eq!(module.hart(0).csrs[&DCSR] & EBREAK_HALTS, 0);
+            assert_eq!(module.hart(0).pc, RAM + pc_after);
+            assert_eq!(module.hart(0).gprs[10], a0_after);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_riscv_session_says_what_it_cannot_do() {
     let engine = engine();
     let (_sim, session) = open(&engine, one_hart()).await;

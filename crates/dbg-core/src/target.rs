@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::adi::{ApAddress, DebugPort, DpIdr, MemAp};
 use crate::chips::{self, ChipDefinition};
-use crate::cortex_m::{Arch, CortexM, CpuId, VectorCatch, dwt, fpb};
+use crate::cortex_m::{Arch, CoreRegister, CortexM, CpuId, VectorCatch, dwt, fpb};
 use crate::flash::cmsis::CmsisFlashRegion;
 use crate::memory::MemoryAccess;
 use crate::{Error, Probe, Result};
@@ -525,6 +525,8 @@ impl<P: Probe> Target<P> {
     }
 
     /// Detaches one core; see [`detach`](Self::detach). Returns whether it was left halted.
+    /// One halted at a `BKPT` in the firmware is let run past it: without a debugger the
+    /// instruction would raise a HardFault.
     fn detach_core(&mut self, index: usize, leave_halted: bool) -> Result<bool> {
         let watchpoints = self.description.cores[index].watchpoints;
         let mut core = self.core(index)?;
@@ -537,10 +539,19 @@ impl<P: Probe> Target<P> {
             dwt::clear_watchpoint(core.memory(), slot)?;
         }
         core.set_vector_catch(VectorCatch::default())?;
-        if leave_halted && core.status()?.halted {
-            return Ok(true);
+        if core.status()?.halted {
+            if leave_halted {
+                return Ok(true);
+            }
+            let skipped = core
+                .read_core_reg(CoreRegister::Pc)
+                .and_then(|pc| core.skip_bkpt(pc));
+            if skipped.is_err() {
+                // The code at PC can't be read, which is no reason to keep the core halted.
+                self.dp.clear_sticky_errors()?;
+            }
         }
-        core.disable_debug()?;
+        self.core(index)?.disable_debug()?;
         Ok(false)
     }
 }

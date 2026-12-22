@@ -29,15 +29,6 @@ use crate::worker::{AttachSetup, BoxProbe, Shared};
 /// A Debug Module reached through a JTAG DTM on a probe the worker owns.
 pub(crate) type RiscvDebug = DebugModule<JtagDtm<BoxProbe>>;
 
-/// `ebreak`.
-const EBREAK: u32 = 0x0010_0073;
-/// `c.ebreak`.
-const C_EBREAK: u16 = 0x9002;
-/// `slli x0, x0, 0x1f`, which comes before the `ebreak` of a semihosting call.
-const SEMIHOSTING_ENTRY: u32 = 0x01F0_1013;
-/// `srai x0, x0, 7`, which comes after the `ebreak` of a semihosting call.
-const SEMIHOSTING_EXIT: u32 = 0x4070_5013;
-
 /// What the session uses a trigger for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum TriggerUse {
@@ -291,8 +282,9 @@ impl RiscvContext {
     /// Hands the target back to its firmware and closes the probe: releases a reset held
     /// by the session, clears the triggers the session set, stops `ebreak` halting the
     /// harts (which would freeze a board with no debugger attached), and lets halted harts
-    /// run unless the session was opened to leave them halted. Changing the triggers and
-    /// `dcsr` needs each hart halted for a moment. Best effort.
+    /// run unless the session was opened to leave them halted. One halted at an `ebreak` in
+    /// the firmware runs past it, since without a debugger it would raise an exception.
+    /// Changing the triggers and `dcsr` needs each hart halted for a moment. Best effort.
     pub fn detach(&mut self) {
         if std::mem::take(&mut self.held_in_reset) {
             let _ = self.dm.dmi().chain().probe().set_reset(false);
@@ -318,10 +310,14 @@ impl RiscvContext {
                     self.dm.clear_trigger(slot)?;
                 }
                 self.dm.set_ebreak_halts(false)?;
-                if !(leave_halted && status.halted) {
-                    self.dm.resume()?;
+                if status.halted {
+                    if leave_halted {
+                        return Ok(());
+                    }
+                    let pc = self.dm.read_register(rv::Register::Pc)?;
+                    self.dm.skip_ebreak(pc)?;
                 }
-                Ok(())
+                self.dm.resume()
             });
         }
         let _ = self.dm.dmi().chain().probe().disconnect();
@@ -626,9 +622,8 @@ impl RiscvContext {
     /// Gets past what halted hart `index`, so that resuming or stepping does not stop at
     /// it again, and returns whether that took the hart one instruction on. A breakpoint
     /// at PC, and after a watchpoint hit every watchpoint, is stepped over with its
-    /// trigger off. An `ebreak` in the firmware itself would halt again every time it ran,
-    /// so PC moves past it; a semihosting call is not serviced, but returns -1 in `a0`,
-    /// as semihosting calls do when they fail.
+    /// trigger off. PC moves past an `ebreak` in the firmware itself (see
+    /// [`DebugModule::skip_ebreak`]).
     fn step_over_breakpoint(&mut self, index: usize) -> Result<bool> {
         let Some(pc) = self.harts[index].pc else {
             return Ok(false);
@@ -662,36 +657,7 @@ impl RiscvContext {
             })?;
             return Ok(true);
         }
-        let mut code = [0u8; 4];
-        let read = self.with_hart(index, |dm| dm.read_bytes(pc, &mut code[..2]));
-        if read.is_err() {
-            return Ok(false);
-        }
-        if u16::from_le_bytes([code[0], code[1]]) == C_EBREAK {
-            self.with_hart(index, |dm| {
-                dm.write_register(rv::Register::Pc, pc.wrapping_add(2))
-            })?;
-            return Ok(true);
-        }
-        let read = self.with_hart(index, |dm| dm.read_bytes(pc, &mut code));
-        if read.is_err() || u32::from_le_bytes(code) != EBREAK {
-            return Ok(false);
-        }
-        let word_at = |this: &mut Self, address: u64| {
-            let mut bytes = [0u8; 4];
-            this.with_hart(index, |dm| dm.read_bytes(address, &mut bytes))
-                .ok()
-                .map(|()| u32::from_le_bytes(bytes))
-        };
-        let semihosting = word_at(self, pc.wrapping_sub(4)) == Some(SEMIHOSTING_ENTRY)
-            && word_at(self, pc.wrapping_add(4)) == Some(SEMIHOSTING_EXIT);
-        self.with_hart(index, |dm| {
-            if semihosting {
-                dm.write_register(rv::Register::Gpr(10), u64::MAX)?;
-            }
-            dm.write_register(rv::Register::Pc, pc.wrapping_add(4))
-        })?;
-        Ok(true)
+        self.with_hart(index, |dm| dm.skip_ebreak(pc))
     }
 
     /// Resets the target. `Hold` drives the reset line. `Run` and `Halt` reset through

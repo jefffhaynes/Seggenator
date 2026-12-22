@@ -625,6 +625,43 @@ impl<D: Dmi> DebugModule<D> {
         Ok(())
     }
 
+    /// Moves PC past an `ebreak` in the firmware at `pc`, where the selected hart is halted,
+    /// and returns whether there is one. The hart would otherwise run it again when let go,
+    /// and halt again, or raise an exception once `ebreak` no longer halts it.
+    ///
+    /// Semihosting calls are not serviced: one is moved past with `a0`, its result, set to
+    /// -1, as semihosting calls return when they fail. Code that can't be read counts as
+    /// no `ebreak`.
+    pub fn skip_ebreak(&mut self, pc: u64) -> Result<bool> {
+        if self.code_at::<2>(pc)?.map(u16::from_le_bytes) == Some(inst::C_EBREAK) {
+            self.write_register(Register::Pc, pc.wrapping_add(2))?;
+            return Ok(true);
+        }
+        let word = |this: &mut Self, at| Ok::<_, Error>(this.code_at(at)?.map(u32::from_le_bytes));
+        if word(self, pc)? != Some(inst::EBREAK) {
+            return Ok(false);
+        }
+        if word(self, pc.wrapping_sub(4))? == Some(inst::SEMIHOSTING_ENTRY)
+            && word(self, pc.wrapping_add(4))? == Some(inst::SEMIHOSTING_EXIT)
+        {
+            self.write_register(Register::Gpr(10), u64::MAX)?;
+        }
+        self.write_register(Register::Pc, pc.wrapping_add(4))?;
+        Ok(true)
+    }
+
+    /// `N` bytes of code at `address`, or `None` where memory can't be read.
+    fn code_at<const N: usize>(&mut self, address: u64) -> Result<Option<[u8; N]>> {
+        let mut code = [0; N];
+        match self.read_bytes(address, &mut code) {
+            Ok(()) => Ok(Some(code)),
+            Err(
+                Error::MemoryFault { .. } | Error::AddressOutOfRange(_) | Error::Unsupported(_),
+            ) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Resets the system, everything but the Debug Module, with `dmcontrol.ndmreset`. With
     /// `halt`, the selected hart halts before its first instruction (every hart, where the
     /// module supports halting on reset); otherwise it runs.

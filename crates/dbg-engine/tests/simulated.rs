@@ -681,6 +681,46 @@ async fn closing_lets_the_target_run_without_a_debugger() {
 }
 
 #[tokio::test]
+async fn closing_at_a_bkpt_lets_the_core_run_past_it() {
+    // Run again without a debugger, the instruction would raise a HardFault. A semihosting
+    // call is moved past as failed, and any other instruction is still to be run.
+    for (instruction, r0_after, pc_after) in [
+        (0xBF00_BE00, 0x01, 0x602),
+        (0xBF00_BEAB, u32::MAX, 0x602),
+        (0xBF00_BF00, 0x01, 0x600),
+    ] {
+        let engine = engine();
+        let (sim, session) = open(&engine).await;
+        {
+            let mut sim = sim.sim.lock();
+            sim.poke(0x600, instruction);
+            sim.set_core_register(0, 0x01);
+            sim.execute_bkpt(0x600);
+        }
+        session.wait_for_halt(CORE, WAIT).await.unwrap();
+        session.close_and_wait(WAIT).await.unwrap();
+        let mut sim = sim.sim.lock();
+        assert!(!sim.is_halted());
+        assert_eq!(sim.bus_read(0xE000_EDF0) & 1, 0, "C_DEBUGEN is off");
+        assert_eq!(sim.core_register(15), pc_after);
+        assert_eq!(sim.core_register(0), r0_after);
+    }
+
+    // At a software breakpoint the instruction it replaced is back, and still to be run.
+    let engine = engine();
+    let (sim, session) = open(&engine).await;
+    sim.sim.lock().poke(0x2000_0200, 0x4770_BF00);
+    session.set_breakpoint(CORE, 0x2000_0200).await.unwrap();
+    assert!(sim.sim.lock().execute_to(0x2000_0200));
+    session.wait_for_halt(CORE, WAIT).await.unwrap();
+    session.close_and_wait(WAIT).await.unwrap();
+    let sim = sim.sim.lock();
+    assert!(!sim.is_halted());
+    assert_eq!(sim.peek(0x2000_0200), 0x4770_BF00);
+    assert_eq!(sim.core_register(15), 0x2000_0200);
+}
+
+#[tokio::test]
 async fn closing_without_a_runtime_returns_after_the_detach() {
     let engine = engine();
     let (sim, session) = open(&engine).await;
