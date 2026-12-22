@@ -276,11 +276,19 @@ pub(crate) async fn run_until(
     let ses = shared.session(p.session)?;
     let core = ses.core(p.core)?;
     let timeout = Duration::from_millis(u64::from(p.timeout_ms.min(MAX_TIMEOUT_MS)));
-    let _control = ses.control.lock().await;
-    let mut temps = TempBreakpoints::new(&ses, core);
-    let result = run(&shared, &ses, core, &p, timeout, &mut temps, ctx.client.id).await;
-    temps.clear().await;
-    let (stop, elapsed) = result?;
+    // Another step or run on the session may have to finish first.
+    let control = tokio::select! {
+        control = ses.control.lock() => Some(control),
+        () = ctx.cancel.cancelled() => None,
+    };
+    let (stop, elapsed) = if control.is_some() {
+        let mut temps = TempBreakpoints::new(&ses, core);
+        let result = run(&shared, &ses, core, &p, timeout, &mut temps, &ctx).await;
+        temps.clear().await;
+        result?
+    } else {
+        (Stop::new(StopKind::Cancelled, None), Duration::ZERO)
+    };
     if ses.is_halted(core) {
         ses.drain_rtt().await;
     }
@@ -387,6 +395,13 @@ pub(crate) async fn run_until(
                 .as_ref()
                 .map_or("unknown reason", |e| e.summary.as_str())
         ),
+        StopKind::Cancelled => format!(
+            "Cancelled after {after}, before a condition was met; {}.",
+            match &place {
+                Some(l) => format!("the core is halted {}", whereabouts(l)),
+                None => "the core keeps running".to_owned(),
+            }
+        ),
         StopKind::Timeout => {
             outcome.rtt_tail = crate::rtt::tail(&ses, 5);
             next.push(Next::new(
@@ -428,8 +443,9 @@ async fn run(
     p: &CoreRunUntil,
     timeout: Duration,
     temps: &mut TempBreakpoints,
-    caller: u64,
+    ctx: &Ctx,
 ) -> ApiResult<(Stop, Duration)> {
+    let caller = ctx.client.id;
     // The caller controls the session now: the lease check before the call gave it control.
     // If it loses control while waiting (a person takes over, or the caller disconnects),
     // the wait ends at once, so the call never acts for a client that no longer controls
@@ -475,6 +491,9 @@ async fn run(
                 "See who controls the session.",
             )));
         }
+        if ctx.cancel.is_cancelled() {
+            return Ok((Stop::new(StopKind::Cancelled, None), started.elapsed()));
+        }
         let now = Instant::now();
         if now >= deadline {
             if p.on_timeout == OnTimeout::Halt && !ses.is_halted(core) {
@@ -488,11 +507,11 @@ async fn run(
         } else {
             deadline - now
         };
-        if let Some(event) = shared
-            .events
-            .wait(after, Some(ses.handle), &kinds, wait)
-            .await
-        {
+        let event = tokio::select! {
+            event = shared.events.wait(after, Some(ses.handle), &kinds, wait) => event,
+            () = ctx.cancel.cancelled() => continue,
+        };
+        if let Some(event) = event {
             after = event.seq;
             if event.kind == EventKind::ProbeDetached {
                 return Err(

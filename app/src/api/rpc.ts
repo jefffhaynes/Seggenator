@@ -42,6 +42,7 @@ interface Pending {
 }
 
 export interface CallOptions {
+  /** Gives up on the call, and cancels it on the server if it is waiting for something. */
   signal?: AbortSignal;
   /** Give up after this long. Long polls pass a little more than their server-side wait. */
   timeoutMs?: number;
@@ -146,8 +147,15 @@ export class Rpc {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      // Tells the server that nobody waits for the answer any more. Without this, a call that
+      // waits for something would go on, and act when it happens.
+      const cancel = () => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({ jsonrpc: "2.0", method: "rpc.cancel", params: { id } }));
+      };
       const onAbort = () => {
         this.pending.get(id)?.cleanup();
+        cancel();
         reject(aborted());
       };
       const cleanup = () => {
@@ -160,6 +168,7 @@ export class Rpc {
       if (options.timeoutMs) {
         timer = setTimeout(() => {
           cleanup();
+          cancel();
           reject(
             new RpcError({
               kind: "transport",

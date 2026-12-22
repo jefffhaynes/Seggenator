@@ -527,7 +527,7 @@ async function armHalt(cond: Omit<RttCondition, "halt">, label?: string) {
   const toast = useApp.getState().toast;
   try {
     while (!ctrl.signal.aborted) {
-      // Short waits, so cancelling leaves at most one wait running on the server.
+      // Aborting cancels the wait on the server too, which then never halts the core.
       const r = await api(
         "core.run_until",
         { until: [{ rtt: { ...cond, halt: true } }], timeout_ms: 30_000, on_timeout: "keep_running" },

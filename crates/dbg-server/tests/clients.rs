@@ -205,6 +205,59 @@ async fn clients_opening_one_probe_together_share_one_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_run_ends_at_once_and_leaves_the_core_running() {
+    let (_demo, server) = steady(Duration::from_millis(500));
+    let b = client(2, "agent-b", ClientKind::Agent);
+    call(&server, &b, "session.open", json!({})).await.unwrap();
+    wait_for_rtt(&server, &b).await;
+
+    let (a_end, server_end) = tokio::io::duplex(1 << 16);
+    let (sr, sw) = tokio::io::split(server_end);
+    tokio::spawn(dbg_api::rpc::serve_connection(
+        Arc::new(server.clone()),
+        sr,
+        sw,
+        ClientInfo::new(1, "agent-a", ClientKind::Agent),
+    ));
+    let (ar, mut aw) = tokio::io::split(a_end);
+    let mut answers = BufReader::new(ar).lines();
+    let run = |id: u32| json!({"jsonrpc": "2.0", "id": id, "method": "core.run_until", "params": never(20_000)});
+    let cancel = |id: u32| json!({"jsonrpc": "2.0", "method": "rpc.cancel", "params": {"id": id}});
+
+    // Two runs, of which the second waits for the first. Sent in one write, so that the last
+    // cancel can arrive before the run it is for has begun.
+    let started = Instant::now();
+    let lines = format!("{}\n{}\n{}\n{}\n", run(1), run(2), run(3), cancel(3));
+    aw.write_all(lines.as_bytes()).await.unwrap();
+    let mut answered = Vec::new();
+    for id in [3, 2, 1] {
+        if id != 3 {
+            aw.write_all(format!("{}\n", cancel(id)).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = tokio::time::timeout(Duration::from_secs(5), answers.next_line())
+            .await
+            .expect("a cancelled run answers at once")
+            .unwrap()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["result"]["stopped_by"], "cancelled", "{answer}");
+        answered.push(answer["id"].as_u64().unwrap());
+    }
+    assert_eq!(answered, [3, 2, 1]);
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    // Nothing halts the core later, and the client is idle rather than busy with a call.
+    let lease = call(&server, &b, "lease.status", json!({})).await.unwrap();
+    assert!(lease["idle_s"].is_number(), "{lease}");
+    let status = call(&server, &b, "session.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"]["run"], "running", "{status}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idempotent_retry_on_a_new_connection_does_not_run_twice() {
     let (_demo, server) = steady(Duration::from_secs(120));
     // The same agent before and after reconnecting: same name and kind, new client id.
