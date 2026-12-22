@@ -182,8 +182,10 @@ cargo build -p dseg-proto --target thumbv8m.main-none-eabihf
 On Windows the host build uses the MSVC toolchain.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every pull request and
-every push to main. Besides the tests on Linux, macOS and Windows, it fails on any change
-`cargo fmt` would make and on any clippy warning, so run these before pushing:
+every push to main, with the tests on Linux and Windows. The same tests run on macOS once a
+day ([`macos.yml`](.github/workflows/macos.yml)), because GitHub often has no Mac free. CI
+also fails on any change `cargo fmt` would make and on any clippy warning, so run these
+before pushing:
 
 ```
 cargo fmt --all

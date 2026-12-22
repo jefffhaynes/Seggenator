@@ -1,7 +1,7 @@
 # Checks every pull request and every push to main. Each job is one part of the repository:
 #
 #   Rust format      rustfmt over the host workspace
-#   Rust (OS)        clippy and the workspace's tests on Linux, macOS and Windows. Linux also
+#   Rust (OS)        clippy and the workspace's tests on Linux and Windows. Linux also
 #                    builds dseg-proto for the Cortex-M targets (it is no_std, shared with
 #                    firmware) and checks that the generated C header is committed up to date
 #   Firmware         rustfmt, clippy and a release build of probe-hs-boot, probe-hs and the
@@ -12,7 +12,8 @@
 #                    branch protection, so adding a job here needs no settings change
 #
 # Every command here can be run locally the same way; README.md's Building section lists them.
-# Packaging and installers are checked by release.yml.
+# The same tests run on macOS once a day, in macos.yml. Packaging and installers are checked
+# by release.yml.
 
 name: CI
 
@@ -56,8 +57,6 @@ jobs:
         include:
           - name: Linux
             runner: ubuntu-latest
-          - name: macOS
-            runner: macos-latest
           - name: Windows
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
