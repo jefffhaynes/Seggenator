@@ -10,6 +10,7 @@
 //! * `trace_task` streams captured SWO to the CMSIS-DAP trace endpoint.
 //! * `vcom_rx_task` and `vcom_tx_task` bridge the CDC-ACM interface and UART4.
 //! * `power_task` drops target power if VTREF sags.
+//! * `detach_task` restarts into the bootloader when the host asks over USB DFU.
 //!
 //! The application is linked to start after the bootloader (see [`handoff`]); flash the
 //! bootloader first.
@@ -103,6 +104,14 @@ async fn main(spawner: Spawner) {
     spawner.spawn(vcom_rx_task(cdc_tx).unwrap());
     spawner.spawn(vcom_tx_task(cdc_rx).unwrap());
     spawner.spawn(power_task().unwrap());
+    spawner.spawn(detach_task().unwrap());
+}
+
+/// Restarts into the bootloader, once the reply to the request has had time to leave.
+async fn enter_bootloader() -> ! {
+    Timer::after(Duration::from_millis(20)).await;
+    handoff::request_bootloader();
+    handoff::system_reset()
 }
 
 #[embassy_executor::task]
@@ -128,10 +137,7 @@ async fn dap_task(mut out: EpOut, mut inp: EpIn) -> ! {
             let _ = inp.write(&resp[..len]).await;
         }
         if after == After::EnterBootloader {
-            // Let the response leave before the reset.
-            Timer::after(Duration::from_millis(20)).await;
-            handoff::request_bootloader();
-            handoff::system_reset();
+            enter_bootloader().await;
         }
     }
 }
@@ -225,4 +231,10 @@ async fn vcom_tx_task(mut rx: CdcReceiver<'static, UsbDriver>) -> ! {
 #[embassy_executor::task]
 async fn power_task() -> ! {
     power::monitor().await
+}
+
+#[embassy_executor::task]
+async fn detach_task() -> ! {
+    usb::DETACH.wait().await;
+    enter_bootloader().await
 }

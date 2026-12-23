@@ -122,7 +122,11 @@ bootloader enumerates as `1209:0002`):
 | CMSIS-DAP v2 | Vendor interface with bulk OUT, IN and a trace IN endpoint, WinUSB descriptors and the standard GUID. 512-byte packets. Commands: Info, HostStatus, Connect, Disconnect, TransferConfigure, Transfer (with value match), TransferBlock, WriteABORT, Delay, ResetTarget, SWJ_Pins/Clock/Sequence, SWD_Configure/Sequence, JTAG_Sequence/Configure/IDCODE, SWO Transport/Mode/Baudrate/Control/Status/ExtendedStatus/Data, Execute/QueueCommands. Vendor commands: `0x80` target power, `0x81` voltages, `0x82` reboot into the bootloader, `0x83` SWD sampling point |
 | Native protocol | Vendor interface, string "probe-hs native", its own WinUSB GUID. Serves every `dseg-proto` command; frames up to 2 KiB |
 | VCOM | CDC-ACM bridged to UART4, baud rate from the host's line coding |
-| DFU runtime | `dfu-util -e` (or vendor command `0x82`) restarts into the bootloader |
+| DFU runtime | `dfu-util -e` (or vendor command `0x82`) restarts into the bootloader. The probe detaches by itself, because libusb can't reset the bus through WinUSB |
+
+On Windows nothing needs a driver installed. Microsoft OS 2.0 descriptors have Windows bind its own WinUSB driver to the
+CMSIS-DAP, native and DFU interfaces, and to the bootloader; VCOM uses Windows' own serial driver. Not yet tried on a
+board.
 
 Both debug interfaces share one transfer engine (`src/probe.rs`), behind one lock. It hides the posted-read
 pipeline (access-port reads over SWD, every read over JTAG) and reads `RDBUFF` after a batch's last write so a
@@ -156,8 +160,8 @@ Measured from release builds (`llvm-size`):
 
 | | Flash | RAM |
 |---|---|---|
-| Bootloader | 23.2 KiB of its 32 KiB | 4.6 KiB |
-| Application | 53.6 KiB of its 96 KiB | 24.5 KiB static, leaving about 7.5 KiB of the 32 KiB for the stack |
+| Bootloader | 24.8 KiB of its 32 KiB | 5.0 KiB |
+| Application | 55.9 KiB of its 96 KiB | 24.6 KiB static, leaving about 7.4 KiB of the 32 KiB for the stack |
 
 | Flash range | Contents |
 |---|---|
@@ -178,8 +182,6 @@ to save if it runs short.
 - Target power waits for the rail without yielding (20 ms), which stalls the other tasks briefly.
 - After a DFU download the bootloader stays in DFU mode until the probe is replugged: it is manifestation-tolerant, and
   a USB reset in that state doesn't restart it.
-- Neither the bootloader nor the application's DFU runtime interface has WinUSB descriptors, so `dfu-util` on Windows
-  needs a driver bound by hand (Zadig).
 - No tests on hardware, so none of the timing above is measured.
 
 ## Building and flashing
