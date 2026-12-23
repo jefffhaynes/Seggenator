@@ -5,7 +5,11 @@
 //! | CMSIS-DAP v2 | vendor, string "CMSIS-DAP v2 Interface" | bulk OUT, bulk IN, trace bulk IN | WinUSB (MS OS 2.0 descriptors), libusb elsewhere |
 //! | native protocol (`dseg-proto`) | vendor, string "probe-hs native" | bulk OUT, bulk IN | WinUSB, libusb |
 //! | VCOM | CDC-ACM | interrupt IN, bulk OUT, bulk IN | the OS's serial driver |
-//! | DFU runtime | DFU | none | dfu-util (detach, then the bootloader takes over) |
+//! | DFU runtime | DFU | none | WinUSB, libusb; dfu-util uses it (detach, then the bootloader takes over) |
+//!
+//! Windows binds WinUSB to a vendor or DFU interface by itself only if the interface has a
+//! function subset in the Microsoft OS 2.0 descriptors that says so (see [`bind_winusb`]).
+//! Without one it is left with no driver until somebody assigns one by hand.
 //!
 //! The product string contains "CMSIS-DAP", which is how debuggers recognise a CMSIS-DAP
 //! probe whatever its IDs.
@@ -16,6 +20,8 @@
 use ch32_hal::peripherals::USBHS;
 use ch32_hal::usb::EndpointDataBuffer512;
 use ch32_hal::usbhs::Driver;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Config as CdcConfig, State as CdcState};
 use embassy_usb::class::dfu::device::app_mode::{self, DfuState};
 use embassy_usb::class::dfu::device::consts::DfuAttributes;
@@ -24,7 +30,9 @@ use embassy_usb::class::vendor::device::{
 };
 use embassy_usb::msos::{self, windows_version};
 use embassy_usb::types::{InterfaceNumber, StringIndex};
-use embassy_usb::{Builder, EndpointOptions, Handler, InterfaceHandler, UsbDevice, UsbDeviceSpeed};
+use embassy_usb::{
+    Builder, EndpointOptions, FunctionBuilder, Handler, InterfaceHandler, UsbDevice, UsbDeviceSpeed,
+};
 use static_cell::StaticCell;
 
 /// Buffers the driver needs: EP0, three for CMSIS-DAP, two for the native interface and
@@ -53,6 +61,16 @@ pub const PRODUCT: &str = "probe-hs CMSIS-DAP";
 const NATIVE_GUIDS: &[&str] = &["{08A3586E-F67E-4DD1-9BC9-AB93C4D19E3B}"];
 /// The CMSIS-DAP v2 interface GUID every CMSIS-DAP v2 probe uses.
 const CMSIS_DAP_GUIDS: &[&str] = &["{CDB3B5AD-293B-4663-AA36-1AAE46463776}"];
+/// Device interface GUID of the DFU runtime interface, for WinUSB.
+const DFU_GUIDS: &[&str] = &["{DDD52C07-B783-4D0B-A932-54C201E8D48B}"];
+
+/// Class, subclass and protocol of a DFU interface in runtime mode.
+const DFU_RUNTIME: (u8, u8, u8) = (0xFE, 0x01, 0x01);
+/// Descriptor type of the DFU functional descriptor.
+const DFU_FUNCTIONAL: u8 = 0x21;
+/// How long the probe waits for a bus reset after a detach. It detaches by itself, so this
+/// only has to be a sensible value to report.
+const DFU_DETACH_TIMEOUT_MS: u16 = 1000;
 
 static SERIAL: StaticCell<[u8; 24]> = StaticCell::new();
 static mut SERIAL_STR: &str = "";
@@ -108,14 +126,27 @@ impl InterfaceHandler for DapControl {
     }
 }
 
-/// Restarts into the bootloader when the host completes a DFU detach.
+/// Signalled when the host asks for a DFU detach. `detach_task` then restarts the probe into
+/// the bootloader, after a pause that lets the request's status stage reach the host.
+pub static DETACH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Passes a DFU detach on to `detach_task`.
 pub struct DetachHandler;
 
 impl app_mode::Handler for DetachHandler {
     fn enter_dfu(&mut self) {
-        crate::handoff::request_bootloader();
-        crate::handoff::system_reset();
+        DETACH.signal(());
     }
+}
+
+/// Has Windows bind its own WinUSB driver to `function`, with no driver install, and register
+/// `guids` for it, which is how libusb and nusb find the interface.
+fn bind_winusb(function: &mut FunctionBuilder<'_, 'static, UsbDriver>, guids: &[&str]) {
+    function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+    function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+        "DeviceInterfaceGUIDs",
+        msos::PropertyData::RegMultiSz(guids),
+    ));
 }
 
 /// Everything `build` hands out.
@@ -149,6 +180,8 @@ pub fn build(driver: UsbDriver) -> Parts {
 
     static CONFIG_DESC: StaticCell<[u8; 512]> = StaticCell::new();
     static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
+    // 18 bytes of headers and 160 for each WinUSB interface. Building the device panics if
+    // they don't fit.
     static MSOS_DESC: StaticCell<[u8; 512]> = StaticCell::new();
     static CONTROL_BUF: StaticCell<[u8; 128]> = StaticCell::new();
     let mut builder = Builder::new(
@@ -166,11 +199,7 @@ pub fn build(driver: UsbDriver) -> Parts {
     let dap = {
         let string = builder.string();
         let mut function = builder.function(0xFF, 0, 0);
-        function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-        function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
-            "DeviceInterfaceGUIDs",
-            msos::PropertyData::RegMultiSz(CMSIS_DAP_GUIDS),
-        ));
+        bind_winusb(&mut function, CMSIS_DAP_GUIDS);
         let mut interface = function.interface();
         let iface = interface.interface_number();
         let mut alt = interface.alt_setting(0xFF, 0, 0, Some(string));
@@ -199,19 +228,41 @@ pub fn build(driver: UsbDriver) -> Parts {
         CdcConfig::new(),
     );
 
+    // DFU runtime. WILL_DETACH, because the alternative is that the host resets the bus after
+    // DFU_DETACH, and libusb can't do that through WinUSB: its reset call reports success and
+    // the probe would wait for a reset that never comes.
+    //
+    // The descriptors are written here rather than by `app_mode::usb_dfu` because that gives
+    // the interface association descriptor class 0, which USB doesn't allow there. Windows
+    // reads that descriptor to set the function up.
+    let attributes = DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH;
+    {
+        let (class, subclass, protocol) = DFU_RUNTIME;
+        let [timeout_low, timeout_high] = DFU_DETACH_TIMEOUT_MS.to_le_bytes();
+        let mut function = builder.function(class, subclass, protocol);
+        bind_winusb(&mut function, DFU_GUIDS);
+        let mut interface = function.interface();
+        let mut alt = interface.alt_setting(class, subclass, protocol, None);
+        alt.descriptor(
+            DFU_FUNCTIONAL,
+            &[
+                attributes.bits(),
+                timeout_low,
+                timeout_high,
+                // Transfer size 64, which nothing uses in runtime mode; DFU version 1.1.
+                0x40,
+                0x00,
+                0x10,
+                0x01,
+            ],
+        );
+    }
     static DFU_STATE: StaticCell<DfuState<DetachHandler>> = StaticCell::new();
-    app_mode::usb_dfu(
-        &mut builder,
-        DFU_STATE.init(DfuState::new(
-            DetachHandler,
-            // Without WILL_DETACH the host resets the bus after DFU_DETACH, and the reset
-            // (within the timeout) is what restarts the probe; the DETACH request itself
-            // then completes normally.
-            DfuAttributes::CAN_DOWNLOAD,
-            embassy_time::Duration::from_millis(1000),
-        )),
-        |_| {},
-    );
+    builder.handler(DFU_STATE.init(DfuState::new(
+        DetachHandler,
+        attributes,
+        embassy_time::Duration::from_millis(DFU_DETACH_TIMEOUT_MS.into()),
+    )));
 
     Parts {
         device: builder.build(),

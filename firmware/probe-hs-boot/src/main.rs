@@ -32,6 +32,7 @@ use ch32_hal as hal;
 use embassy_executor::Spawner;
 use embassy_usb::class::dfu::device::consts::{DfuAttributes, Status};
 use embassy_usb::class::dfu::device::dfu_mode::{self, DfuState};
+use embassy_usb::msos::{self, windows_version};
 use embassy_usb::{Builder, UsbDevice, UsbDeviceSpeed};
 use hal::rcc::{
     AHBPrescaler, APBPrescaler, HsPll, HsPllPrescaler, HsPllSource, Hse, HseMode, LsConfig, Pll,
@@ -43,9 +44,11 @@ use hal::time::Hertz;
 const VID: u16 = 0x1209;
 /// A pid.codes test product ID, which anyone may use in private testing but which is not
 /// unique: boards that leave the lab need an allocated one. It differs from the
-/// application's (`0x0001`), so that a host keeps separate driver bindings for the two,
-/// such as WinUSB bound to the bootloader with Zadig for dfu-util.
+/// application's (`0x0001`), so that a host keeps separate driver bindings for the two.
 const PID: u16 = 0x0002;
+
+/// Device interface GUID of the bootloader, for WinUSB. libusb finds the device by it.
+const DFU_GUIDS: &[&str] = &["{9FD7E0D7-91D8-4CBE-BBD3-B4A642DA2B0B}"];
 use hal::usb::EndpointDataBuffer512;
 use hal::usbhs::Driver;
 use hal::{bind_interrupts, pac, peripherals, usbhs};
@@ -222,18 +225,34 @@ async fn main(spawner: Spawner) {
     config.product = Some("probe-hs bootloader");
     config.max_speed = UsbDeviceSpeed::High;
     config.max_power = 100;
+    // One interface, so not a composite device: class 0 (given by the interface), as DFU 1.1
+    // asks for in DFU mode, and no interface association descriptor.
+    config.composite_with_iads = false;
+    config.device_class = 0;
+    config.device_sub_class = 0;
+    config.device_protocol = 0;
 
     static CONFIG_DESC: StaticCell<[u8; 128]> = StaticCell::new();
     static BOS_DESC: StaticCell<[u8; 64]> = StaticCell::new();
+    static MSOS_DESC: StaticCell<[u8; 192]> = StaticCell::new();
     static CONTROL_BUF: StaticCell<[u8; BLOCK]> = StaticCell::new();
     let mut builder = Builder::new(
         driver,
         config,
         CONFIG_DESC.init([0; 128]),
         BOS_DESC.init([0; 64]),
-        &mut [],
+        MSOS_DESC.init([0; 192]),
         CONTROL_BUF.init([0; BLOCK]),
     );
+    // Has Windows bind its own WinUSB driver, so dfu-util works with no driver install. These
+    // apply to the whole device: Windows reads a function subset, as the application has for
+    // each of its interfaces, only for a composite device.
+    builder.msos_descriptor(windows_version::WIN8_1, 0x20);
+    builder.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+    builder.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+        "DeviceInterfaceGUIDs",
+        msos::PropertyData::RegMultiSz(DFU_GUIDS),
+    ));
 
     static STATE: StaticCell<DfuState<Writer>> = StaticCell::new();
     let state = STATE.init(DfuState::new(

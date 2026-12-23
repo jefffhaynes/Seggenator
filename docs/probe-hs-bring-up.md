@@ -115,8 +115,9 @@ With only the bootloader in flash, it finds no application and stays in USB DFU 
 
 - [ ] **D1, the blue LED, is on steadily.**
 - [ ] **It enumerates as `1209:0002` "probe-hs bootloader"**, at high speed. On Linux, `lsusb -d 1209:0002` lists it
-  and `lsusb -t` shows its port at `480M`; `dfu-util -l` lists a DFU interface. On Windows, it appears in Device
-  Manager (dfu-util needs a driver there; see [Known gaps](#known-gaps)).
+  and `lsusb -t` shows its port at `480M`; `dfu-util -l` lists a DFU interface. On Windows, Device Manager
+  lists it under "Universal Serial Bus devices" with no warning mark, and `dfu-util -l` lists it with no driver
+  installed by hand.
 - If D1 is on but nothing enumerates, suspect USB: the D+/D- routing, the ESD array U2, or the 12 MHz crystal (the
   USB PHY's PLL needs it). If D1 stays off too, the bootloader isn't running: read the flash back and compare.
 
@@ -151,12 +152,17 @@ After the replug the bootloader sees a valid application and starts it.
   | "CMSIS-DAP v2 Interface" | WinUSB, bound by itself (Microsoft OS 2.0 descriptors) | vendor interface, through libusb or nusb |
   | "probe-hs native" | WinUSB, bound by itself | vendor interface |
   | VCOM (CDC-ACM) | a COM port ("USB Serial Device") | `/dev/ttyACM*` |
-  | DFU runtime | may show without a driver | used by `dfu-util -e` |
+  | DFU runtime | WinUSB, bound by itself | used by `dfu-util -e` |
 
 - [ ] **D1 is off.** The application lights it only while a debugger holds a session; USB enumeration is the sign
   that it runs. D2 is off: target power is off.
 - [ ] **Our tools see it.** `dseg list --probes` shows it among the debug probes, and `dseg call probe.list` lists it as
   `probe:hs-<serial>` with kind `cmsis-dap`.
+- [ ] **Windows only: no driver to install.** Use a PC that has never had a driver assigned to the probe by hand. Device
+  Manager shows none of the four functions with a warning mark. Then, with no other program using the probe,
+  `dfu-util -d 1209:0001,1209:0002 -D probe-hs.bin` restarts it into the bootloader and loads the image. The first time,
+  Windows may take longer to set the bootloader up than the 5 seconds dfu-util waits ("Lost device after RESET?"): run
+  the same command again. Unplug and replug afterwards.
 - [ ] **Linux only: access without sudo.** dseg's udev rules (`packaging/linux/60-dseg.rules`, which the .deb, .rpm and
   `install.sh` install) cover both the application and the bootloader. On a machine without dseg installed, such as
   the Pi, this one does the same for the logged-in user:
@@ -301,11 +307,6 @@ What the board, the firmware and the tools don't do yet, which shows up during b
 - **After a DFU download the bootloader stays in DFU mode** until the probe is unplugged and plugged in again. It
   declares itself manifestation-tolerant, and a USB reset in that state doesn't restart it (embassy-usb's DFU class
   restarts only from the manifest states). `dfu-util -R` doesn't help.
-- **On Windows, dfu-util has no driver for the bootloader**, nor for the application's DFU runtime interface: neither
-  carries WinUSB descriptors yet. Bind WinUSB to "probe-hs bootloader" (`1209:0002`) once with
-  [Zadig](https://zadig.akeo.ie/), or do DFU updates from Linux or the Pi. The bootloader has a product ID of its own,
-  so that binding leaves the application's drivers alone. `probe-hs-check bootloader` enters the bootloader on any system, because it
-  goes through the CMSIS-DAP interface.
 - **The bootloader isn't write-protected** (the option bytes aren't set yet), so a wrong address in `flash.sh` or
   `wlink` can overwrite it; the test pads always recover the board.
 - **dseg doesn't read probe-hs's voltages or switch its target power**: `probe.list` shows no VTREF for it, and there

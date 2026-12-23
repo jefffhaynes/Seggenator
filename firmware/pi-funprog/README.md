@@ -79,7 +79,7 @@ To check what's in flash afterwards:
 ```
 
 Speed isn't measured yet. Each GPIO operation is a system call of a microsecond or two, which puts the debug clock
-somewhere around 100 kHz; both images together (about 77 KiB) should take well under a minute.
+somewhere around 100 kHz; both images together (about 81 KiB) should take well under a minute.
 
 ### If it doesn't connect
 
