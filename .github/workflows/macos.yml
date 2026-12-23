@@ -1,0 +1,41 @@
+# Runs clippy and the host workspace's tests on macOS once a day, and on demand from this
+# workflow's page (Run workflow).
+#
+# It is apart from ci.yml because GitHub often has no hosted Mac free: a job that gets none is
+# cancelled after about 15 minutes, which would fail a pull request that has nothing wrong
+# with it. release.yml still builds and tests the macOS packages for every release.
+
+name: macOS tests
+
+on:
+  schedule:
+    # At night in the Americas, away from the top of the hour, when runners are least in demand.
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (macOS)
+    runs-on: macos-latest
+    # A hung test otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned to a commit, so that a moved tag cannot change what runs here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
