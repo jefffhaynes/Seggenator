@@ -46,6 +46,17 @@ constexpr std::uint32_t kResetStatus = 0x24;
 constexpr std::uint32_t kResetFlagsClear = 1U << 24;
 constexpr std::uint32_t kBackupWritable = 1U << 8;
 
+/// The chip's SPIs need their input to be steady from 10 ns until 4 ns before they sample it.
+class SamplingWindow {
+ public:
+  static bool sample(DelayedLine& line, const ClockModel& clocks, std::uint64_t now) {
+    constexpr double kSetUp = 10e-9;
+    constexpr double kHold = -4e-9;
+    const auto at = static_cast<double>(now);
+    return line.sample(at - clocks.cycles(kSetUp), at + clocks.cycles(kHold));
+  }
+};
+
 }  // namespace
 
 ProbeModel::ProbeModel(Target* target, SwdTarget* swd, JtagTarget* jtag)
@@ -159,10 +170,10 @@ std::uint32_t ProbeModel::read(std::uint32_t address) {
   switch (block) {
     case kSpi1:
       require_clock(Bus::Apb2, 12, "SPI1");
-      return spi1_.read(offset);
+      return spi1_.read(offset, now_);
     case kSpi2:
       require_clock(Bus::Apb1, 14, "SPI2");
-      return spi2_.read(offset);
+      return spi2_.read(offset, now_);
     case kClockController:
       return offset == kResetStatus ? reset_flags_ : clocks_.read(offset, now_);
     case kFlashController:
@@ -377,9 +388,9 @@ void ProbeModel::advance(std::uint64_t cycles) {
     }
     now_ = std::max(now_, std::min(due1, due2));
     if (due1 <= due2) {
-      spi1_.step(data_net());
+      spi1_.step(sample_data());
     } else {
-      spi2_.step(jtag_out_net());
+      spi2_.step(sample_jtag_out());
     }
     update_clock();
   }
@@ -497,26 +508,21 @@ bool ProbeModel::jtag_in_net() const {
   return !outputs(B, 15) || output_level(B, 15, spi2_.output_level());
 }
 
-bool ProbeModel::jtag_out_net() const {
-  return now_ < data_changes_at_ ? previous_jtag_out_ : jtag_out_;
-}
+bool ProbeModel::jtag_out_net() const { return jtag_out_.level(static_cast<double>(now_)); }
 
 std::optional<bool> ProbeModel::probe_drives_data() const {
-  if (!outputs(B, 11) || !ports_[B].latch(11)) {
+  if (!data_towards_target()) {
     return std::nullopt;
   }
   return data_net();
 }
 
+bool ProbeModel::data_towards_target() const { return outputs(B, 11) && ports_[B].latch(11); }
+
 bool ProbeModel::data_net() const {
-  const bool towards_target = outputs(B, 11) && ports_[B].latch(11);
-  if (!towards_target) {
+  if (!data_towards_target()) {
     // U5 drives the net and wins against the output pin, which has a resistor in series.
-    // SWDIO has a pull-up, so it is high when nobody drives it.
-    if (swd_ == nullptr) {
-      return true;
-    }
-    return (now_ < data_changes_at_ ? previous_data_ : swd_->driving()).value_or(true);
+    return swd_data_.level(static_cast<double>(now_));
   }
   return !outputs(A, 7) || output_level(A, 7, spi1_.output_level());
 }
@@ -534,19 +540,31 @@ void ProbeModel::update_clock() {
   }
   // A target changes SWDIO on the rising edge, but TDO on the falling one.
   if (level && swd_ != nullptr) {
-    previous_data_ = swd_->driving();
     swd_->clock_rose(probe_drives_data());
-    data_changes_at_ = now_ + round_trip_;
   }
   if (level && jtag_ != nullptr) {
     jtag_->clock_rose(probe_drives_data().value_or(true), !towards_target || jtag_in_net());
   }
-  if (!level && jtag_ != nullptr) {
-    previous_jtag_out_ = jtag_out_;
-    jtag_out_ = jtag_->data_out();
-    data_changes_at_ = now_ + round_trip_;
+  update_target_lines();
+}
+
+void ProbeModel::update_target_lines() {
+  const double arrival = static_cast<double>(now_) +
+                         clocks_.cycles(std::chrono::duration<double>{round_trip_}.count());
+  if (swd_ != nullptr) {
+    // The line has a pull-up, so it is high when nobody drives it.
+    swd_data_.change(swd_->driving().value_or(true), arrival);
+  }
+  if (jtag_ != nullptr && !target_clock_) {
+    jtag_out_.change(jtag_->data_out(), arrival);
   }
 }
+
+bool ProbeModel::sample_data() {
+  return data_towards_target() ? data_net() : SamplingWindow::sample(swd_data_, clocks_, now_);
+}
+
+bool ProbeModel::sample_jtag_out() { return SamplingWindow::sample(jtag_out_, clocks_, now_); }
 
 void ProbeModel::update_reset() {
   const bool asserted = outputs(C, 8) && ports_[C].latch(8);
@@ -556,6 +574,7 @@ void ProbeModel::update_reset() {
   target_reset_ = asserted;
   if (target_ != nullptr) {
     target_->reset_changed(asserted);
+    update_target_lines();
   }
 }
 
@@ -632,10 +651,10 @@ void ProbeModel::write_clock_controller(std::uint32_t offset, std::uint32_t valu
   constexpr std::uint32_t kSpi1Bit = 1U << 12;
   constexpr std::uint32_t kSpi2Bit = 1U << 14;
   if (offset == reset_register(Bus::Apb2) && (value & kSpi1Bit) != 0) {
-    spi1_.reset();
+    spi1_.reset(now_);
   }
   if (offset == reset_register(Bus::Apb1) && (value & kSpi2Bit) != 0) {
-    spi2_.reset();
+    spi2_.reset(now_);
   }
   for (unsigned port = 0; offset == reset_register(Bus::Apb2) && port < ports_.size(); ++port) {
     if (((value >> (2 + port)) & 1) != 0) {

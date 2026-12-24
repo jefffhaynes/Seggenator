@@ -1,6 +1,7 @@
 #include "debug/swd.hpp"
 
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -11,6 +12,7 @@
 #include <doctest/doctest.h>
 
 using namespace dseg;
+using namespace std::chrono_literals;
 using debug::Ack;
 using debug::Request;
 using debug::Swd;
@@ -247,16 +249,14 @@ TEST_CASE("the SWD clock on the wire is no faster than it says") {
 }
 
 TEST_CASE("data that arrives late needs the late sampling point") {
-  // 35 ns there and back, longer than the 27.8 ns between two edges at 36 MHz.
-  constexpr std::uint64_t kLongRoundTrip = 5;
-  const auto read = [](std::optional<bool> late) {
+  const auto read = [](std::chrono::nanoseconds round_trip, std::optional<bool> late) {
     ScriptedTarget target{
         "........"
         "."
         "100" +
         Script::word(0x0BB1'1477) + "."};
     RunningProbe probe{&target};
-    probe.model.set_round_trip(kLongRoundTrip);
+    probe.model.set_round_trip(round_trip);
     const SwdOptions options;
     Swd swd{options, Swd::kSource.max_hz()};
     if (late) {
@@ -265,9 +265,15 @@ TEST_CASE("data that arrives late needs the late sampling point") {
     const auto answer = swd.access(kReadIdcode, 0);
     return answer.ack == Ack::Ok && answer.value == 0x0BB1'1477;
   };
-  CHECK(read(std::nullopt));
-  CHECK(read(true));
-  CHECK_FALSE(read(false));
+  // 27.8 ns lie between two edges at 36 MHz, and the chip wants the data 10 ns before it samples.
+  CHECK(read(17ns, false));
+  CHECK_FALSE(read(19ns, false));
+  CHECK_FALSE(read(9ns, true));
+  CHECK(read(11ns, true));
+  CHECK(read(31ns, true));
+  CHECK_FALSE(read(33ns, true));
+  // Which it does by itself.
+  CHECK(read(31ns, std::nullopt));
 }
 
 TEST_CASE("only the fastest clock samples late") {

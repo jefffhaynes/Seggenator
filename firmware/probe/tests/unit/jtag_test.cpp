@@ -279,8 +279,8 @@ TEST_CASE("the JTAG clock on the wire is no faster than it says") {
 }
 
 TEST_CASE("an answer that takes long is in time at every clock") {
-  // 42 ns there and back: more than half a clock at 18 MHz, and most of it at 9 MHz.
-  constexpr std::uint64_t kLongRoundTrip = 6;
+  // More than half a clock at 18 MHz, and nearly as long as there is at 9 MHz.
+  constexpr std::chrono::nanoseconds kLongRoundTrip{45};
   for (const std::uint32_t hz : kClocks) {
     CAPTURE(hz);
     Bench bench;

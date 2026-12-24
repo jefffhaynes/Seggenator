@@ -16,11 +16,11 @@ class SpiModel {
   /// What the peripheral does at one moment.
   enum class Event : std::uint8_t { ClockFell, ClockRose, Sampled };
 
-  [[nodiscard]] std::uint32_t read(std::uint32_t offset);
+  [[nodiscard]] std::uint32_t read(std::uint32_t offset, std::uint64_t now);
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now);
 
   /// Back to the state after power-up. A peripheral that is broken for good stays so.
-  void reset();
+  void reset(std::uint64_t now);
 
   /// When the next event is due, or nothing while the bus is idle.
   [[nodiscard]] std::optional<std::uint64_t> next_event() const;
@@ -46,7 +46,10 @@ class SpiModel {
   static constexpr std::uint32_t kEnable = 1U << 6;
 
   void start_byte(std::uint8_t byte, std::uint64_t at);
+  /// The last bit is in, so the program can read the byte. The bus is busy a little longer.
+  void receive_byte();
   void finish_byte();
+  [[nodiscard]] bool busy(std::uint64_t now) const { return shifting_ || now < idle_at_; }
   [[nodiscard]] bool samples_late() const { return (high_speed_ & 1) != 0; }
   /// Core clock cycles in half an SPI clock.
   [[nodiscard]] std::uint64_t half_clock() const;
@@ -62,6 +65,8 @@ class SpiModel {
   std::optional<std::uint8_t> received_;
 
   bool shifting_ = false;
+  /// When the peripheral reports the end of the last byte.
+  std::uint64_t idle_at_ = 0;
   std::uint8_t shift_out_ = 0;
   std::uint8_t shift_in_ = 0;
   unsigned bit_ = 0;

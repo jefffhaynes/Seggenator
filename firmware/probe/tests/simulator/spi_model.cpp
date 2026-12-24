@@ -19,7 +19,7 @@ constexpr std::uint32_t kDividerMask = 0b111 << 3;
 
 }  // namespace
 
-std::uint32_t SpiModel::read(std::uint32_t offset) {
+std::uint32_t SpiModel::read(std::uint32_t offset, std::uint64_t now) {
   switch (offset) {
     case kControl:
       return control_;
@@ -30,7 +30,7 @@ std::uint32_t SpiModel::read(std::uint32_t offset) {
       std::uint32_t status = 0;
       status |= received_ ? 0x01U : 0U;
       status |= waiting_ ? 0U : 0x02U;
-      status |= shifting_ ? 0x80U : 0U;
+      status |= busy(now) ? 0x80U : 0U;
       return status;
     }
     case kData: {
@@ -59,7 +59,7 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
       if ((value & kEnable) != 0 && samples_late() && (value & kDividerMask) != 0) {
         throw Failure{"the SPI samples late at a clock where not every lot of the chip does"};
       }
-      if (shifting_ && !broken_) {
+      if (busy(now) && !broken_) {
         throw Failure{"the SPI was reconfigured in the middle of a byte"};
       }
       control_ = value;
@@ -88,7 +88,10 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
   }
 }
 
-void SpiModel::reset() {
+void SpiModel::reset(std::uint64_t now) {
+  if (busy(now) && !broken_) {
+    throw Failure{"the SPI was reset in the middle of a byte"};
+  }
   const bool broken = broken_ && cure_ == Cure::None;
   *this = SpiModel{*clocks_, bus_};
   broken_ = broken;
@@ -119,6 +122,7 @@ SpiModel::Event SpiModel::step(bool input) {
       clock_ = true;
       if (!samples_late()) {
         sample();
+        receive_byte();
       }
       next_ = Event::Sampled;
       next_at_ += half_clock();
@@ -127,6 +131,7 @@ SpiModel::Event SpiModel::step(bool input) {
       // Half a clock after the rising edge, just before the next falling edge.
       if (samples_late()) {
         sample();
+        receive_byte();
       }
       ++bit_;
       next_ = Event::ClockFell;
@@ -146,12 +151,20 @@ void SpiModel::start_byte(std::uint8_t byte, std::uint64_t at) {
   next_at_ = at;
 }
 
-void SpiModel::finish_byte() {
+void SpiModel::receive_byte() {
+  constexpr unsigned kLastBit = 7;
+  if (bit_ != kLastBit) {
+    return;
+  }
   if (received_) {
     throw Failure{"the SPI's receive buffer overran"};
   }
   received_ = shift_in_;
+}
+
+void SpiModel::finish_byte() {
   shifting_ = false;
+  idle_at_ = next_at_ + clocks_->bus_cycles(bus_);
   if (waiting_) {
     const std::uint8_t byte = *waiting_;
     waiting_.reset();

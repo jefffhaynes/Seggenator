@@ -66,7 +66,7 @@ unsafe extern "C" {
         response_size: usize,
     ) -> isize;
     fn probe_error(probe: *const SimulatedProbe) -> *const c_char;
-    fn probe_set_round_trip(probe: *mut SimulatedProbe, cycles: u64);
+    fn probe_set_round_trip(probe: *mut SimulatedProbe, nanoseconds: u32);
     fn probe_now(probe: *const SimulatedProbe) -> u64;
 }
 
@@ -215,11 +215,10 @@ impl<T> Firmware<T> {
         })
     }
 
-    /// How long the target's data takes to reach the probe's input after a clock edge, in
-    /// cycles of the probe's 144 MHz clock.
-    pub fn set_round_trip(&mut self, cycles: u64) {
+    /// How long the target's data takes to reach the probe's input after a clock edge.
+    pub fn set_round_trip(&mut self, nanoseconds: u32) {
         // SAFETY: the probe is alive as long as `self`.
-        unsafe { probe_set_round_trip(self.probe.as_ptr(), cycles) }
+        unsafe { probe_set_round_trip(self.probe.as_ptr(), nanoseconds) }
     }
 
     /// Seconds that have passed on the simulated probe.

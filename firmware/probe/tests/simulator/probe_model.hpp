@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -17,6 +18,7 @@
 #include "platform.hpp"
 #include "simulator/analog_model.hpp"
 #include "simulator/clock_model.hpp"
+#include "simulator/delayed_line.hpp"
 #include "simulator/flash_model.hpp"
 #include "simulator/gpio_model.hpp"
 #include "simulator/interrupt_controller.hpp"
@@ -56,8 +58,8 @@ class ProbeModel final : public platform::Machine {
   [[noreturn]] void halt() override;
 
   /// How long the target's data takes from the clock edge that calls for it to the probe's
-  /// input, in core clock cycles of 6.9 ns: through two translators and the target.
-  void set_round_trip(std::uint64_t cycles) { round_trip_ = cycles; }
+  /// input: through two translators and the target.
+  void set_round_trip(std::chrono::nanoseconds time) { round_trip_ = time; }
 
   /// What the reset status register says about the last start.
   void set_reset_flags(std::uint32_t flags) { reset_flags_ = flags; }
@@ -179,11 +181,18 @@ class ProbeModel final : public platform::Machine {
   void update_clock();
   /// Passes a change of the target's nRESET on to it.
   void update_reset();
+  /// Passes what the target drives now on to the probe's inputs.
+  void update_target_lines();
+  /// What the SPIs read at this moment.
+  [[nodiscard]] bool sample_data();
+  [[nodiscard]] bool sample_jtag_out();
 
   [[nodiscard]] bool outputs(Port port, unsigned pin) const;
   /// The level of a pin that an SPI drives if the pin is in its alternate mode.
   [[nodiscard]] bool output_level(Port port, unsigned pin, bool spi_level) const;
   [[nodiscard]] bool clock_net() const;
+  /// Whether the probe's translator passes SWDIO on to the target.
+  [[nodiscard]] bool data_towards_target() const;
   /// The probe's side of the translator for SWDIO and TMS.
   [[nodiscard]] bool data_net() const;
   /// TDI, from the probe.
@@ -245,14 +254,10 @@ class ProbeModel final : public platform::Machine {
   bool target_reset_ = false;
   bool target_clock_ = true;
   std::uint64_t target_clocks_ = 0;
-  std::uint64_t round_trip_ = 3;
-  /// The target's level before its last change, which the probe still sees until the round trip
-  /// is over.
-  std::optional<bool> previous_data_;
-  /// TDO's level since the last falling edge of TCK, and the one before.
-  bool jtag_out_ = true;
-  bool previous_jtag_out_ = true;
-  std::uint64_t data_changes_at_ = 0;
+  std::chrono::nanoseconds round_trip_{20};
+  /// SWDIO as the target drives it, and TDO, both at the probe's end.
+  DelayedLine swd_data_;
+  DelayedLine jtag_out_;
 
   bool reset_requested_ = false;
 };
