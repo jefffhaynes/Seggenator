@@ -21,7 +21,7 @@ constinit thread_local bool this_thread_has_one = false;
 
 }  // namespace
 
-UsbController::UsbController() {
+UsbController::UsbController(const ClockModel& clocks) : clocks_{clocks} {
   if (this_thread_has_one) {
     throw Failure{"the test uses two USB controllers, but TinyUSB can only drive one"};
   }
@@ -103,6 +103,11 @@ auto UsbController::take(std::uint8_t address, Bytes& packet, bool second) -> Re
   packet.insert(packet.end(), data.begin(), data.end());
   move_on(address, end, data.size());
   return Reply::Ack;
+}
+
+void UsbController::connect() {
+  clocks_.require_usb();
+  connected_ = true;
 }
 
 void UsbController::disconnect() {

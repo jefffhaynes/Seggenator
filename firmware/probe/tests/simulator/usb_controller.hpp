@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "simulator/clock_model.hpp"
 #include "usb/descriptors.hpp"
 
 namespace dseg::simulator {
@@ -28,7 +29,8 @@ class UsbController {
   /// The largest packet of the control endpoint.
   static constexpr std::size_t kControlPacket = 64;
 
-  UsbController();
+  /// `clocks` has to outlive this object.
+  explicit UsbController(const ClockModel& clocks);
   ~UsbController();
   UsbController(const UsbController&) = delete;
   UsbController& operator=(const UsbController&) = delete;
@@ -64,7 +66,7 @@ class UsbController {
 
   // The device's side: what TinyUSB calls.
 
-  void connect() { connected_ = true; }
+  void connect();
   void disconnect();
   void set_interrupt(bool on) { interrupt_on_ = on; }
   void open(std::uint8_t address, std::size_t packet_size);
@@ -99,6 +101,7 @@ class UsbController {
   /// Moves a transfer on by a packet of `length` bytes, and reports its end.
   static void move_on(std::uint8_t address, Endpoint& endpoint, std::size_t length);
 
+  const ClockModel& clocks_;
   std::unique_lock<std::mutex> only_one_;
   bool connected_ = false;
   bool interrupt_on_ = false;

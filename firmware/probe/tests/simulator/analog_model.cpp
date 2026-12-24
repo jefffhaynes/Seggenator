@@ -4,13 +4,10 @@
 #include <cmath>
 #include <format>
 
-#include "chip/clock_tree.hpp"
 #include "simulator/failure.hpp"
 
 namespace dseg::simulator {
 namespace {
-
-using chip::ClockTree;
 
 constexpr std::uint32_t kStatus = 0x00;
 constexpr std::uint32_t kControl2 = 0x08;
@@ -42,11 +39,11 @@ constexpr std::int32_t kOffset = 23;
 constexpr double kProbeMillivolts = 3'300;
 
 /// How fast the target's capacitors charge from the probe's switch, which opens slowly, and
-/// discharge without a supply, in core clock cycles.
-constexpr double kCharging = 4e-3 * ClockTree::kHclkHz;
-constexpr double kDischarging = 5e-3 * ClockTree::kHclkHz;
+/// discharge without a supply, in seconds.
+constexpr double kCharging = 4e-3;
+constexpr double kDischarging = 5e-3;
 /// 1 MOhm twice and 10 nF for the reset line, 100 kOhm twice and 100 nF for the supply.
-constexpr double kFilter = 5e-3 * ClockTree::kHclkHz;
+constexpr double kFilter = 5e-3;
 
 }  // namespace
 
@@ -184,16 +181,16 @@ double AnalogModel::supply_millivolts(std::uint64_t now) {
 void AnalogModel::settle(std::uint64_t now) {
   // The filters follow lines that are moving themselves, so this goes in small steps for as long as
   // anything can still move.
-  constexpr std::uint64_t kStep = ClockTree::kHclkHz / 10'000;
+  const std::uint64_t step_length = clocks_.core_hz() / 10'000;
   constexpr unsigned kMostSteps = 1'000;
-  for (unsigned step = 0; step < kMostSteps && now - settled_at_ > kStep; ++step) {
-    settle_step(settled_at_ + kStep);
+  for (unsigned step = 0; step < kMostSteps && now - settled_at_ > step_length; ++step) {
+    settle_step(settled_at_ + step_length);
   }
   settle_step(now);
 }
 
 void AnalogModel::settle_step(std::uint64_t now) {
-  const auto elapsed = static_cast<double>(now - settled_at_);
+  const double elapsed = static_cast<double>(now - settled_at_) / clocks_.core_hz();
   settled_at_ = now;
   const auto approach = [elapsed](double value, double end, double time) {
     return end + ((value - end) * std::exp(-elapsed / time));
@@ -243,8 +240,8 @@ void AnalogModel::start(std::uint64_t now) {
 }
 
 void AnalogModel::calibrate(std::uint64_t now) {
-  constexpr std::uint64_t kPowerUp = ClockTree::kHclkHz / 1'000'000;
-  if (!on_since_ || now - *on_since_ < kPowerUp) {
+  const std::uint64_t power_up = clocks_.core_hz() / 1'000'000;
+  if (!on_since_ || now - *on_since_ < power_up) {
     throw Failure{"the ADC was calibrated before it had powered up"};
   }
   if ((control2_ & kInternalChannels) != 0) {
@@ -260,12 +257,9 @@ void AnalogModel::calibrate(std::uint64_t now) {
 }
 
 std::uint64_t AnalogModel::cycle() const {
-  const std::uint32_t bus_bits = (clock_configuration_ >> 11) & 0b111;
-  const std::uint32_t adc_bits = (clock_configuration_ >> 14) & 0b11;
-  const std::uint64_t bus_divider = bus_bits < 0b100 ? 1U : 2U << (bus_bits & 0b11);
-  const std::uint64_t divider = bus_divider * 2 * (adc_bits + 1);
-  constexpr std::uint64_t kFastestHz = 14'000'000;
-  if (ClockTree::kHclkHz / divider > kFastestHz) {
+  const std::uint32_t divider = clocks_.adc_cycles();
+  constexpr std::uint32_t kFastestHz = 14'000'000;
+  if (clocks_.core_hz() / divider > kFastestHz) {
     throw Failure{"the ADC's clock is too fast"};
   }
   return divider;

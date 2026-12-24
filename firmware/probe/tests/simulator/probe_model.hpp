@@ -14,9 +14,9 @@
 #include <span>
 #include <vector>
 
-#include "chip/clock_tree.hpp"
 #include "platform.hpp"
 #include "simulator/analog_model.hpp"
+#include "simulator/clock_model.hpp"
 #include "simulator/flash_model.hpp"
 #include "simulator/gpio_model.hpp"
 #include "simulator/interrupt_controller.hpp"
@@ -27,6 +27,7 @@
 #include "simulator/swd_target.hpp"
 #include "simulator/timer_model.hpp"
 #include "simulator/usb_port.hpp"
+#include "simulator/watchdog_model.hpp"
 
 namespace dseg::simulator {
 
@@ -62,7 +63,12 @@ class ProbeModel final : public platform::Machine {
   void set_reset_flags(std::uint32_t flags) { reset_flags_ = flags; }
 
   /// The crystal does not start.
-  void break_crystal() { crystal_works_ = false; }
+  void break_crystal() { clocks_.break_crystal(); }
+  /// The PLL does not lock.
+  void break_pll() { clocks_.break_pll(); }
+
+  /// How fast everything runs.
+  [[nodiscard]] const ClockModel& clocks() const { return clocks_; }
 
   /// Plugs something into the USB port, which has to outlive this object or be unplugged again
   /// with null.
@@ -119,9 +125,9 @@ class ProbeModel final : public platform::Machine {
   [[nodiscard]] std::uint64_t longest_masked() const { return longest_masked_; }
 
   /// The longest time that the watchdog went without food.
-  [[nodiscard]] std::uint64_t longest_unfed() const { return longest_unfed_; }
+  [[nodiscard]] std::uint64_t longest_unfed() const { return watchdog_.longest_unfed(); }
 
-  [[nodiscard]] bool watchdog_running() const { return fed_at_.has_value(); }
+  [[nodiscard]] bool watchdog_running() const { return watchdog_.running(); }
 
   /// Rising edges on the target's SWCLK or TCK.
   [[nodiscard]] std::uint64_t target_clocks() const { return target_clocks_; }
@@ -140,14 +146,7 @@ class ProbeModel final : public platform::Machine {
  private:
   enum Port : unsigned { A, B, C, D };
 
-  /// The registers that turn on the clocks of a bus's peripherals and that reset them.
-  struct Bus {
-    std::uint32_t clocks;
-    std::uint32_t resets;
-  };
-  static constexpr Bus kAhb{.clocks = 0x14, .resets = 0x28};
-  static constexpr Bus kApb1{.clocks = 0x1C, .resets = 0x10};
-  static constexpr Bus kApb2{.clocks = 0x18, .resets = 0x0C};
+  using Bus = ClockModel::Bus;
 
   /// A peripheral with a model of its own, and its bit in its bus's registers.
   struct Peripheral {
@@ -173,7 +172,6 @@ class ProbeModel final : public platform::Machine {
   void update_voltages();
   /// Moves time along for a program that polls and does nothing else.
   void advance_idle();
-  void feed_watchdog();
 
   /// Throws if two outputs are on one net, or a sense pin is driven.
   void check_nets() const;
@@ -196,9 +194,9 @@ class ProbeModel final : public platform::Machine {
   [[nodiscard]] std::optional<bool> probe_drives_data() const;
   [[nodiscard]] std::uint32_t input_levels(Port port) const;
 
-  [[nodiscard]] bool clocked(std::uint32_t bus_register, unsigned bit) const;
-  void require_clock(std::uint32_t bus_register, unsigned bit, const char* name) const;
-  [[nodiscard]] std::uint32_t read_clock_controller(std::uint32_t offset) const;
+  void require_clock(Bus bus, unsigned bit, const char* name) const;
+  /// The register that resets a bus's peripherals.
+  [[nodiscard]] static std::uint32_t reset_register(Bus bus);
   void write_clock_controller(std::uint32_t offset, std::uint32_t value);
   void write_checksum_unit(std::uint32_t offset, std::uint32_t value);
   /// Throws unless an erasure or a programming of flash could start now.
@@ -206,13 +204,6 @@ class ProbeModel final : public platform::Machine {
 
   static constexpr std::uint32_t kAccessCycles = 4;
   static constexpr std::uint32_t kSpinCycles = 3;
-  /// The internal oscillator runs, and so do the clocks of flash and RAM.
-  static constexpr std::array<std::uint32_t, 16> kClockControllerReset{0x83, 0, 0, 0, 0, 0x14};
-
-  static constexpr std::uint64_t kPclk1Cycles =
-      chip::ClockTree::kHclkHz / chip::ClockTree::kPclk1Hz;
-  static constexpr std::uint64_t kPclk2Cycles =
-      chip::ClockTree::kHclkHz / chip::ClockTree::kPclk2Hz;
 
   /// The target, and again as the wire it speaks.
   Target* target_ = nullptr;
@@ -221,11 +212,13 @@ class ProbeModel final : public platform::Machine {
   std::uint64_t now_ = 0;
 
   std::array<GpioModel, 4> ports_;
-  SpiModel spi1_{kPclk2Cycles};
-  SpiModel spi2_{kPclk1Cycles};
-  SerialModel serial_;
-  AnalogModel analog_;
-  TimerModel timer_;
+  ClockModel clocks_;
+  WatchdogModel watchdog_{clocks_};
+  SpiModel spi1_{clocks_, Bus::Apb2};
+  SpiModel spi2_{clocks_, Bus::Apb1};
+  SerialModel serial_{clocks_};
+  AnalogModel analog_{clocks_};
+  TimerModel timer_{clocks_, Bus::Apb1};
   InterruptController interrupts_{serial_.dma1(), serial_.dma2(), timer_};
   UsbPort* usb_ = nullptr;
   std::array<Peripheral, 7> peripherals_{list_peripherals()};
@@ -233,10 +226,7 @@ class ProbeModel final : public platform::Machine {
   bool handling_interrupts_ = false;
   FlashModel flash_;
   std::uint32_t checksum_ = 0xFFFF'FFFF;
-  /// The clock controller, one word per register.
-  std::array<std::uint32_t, 16> clock_controller_ = kClockControllerReset;
   std::uint32_t reset_flags_ = 0;
-  bool crystal_works_ = true;
   bool boot_button_held_ = false;
   bool cycle_counter_running_ = false;
   /// Reads of the cycle counter or the flash status since any other access: a program doing nothing
@@ -245,10 +235,6 @@ class ProbeModel final : public platform::Machine {
 
   std::uint32_t power_control_ = 0;
   std::map<std::uint32_t, std::uint32_t> backup_;
-
-  std::optional<std::uint64_t> fed_at_;
-  std::uint32_t watchdog_key_ = 0;
-  std::uint64_t longest_unfed_ = 0;
 
   std::optional<std::uint64_t> masked_at_;
   std::uint64_t longest_masked_ = 0;

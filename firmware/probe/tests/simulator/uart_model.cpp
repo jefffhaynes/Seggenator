@@ -5,7 +5,6 @@
 #include <format>
 #include <utility>
 
-#include "chip/clock_tree.hpp"
 #include "simulator/failure.hpp"
 
 namespace dseg::simulator {
@@ -130,7 +129,7 @@ void UartModel::target_sends(std::span<const std::uint8_t> bytes, std::uint32_t 
     arriving_.push_back({
         .byte = byte,
         .hz = static_cast<double>(hz),
-        .ends_at = start + (bits * chip::ClockTree::kHclkHz / hz),
+        .ends_at = start + (bits * clocks_.core_hz() / hz),
     });
   }
 }
@@ -188,7 +187,7 @@ void UartModel::send_next(std::uint64_t now) {
   if (leaving_ || !waiting_) {
     return;
   }
-  const double cycles = kBitsPerByte * static_cast<double>(chip::ClockTree::kHclkHz) / hz();
+  const double cycles = clocks_.cycles(kBitsPerByte / hz());
   leaving_ = Frame{
       .byte = *std::exchange(waiting_, std::nullopt),
       .hz = hz(),
@@ -202,8 +201,8 @@ bool UartModel::on(std::uint32_t control_bit) const {
 }
 
 double UartModel::hz() const {
-  return static_cast<double>(chip::ClockTree::kHclkHz) /
-         static_cast<double>(wiring_.bus_cycles * divider_);
+  return static_cast<double>(clocks_.core_hz()) /
+         static_cast<double>(clocks_.bus_cycles(wiring_.bus) * divider_);
 }
 
 }  // namespace dseg::simulator

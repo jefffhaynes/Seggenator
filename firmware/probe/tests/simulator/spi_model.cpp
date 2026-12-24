@@ -52,7 +52,8 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
       if ((value & kEnable) != 0 && (value & ~(kEnable | kDividerMask)) != kExpectedMode) {
         throw Failure{std::format("the SPI was turned on in the wrong mode, {:#x}", value)};
       }
-      if ((value & kEnable) != 0 && (bus_cycles_ << ((value & kDividerMask) >> 3)) < 2) {
+      if ((value & kEnable) != 0 &&
+          (clocks_->bus_cycles(bus_) << ((value & kDividerMask) >> 3)) < 2) {
         throw Failure{"the SPI's clock is faster than the 50 MHz that its pins are made for"};
       }
       if ((value & kEnable) != 0 && samples_late() && (value & kDividerMask) != 0) {
@@ -89,7 +90,7 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
 
 void SpiModel::reset() {
   const bool broken = broken_ && cure_ == Cure::None;
-  *this = SpiModel{bus_cycles_};
+  *this = SpiModel{*clocks_, bus_};
   broken_ = broken;
 }
 
@@ -160,7 +161,7 @@ void SpiModel::finish_byte() {
 
 std::uint64_t SpiModel::half_clock() const {
   // The divider goes from 2 to 256.
-  return bus_cycles_ << ((control_ & kDividerMask) >> 3);
+  return std::uint64_t{clocks_->bus_cycles(bus_)} << ((control_ & kDividerMask) >> 3);
 }
 
 }  // namespace dseg::simulator

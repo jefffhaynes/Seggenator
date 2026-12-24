@@ -96,10 +96,8 @@ void TimerModel::advance(std::uint64_t now) {
 }
 
 std::uint64_t TimerModel::period() const {
-  // A timer runs at its bus's clock, or at twice that if the bus divides the core's.
-  const std::uint32_t bus_bits = (clock_configuration_ >> 8) & 0b111;
-  const std::uint64_t tick = bus_bits < 0b100 ? 1U : 1U << (bus_bits & 0b11);
-  return tick * (std::uint64_t{active_prescaler_} + 1) * (std::uint64_t{limit_} + 1);
+  return clocks_.timer_cycles(bus_) * (std::uint64_t{active_prescaler_} + 1) *
+         (std::uint64_t{limit_} + 1);
 }
 
 }  // namespace dseg::simulator

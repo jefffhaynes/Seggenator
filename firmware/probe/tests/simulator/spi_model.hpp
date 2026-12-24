@@ -3,14 +3,15 @@
 #include <cstdint>
 #include <optional>
 
+#include "simulator/clock_model.hpp"
+
 namespace dseg::simulator {
 
 /// An SPI master in mode 3, bit by bit. Whoever owns it moves time along and connects the pins.
 class SpiModel {
  public:
-  /// `bus_cycles` is the length of a cycle of the bus clock that feeds the peripheral, in core
-  /// clock cycles.
-  explicit SpiModel(std::uint64_t bus_cycles) : bus_cycles_{bus_cycles} {}
+  /// `bus` is the one whose clock feeds the peripheral. `clocks` has to outlive this object.
+  SpiModel(const ClockModel& clocks, ClockModel::Bus bus) : clocks_{&clocks}, bus_{bus} {}
 
   /// What the peripheral does at one moment.
   enum class Event : std::uint8_t { ClockFell, ClockRose, Sampled };
@@ -50,7 +51,8 @@ class SpiModel {
   /// Core clock cycles in half an SPI clock.
   [[nodiscard]] std::uint64_t half_clock() const;
 
-  std::uint64_t bus_cycles_;
+  const ClockModel* clocks_;
+  ClockModel::Bus bus_;
   std::uint32_t control_ = 0;
   std::uint32_t high_speed_ = 0;
 

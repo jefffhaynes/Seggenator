@@ -5,7 +5,6 @@
 #include <iterator>
 #include <utility>
 
-#include "chip/clock_tree.hpp"
 #include "core/byte_io.hpp"
 #include "simulator/failure.hpp"
 
@@ -31,11 +30,13 @@ constexpr std::uint16_t kDevice = 0x0100;
 constexpr std::uint16_t kConfiguration = 0x0200;
 constexpr std::uint8_t kEndpointType = 5;
 
-constexpr std::uint64_t kReset = chip::ClockTree::kHclkHz / 100;
+/// How long the host resets the bus, in seconds.
+constexpr double kReset = 10e-3;
 
 }  // namespace
 
-UsbHost::UsbHost(ProbeModel& probe, usb::Speed speed) : probe_{probe}, speed_{speed} {
+UsbHost::UsbHost(ProbeModel& probe, usb::Speed speed)
+    : probe_{probe}, speed_{speed}, controller_{probe.clocks()} {
   probe_.connect_usb(this);
 }
 
@@ -199,7 +200,7 @@ void UsbHost::forget() {
 void UsbHost::begin_reset(std::uint64_t now) {
   forget();
   bus_ = Bus::Resetting;
-  reset_ends_at_ = now + kReset;
+  reset_ends_at_ = now + static_cast<std::uint64_t>(probe_.clocks().cycles(kReset));
   controller_.begin_reset();
 }
 
@@ -349,13 +350,15 @@ std::uint8_t UsbHost::control_address(const ControlTransfer& transfer) {
 
 std::uint64_t UsbHost::duration(std::size_t length) const {
   // What goes along with the data: the token, the handshake and the gaps between them, in bytes.
-  constexpr std::uint64_t kHighSpeedExtra = 55;
-  constexpr std::uint64_t kFullSpeedExtra = 13;
-  constexpr std::uint64_t kHighSpeedHz = 480'000'000;
-  constexpr std::uint64_t kFullSpeedHz = 12'000'000;
-  constexpr std::uint64_t kHclkHz = chip::ClockTree::kHclkHz;
-  return speed_ == usb::Speed::High ? 8 * (length + kHighSpeedExtra) * kHclkHz / kHighSpeedHz
-                                    : 8 * (length + kFullSpeedExtra) * kHclkHz / kFullSpeedHz;
+  constexpr std::size_t kHighSpeedExtra = 55;
+  constexpr std::size_t kFullSpeedExtra = 13;
+  constexpr double kHighSpeedHz = 480e6;
+  constexpr double kFullSpeedHz = 12e6;
+  constexpr double kBits = 8;
+  const bool high = speed_ == usb::Speed::High;
+  const auto bytes = static_cast<double>(length + (high ? kHighSpeedExtra : kFullSpeedExtra));
+  const double seconds = kBits * bytes / (high ? kHighSpeedHz : kFullSpeedHz);
+  return static_cast<std::uint64_t>(probe_.clocks().cycles(seconds));
 }
 
 void UsbHost::end_packet(std::uint8_t address) {

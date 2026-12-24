@@ -1,95 +1,24 @@
-#include "app/application.hpp"
-
-#include <algorithm>
 #include <chrono>
-#include <concepts>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 
 #include "chip/backup_memory.hpp"
 #include "chip/failed_starts.hpp"
 #include "chip/watchdog.hpp"
 #include "simulator/failure.hpp"
-#include "simulator/running_probe.hpp"
-#include "simulator/usb_host.hpp"
+#include "unit/application_bench.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
 using namespace std::chrono_literals;
-using simulator::UsbHost;
 using usb::Endpoint;
 
 namespace {
 
-using Bytes = std::vector<std::uint8_t>;
-
-/// The whole firmware on a simulated probe, plugged into a simulated host.
-class Bench {
- public:
-  explicit Bench(usb::Speed speed = usb::Speed::High) : host{probe.model, speed} {
-    application.start();
-    run_until([&] { return host.configured(); });
-  }
-
-  /// Runs the main loop until `done`, but not for ever.
-  void run_until(std::predicate auto done) {
-    constexpr int kMostPasses = 2'000'000;
-    for (int pass = 0; !done(); ++pass) {
-      REQUIRE(pass < kMostPasses);
-      application.step();
-    }
-  }
-
-  void run(std::chrono::milliseconds time) {
-    const auto end = probe.model.now() +
-                     (static_cast<std::uint64_t>(time.count()) * chip::ClockTree::kHclkHz / 1'000);
-    run_until([&] { return probe.model.now() >= end; });
-  }
-
-  Bytes exchange(Endpoint to, const Bytes& request, Endpoint from) {
-    host.send(to, request);
-    std::optional<Bytes> answer;
-    run_until([&] {
-      answer = host.receive(from);
-      return answer.has_value();
-    });
-    return *answer;
-  }
-
-  Bytes dap(const Bytes& request) {
-    return exchange(Endpoint::DapRequest, request, Endpoint::DapAnswer);
-  }
-  Bytes native(const Bytes& frame) {
-    return exchange(Endpoint::NativeRequest, frame, Endpoint::NativeAnswer);
-  }
-
-  /// Everything that has come from an endpoint for a stream.
-  Bytes take_stream(Endpoint endpoint) {
-    Bytes all;
-    while (const auto transfer = host.receive(endpoint)) {
-      all.insert(all.end(), transfer->begin(), transfer->end());
-    }
-    return all;
-  }
-
-  /// `count` bytes in which a missing or a repeated one shows.
-  static Bytes pattern(std::size_t count) {
-    Bytes bytes(count);
-    std::uint32_t value = 1;
-    for (std::uint8_t& byte : bytes) {
-      value = (value * 1'103'515'245) + 12'345;
-      byte = static_cast<std::uint8_t>(value >> 16);
-    }
-    return bytes;
-  }
-
-  simulator::RunningProbe probe;
-  UsbHost host;
-  app::Application application{{}};
-};
+using Bench = ApplicationBench;
+using Bytes = Bench::Bytes;
 
 const Bytes kConnectSwd{0x02, 0x01};
 const Bytes kConnectJtag{0x02, 0x02};

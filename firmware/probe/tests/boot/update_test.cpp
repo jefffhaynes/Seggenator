@@ -50,6 +50,7 @@ class Update {
   Update(BootingProbe& probe, StayReason reason)
       : probe_{probe}, bootloader_{reason}, host{[this] { bootloader_.poll(); }} {
     bootloader_.start();
+    probe_.model().clocks().require_usb();
     host.reset_bus();
     REQUIRE(host.configure());
   }

@@ -14,6 +14,7 @@ target_include_directories(firmware PUBLIC src/platform/simulated)
 
 add_library(simulator STATIC
   tests/simulator/analog_model.cpp
+  tests/simulator/clock_model.cpp
   tests/simulator/dma_model.cpp
   tests/simulator/flash_model.cpp
   tests/simulator/gpio_model.cpp
@@ -25,6 +26,7 @@ add_library(simulator STATIC
   tests/simulator/tap_chain.cpp
   tests/simulator/timer_model.cpp
   tests/simulator/uart_model.cpp
+  tests/simulator/watchdog_model.cpp
 )
 target_include_directories(simulator PUBLIC tests)
 target_link_libraries(simulator PUBLIC firmware PRIVATE strict_warnings)
@@ -51,6 +53,7 @@ add_executable(unit-tests
   tests/unit/dap_interface_test.cpp
   tests/unit/dap_test.cpp
   tests/unit/descriptors_test.cpp
+  tests/unit/enumeration_test.cpp
   tests/unit/jtag_test.cpp
   tests/unit/main.cpp
   tests/unit/native_protocol_test.cpp

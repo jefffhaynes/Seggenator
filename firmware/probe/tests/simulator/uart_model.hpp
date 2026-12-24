@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+#include "simulator/clock_model.hpp"
 #include "simulator/dma_model.hpp"
 #include "simulator/register_block.hpp"
 
@@ -19,8 +20,8 @@ class UartModel final : public RegisterBlock {
   struct Wiring {
     /// Where DMA finds the data register.
     std::uint32_t data_address;
-    /// How long a cycle of the clock that feeds the peripheral is, in core clock cycles.
-    std::uint64_t bus_cycles;
+    /// Whose clock feeds the peripheral.
+    ClockModel::Bus bus;
     unsigned receive_channel;
     /// Nothing for a port whose output pin the board uses for something else.
     std::optional<unsigned> send_channel;
@@ -32,8 +33,9 @@ class UartModel final : public RegisterBlock {
     bool sends;
   };
 
-  /// `dma` has to outlive this object.
-  UartModel(DmaModel& dma, const Wiring& wiring) : dma_{dma}, wiring_{wiring} {}
+  /// `clocks` and `dma` have to outlive this object.
+  UartModel(const ClockModel& clocks, DmaModel& dma, const Wiring& wiring)
+      : clocks_{clocks}, dma_{dma}, wiring_{wiring} {}
 
   std::uint32_t read(std::uint32_t offset, std::uint64_t now) override;
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now) override;
@@ -91,6 +93,7 @@ class UartModel final : public RegisterBlock {
   /// The rate the peripheral is set to.
   [[nodiscard]] double hz() const;
 
+  const ClockModel& clocks_;
   DmaModel& dma_;
   Wiring wiring_;
 
