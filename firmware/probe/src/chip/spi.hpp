@@ -64,5 +64,7 @@ class Spi {
 
 /// On APB2. Drives SWD.
 inline constexpr Spi kSpi1Bus{0x4001'3000, kSpi1};
+/// On APB1. Drives JTAG.
+inline constexpr Spi kSpi2Bus{0x4000'3800, kSpi2};
 
 }  // namespace dseg::chip

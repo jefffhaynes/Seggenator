@@ -52,6 +52,9 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
       if ((value & kEnable) != 0 && (value & ~(kEnable | kDividerMask)) != kExpectedMode) {
         throw Failure{std::format("the SPI was turned on in the wrong mode, {:#x}", value)};
       }
+      if ((value & kEnable) != 0 && (bus_cycles_ << ((value & kDividerMask) >> 3)) < 2) {
+        throw Failure{"the SPI's clock is faster than the 50 MHz that its pins are made for"};
+      }
       if (shifting_ && !broken_) {
         throw Failure{"the SPI was reconfigured in the middle of a byte"};
       }
@@ -79,8 +82,8 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
 }
 
 void SpiModel::reset() {
-  const bool broken = broken_;
-  *this = {};
+  const bool broken = broken_ && cure_ == Cure::None;
+  *this = SpiModel{bus_cycles_};
   broken_ = broken;
 }
 
@@ -151,8 +154,8 @@ void SpiModel::finish_byte() {
 }
 
 std::uint64_t SpiModel::half_clock() const {
-  // The peripheral's clock is half the core's, and the divider goes from 2 to 256.
-  return std::uint64_t{2} << ((control_ & kDividerMask) >> 3);
+  // The divider goes from 2 to 256.
+  return bus_cycles_ << ((control_ & kDividerMask) >> 3);
 }
 
 }  // namespace dseg::simulator

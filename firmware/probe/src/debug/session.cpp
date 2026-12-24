@@ -9,18 +9,33 @@ using chip::Deadline;
 using chip::Watchdog;
 
 void Session::connect(Wire wire) {
+  // The old session has to be over before the new one takes the same lines.
   wire_.emplace<std::monostate>();
-  if (wire == Wire::Swd) {
-    wire_.emplace<Swd>(swd_options_, hz_);
+  switch (wire) {
+    case Wire::None:
+      break;
+    case Wire::Swd:
+      wire_.emplace<Swd>(swd_options_, hz_);
+      break;
+    case Wire::Jtag:
+      wire_.emplace<Jtag>(chain_, swd_options_.idle_cycles, hz_);
+      break;
   }
 }
 
-Wire Session::wire() const { return std::holds_alternative<Swd>(wire_) ? Wire::Swd : Wire::None; }
+Wire Session::wire() const {
+  if (std::holds_alternative<Swd>(wire_)) {
+    return Wire::Swd;
+  }
+  return std::holds_alternative<Jtag>(wire_) ? Wire::Jtag : Wire::None;
+}
 
 void Session::set_clock(std::uint32_t hz) {
   hz_ = hz;
   if (auto* const swd = std::get_if<Swd>(&wire_)) {
     swd->set_clock(hz);
+  } else if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    jtag->set_clock(hz);
   }
 }
 
@@ -28,6 +43,15 @@ void Session::set_swd_options(const SwdOptions& options) {
   swd_options_ = options;
   if (auto* const swd = std::get_if<Swd>(&wire_)) {
     swd->set_options(options);
+  }
+}
+
+void Session::set_idle_cycles(std::uint8_t cycles) {
+  SwdOptions options = swd_options_;
+  options.idle_cycles = cycles;
+  set_swd_options(options);
+  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    jtag->set_idle_cycles(cycles);
   }
 }
 
@@ -40,14 +64,32 @@ bool Session::set_sampling(chip::Spi::Sampling sampling) {
   return true;
 }
 
-bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
-  const auto* const swd = std::get_if<Swd>(&wire_);
-  if (swd == nullptr) {
+bool Session::set_jtag_chain(std::span<const std::uint8_t> instruction_lengths) {
+  if (!chain_.configure(instruction_lengths)) {
     return false;
   }
-  Watchdog::feed();
-  swd->send(bits, count);
+  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    jtag->set_chain(chain_);
+  }
   return true;
+}
+
+bool Session::select(std::size_t device) {
+  auto* const jtag = std::get_if<Jtag>(&wire_);
+  return jtag == nullptr || jtag->select(device);
+}
+
+bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
+  Watchdog::feed();
+  if (const auto* const swd = std::get_if<Swd>(&wire_)) {
+    swd->send(bits, count);
+    return true;
+  }
+  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    jtag->send(bits, count);
+    return true;
+  }
+  return false;
 }
 
 bool Session::receive(std::span<std::uint8_t> bits, std::size_t count) {
@@ -60,12 +102,36 @@ bool Session::receive(std::span<std::uint8_t> bits, std::size_t count) {
   return true;
 }
 
-Answer Session::access_once(Request request, std::uint32_t data) const {
+bool Session::exchange(bool tms, std::span<const std::uint8_t> tdi, std::span<std::uint8_t> tdo,
+                       std::size_t count) {
+  auto* const jtag = std::get_if<Jtag>(&wire_);
+  if (jtag == nullptr) {
+    return false;
+  }
+  Watchdog::feed();
+  return jtag->exchange(tms, tdi, tdo, count);
+}
+
+std::optional<std::uint32_t> Session::read_idcode() {
+  auto* const jtag = std::get_if<Jtag>(&wire_);
+  if (jtag == nullptr) {
+    return std::nullopt;
+  }
+  Watchdog::feed();
+  return jtag->read_idcode();
+}
+
+Answer Session::access_once(Request request, std::uint32_t data) {
   // An access takes up to 0.3 s at the slowest clock with the most idle cycles, and a batch has
   // hundreds, so each one feeds the watchdog.
   Watchdog::feed();
-  const auto* const swd = std::get_if<Swd>(&wire_);
-  return swd == nullptr ? Answer{.ack = Ack::NoResponse} : swd->access(request, data);
+  if (const auto* const swd = std::get_if<Swd>(&wire_)) {
+    return swd->access(request, data);
+  }
+  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    return jtag->access(request, data);
+  }
+  return {.ack = Ack::NoResponse};
 }
 
 Answer Session::access(Request request, std::uint32_t data) {
@@ -97,7 +163,7 @@ bool Batch::run(const Operation& operation) {
   }
   // One posted read collects the value of the one before it, so a run of them costs one access
   // each.
-  if (request.posted() && !request.waits_for_value()) {
+  if (session_.posts(request) && !request.waits_for_value()) {
     return post_read(request);
   }
   if (!collect_posted_read()) {
@@ -159,7 +225,7 @@ bool Batch::wait_for_value(const Operation& operation) {
   std::uint32_t tries_left = session_.retries().match + 1U;
   while (true) {
     Answer answer = session_.access(request);
-    if (answer.ack == Ack::Ok && request.posted()) {
+    if (answer.ack == Ack::Ok && session_.posts(request)) {
       answer = session_.access(Request::read_buffer());
     }
     if (!check(answer.ack)) {

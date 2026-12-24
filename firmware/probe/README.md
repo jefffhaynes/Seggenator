@@ -7,11 +7,10 @@ first boards haven't arrived. [STYLE.md](STYLE.md) is how the code is written.
 | Part | State |
 |---|---|
 | Start-up, clocks, watchdog, fault log | done |
-| SWD, 1 kHz to 36 MHz | done |
-| CMSIS-DAP v2 over high-speed USB | done, for SWD |
+| SWD and JTAG, 1 kHz to 36 MHz | done |
+| CMSIS-DAP v2 over high-speed USB | done |
 | Restart into the bootloader through DFU | done |
 | Bootloader | to do; the application runs behind the Rust one |
-| JTAG | to do |
 | Trace (SWO), serial port, native protocol | to do |
 | Target power and voltage readings | to do |
 
@@ -53,7 +52,7 @@ Each directory may use the ones above it in this table, and none below.
 | `core/` | Small tools that know nothing of the hardware: packet readers and writers |
 | `chip/` | Drivers for the CH32V305, its start-up code and linker scripts |
 | `board/` | The pin map, what the probe drives when, and its USB identity |
-| `debug/` | SWD, the debug session, and the CMSIS-DAP commands |
+| `debug/` | SWD, JTAG, the debug session, and the CMSIS-DAP commands |
 | `usb/` | Descriptors, the CMSIS-DAP interface, and the boundary with TinyUSB |
 | `app/` | `main` and the loop that ties it together |
 
@@ -72,12 +71,12 @@ Each directory may use the ones above it in this table, and none below.
 ## The simulator
 
 The tests don't replace the drivers with fakes. They run the real ones on `ProbeModel` (`tests/simulator`), a model
-of the chip's registers and the board's nets, down to the levels on the SWD cable. It fails a test when the firmware
+of the chip's registers and the board's nets, down to the levels on the debug cable. It fails a test when the firmware
 does something the hardware would not forgive:
 
 - uses a peripheral whose clock is off, or a register the model doesn't know
 - drives a net that a translator or another pin is driving
-- runs the SPI with interrupts on, or lets its receive buffer overrun
+- runs an SPI with interrupts on or faster than its pins allow, or lets its receive buffer overrun
 - leaves the watchdog hungry
 
 A model is only as right as our reading of the datasheet, so passing says nothing about analog behaviour or about
@@ -86,7 +85,7 @@ mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-brin
 | Tests | What they do |
 |---|---|
 | `tests/unit` | One class at a time, and 20,000 random packets, with the address and undefined-behaviour sanitizers on |
-| `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash |
+| `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash. Over JTAG it scans chains and debugs a RISC-V chip |
 
 ## Adding a part
 
@@ -110,5 +109,11 @@ On purpose, and all in how it copes with trouble:
   still promises 512 there, and takes a request over 64 bytes for several.
 - nRESET is let go when USB is unplugged or reset, not only the debug lines.
 - An SPI that stops answering costs one access instead of hanging the probe.
+- `DAP_WriteABORT` over JTAG uses the debug port's ABORT instruction. The Rust version writes to address 0 of DPACC,
+  where a JTAG debug port has nothing, so the abort never arrives.
+- `DAP_JTAG_IDCODE` finds a device behind others that have an IDCODE. The Rust version takes each of them for one bit
+  instead of 32.
+- Single bits of JTAG wait at least 62 ns for TDO at any clock, so a long cable costs time and not data.
+- An instruction register over 64 bits long is refused in `DAP_JTAG_Configure`.
 - `DAP_SWJ_Pins` reports nRESET as the probe drives it. Reading the real level needs the ADC, which comes with the
   voltage readings.

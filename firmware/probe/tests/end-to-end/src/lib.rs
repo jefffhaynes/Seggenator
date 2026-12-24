@@ -4,8 +4,8 @@
 //! [`Firmware`] is the C++ firmware's debug side, from the CMSIS-DAP commands down to the chip's
 //! registers, on a simulated probe (`tests/simulator`). The pins of that probe are wired to
 //! [`SwdWire`], a debug port that follows the SWD protocol clock by clock, with a simulated chip
-//! behind it. So a test sees what a user would: our debugger, the packets, the firmware, its
-//! timing at the pins, and a target.
+//! behind it, or to a [`SimChain`] of JTAG devices. So a test sees what a user would: our
+//! debugger, the packets, the firmware, its timing at the pins, and a target.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -13,6 +13,7 @@ use std::ptr::NonNull;
 
 use dseg_core::cmsis_dap::DapTransport;
 use dseg_core::sim::SharedSim;
+use dseg_core::sim::jtag::SimChain;
 use dseg_core::swd::sim::SwdWire;
 use dseg_core::{Error, Probe, Result};
 
@@ -37,8 +38,18 @@ struct Callbacks {
     reset_changed: unsafe extern "C" fn(*mut c_void, c_int),
 }
 
+/// `CallbackChain::Callbacks` in `bridge.cpp`.
+#[repr(C)]
+struct ChainCallbacks {
+    context: *mut c_void,
+    clock_rose: unsafe extern "C" fn(*mut c_void, c_int, c_int),
+    data_out: unsafe extern "C" fn(*mut c_void) -> c_int,
+    reset_changed: unsafe extern "C" fn(*mut c_void, c_int),
+}
+
 unsafe extern "C" {
     fn probe_create(target: Callbacks) -> *mut SimulatedProbe;
+    fn probe_create_jtag(target: ChainCallbacks) -> *mut SimulatedProbe;
     fn probe_destroy(probe: *mut SimulatedProbe);
     fn probe_exchange(
         probe: *mut SimulatedProbe,
@@ -80,18 +91,47 @@ unsafe extern "C" fn reset_changed(context: *mut c_void, asserted: c_int) {
     let _ = wire.probe().set_reset(asserted != 0);
 }
 
-/// The firmware on a simulated probe, connected to a simulated target.
+/// # Safety
+///
+/// As for [`clock_rose`], with a [`SimChain`] as the target.
+unsafe extern "C" fn chain_clock_rose(context: *mut c_void, tms: c_int, tdi: c_int) {
+    // SAFETY: the caller's promise.
+    let chain = unsafe { &mut *context.cast::<SimChain>() };
+    chain.clock_cycle(tms != 0, tdi != 0);
+}
+
+/// # Safety
+///
+/// As for [`chain_clock_rose`].
+unsafe extern "C" fn chain_data_out(context: *mut c_void) -> c_int {
+    // SAFETY: the caller's promise.
+    let chain = unsafe { &*context.cast::<SimChain>() };
+    c_int::from(chain.tdo())
+}
+
+/// # Safety
+///
+/// As for [`chain_clock_rose`].
+unsafe extern "C" fn chain_reset_changed(context: *mut c_void, asserted: c_int) {
+    // SAFETY: the caller's promise.
+    let chain = unsafe { &mut *context.cast::<SimChain>() };
+    // The simulated chain has no way to refuse its reset line.
+    let _ = chain.set_reset(asserted != 0);
+}
+
+/// The firmware on a simulated probe, connected to a simulated target: a [`Wire`] or a
+/// [`SimChain`].
 #[derive(Debug)]
-pub struct Firmware {
+pub struct Firmware<T = Wire> {
     probe: NonNull<SimulatedProbe>,
     /// Owned by this object, and lent to the C++ side while [`write_packet`] runs.
     ///
     /// [`write_packet`]: DapTransport::write_packet
-    target: NonNull<Wire>,
+    target: NonNull<T>,
     responses: VecDeque<Vec<u8>>,
 }
 
-impl Firmware {
+impl Firmware<Wire> {
     /// A probe that has just started, with `sim` on its cable.
     pub fn new(sim: SharedSim) -> Self {
         let target = NonNull::from(Box::leak(Box::new(SwdWire::new(sim))));
@@ -105,6 +145,29 @@ impl Firmware {
                 reset_changed,
             })
         };
+        Self::connected(probe, target)
+    }
+}
+
+impl Firmware<SimChain> {
+    /// A probe that has just started, with `chain` on its cable.
+    pub fn on_chain(chain: SimChain) -> Self {
+        let target = NonNull::from(Box::leak(Box::new(chain)));
+        // SAFETY: as in `new`.
+        let probe = unsafe {
+            probe_create_jtag(ChainCallbacks {
+                context: target.as_ptr().cast(),
+                clock_rose: chain_clock_rose,
+                data_out: chain_data_out,
+                reset_changed: chain_reset_changed,
+            })
+        };
+        Self::connected(probe, target)
+    }
+}
+
+impl<T> Firmware<T> {
+    fn connected(probe: *mut SimulatedProbe, target: NonNull<T>) -> Self {
         Self {
             probe: NonNull::new(probe).expect("a simulated probe"),
             target,
@@ -113,7 +176,7 @@ impl Firmware {
     }
 
     /// The target's end of the cable.
-    pub fn wire(&mut self) -> &mut Wire {
+    pub fn wire(&mut self) -> &mut T {
         // SAFETY: the C++ side only uses the target inside `write_packet`, which borrows `self`
         // as this does.
         unsafe { self.target.as_mut() }
@@ -134,9 +197,9 @@ impl Firmware {
     }
 }
 
-impl Drop for Firmware {
+impl<T> Drop for Firmware<T> {
     fn drop(&mut self) {
-        // SAFETY: both came from `new`, and nothing uses them after this. The probe goes first,
+        // SAFETY: both came from `new` or `on_chain`, and nothing uses them after this. The probe goes first,
         // because it lets go of the target's lines as it goes.
         unsafe {
             probe_destroy(self.probe.as_ptr());
@@ -145,7 +208,7 @@ impl Drop for Firmware {
     }
 }
 
-impl DapTransport for Firmware {
+impl<T> DapTransport for Firmware<T> {
     fn write_packet(&mut self, packet: &[u8]) -> Result<()> {
         let mut response = vec![0; 512];
         // SAFETY: the pointers and lengths describe live buffers, and no reference to the

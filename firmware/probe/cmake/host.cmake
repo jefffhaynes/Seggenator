@@ -16,6 +16,7 @@ add_library(simulator STATIC
   tests/simulator/gpio_model.cpp
   tests/simulator/probe_model.cpp
   tests/simulator/spi_model.cpp
+  tests/simulator/tap_chain.cpp
 )
 target_include_directories(simulator PUBLIC tests)
 target_link_libraries(simulator PUBLIC firmware PRIVATE strict_warnings)
@@ -30,6 +31,7 @@ add_executable(unit-tests
   tests/unit/dap_interface_test.cpp
   tests/unit/dap_test.cpp
   tests/unit/descriptors_test.cpp
+  tests/unit/jtag_test.cpp
   tests/unit/main.cpp
   tests/unit/swd_test.cpp
 )
