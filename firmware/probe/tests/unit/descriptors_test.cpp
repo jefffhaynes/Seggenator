@@ -14,6 +14,7 @@
 using namespace dseg;
 using core::ByteReader;
 using usb::Descriptors;
+using usb::Interface;
 using usb::Speed;
 
 namespace {
@@ -42,6 +43,8 @@ class Host {
 
 constexpr std::uint8_t kInterfaceType = 4;
 constexpr std::uint8_t kEndpointType = 5;
+constexpr std::uint8_t kAssociationType = 11;
+constexpr std::uint8_t kBulk = 2;
 
 }  // namespace
 
@@ -67,13 +70,36 @@ TEST_CASE("the configuration holds the interfaces and endpoints it announces") {
         REQUIRE(endpoints_due > 0);
         --endpoints_due;
         addresses.push_back(part[2]);
-        CHECK(Host::u16(part, 4) == packet_size);
+        const bool bulk = part[3] == kBulk;
+        CHECK(Host::u16(part, 4) == (bulk ? packet_size : 8U));
       }
     }
     CHECK(interfaces == announced);
     CHECK(endpoints_due == 0);
-    CHECK(addresses == std::vector<std::uint8_t>{0x01, 0x81, 0x82});
+    CHECK(addresses == std::vector<std::uint8_t>{0x01, 0x81, 0x82, 0x03, 0x83, 0x85, 0x04, 0x84});
   }
+}
+
+TEST_CASE("each function is as long as it says") {
+  constexpr std::size_t kHeader = 9;
+  View rest = Descriptors::configuration(Speed::High).subspan(kHeader);
+  std::vector<std::uint8_t> first_interfaces;
+  while (!rest.empty()) {
+    if (rest[1] == kAssociationType) {
+      // What follows is one function of the two interfaces that this names.
+      CHECK(rest[2] == rest[rest[0] + 2U]);
+      CHECK(rest[3] == 2);
+      rest = rest.subspan(rest[0]);
+    }
+    REQUIRE(rest[1] == kInterfaceType);
+    const Interface first{rest[2]};
+    first_interfaces.push_back(rest[2]);
+    const std::size_t length = Descriptors::function_length(first);
+    REQUIRE(length > 0);
+    REQUIRE(length <= rest.size());
+    rest = rest.subspan(length);
+  }
+  CHECK(first_interfaces == std::vector<std::uint8_t>{0, 1, 2, 4});
 }
 
 TEST_CASE("the Microsoft descriptors nest exactly") {
@@ -89,10 +115,11 @@ TEST_CASE("the Microsoft descriptors nest exactly") {
   set.u16();
   CHECK(set.u16() == total - 10);
 
-  for (const std::uint8_t interface : {std::uint8_t{0}, std::uint8_t{1}}) {
+  for (const Interface interface :
+       {Interface::CmsisDap, Interface::Native, Interface::DfuRuntime}) {
     CHECK(set.u16() == 8);
     CHECK(set.u16() == 2);
-    CHECK(set.u8() == interface);
+    CHECK(set.u8() == std::to_underlying(interface));
     set.u8();
     std::size_t left = set.u16() - 8U;
     while (left > 0) {

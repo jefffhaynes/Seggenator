@@ -17,7 +17,10 @@
 //!
 //! Requests are built and parsed with [`Request`], responses with [`Response`]. Neither
 //! allocates: encoding writes into a caller-supplied buffer and decoding borrows from the
-//! received frame, so the same code runs in the probe firmware and on the host.
+//! received frame.
+//!
+//! The probe's side is `NativeProtocol` in `firmware/probe`, in C++. The tests in
+//! `firmware/probe/tests/end-to-end` run it against this crate.
 //!
 //! The central command is [`Command::Transfer`]: a batch of debug-port and access-port
 //! register operations executed by the probe in one round trip. The probe hides the SWD

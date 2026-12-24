@@ -28,9 +28,12 @@ class Peripheral {
   std::uint32_t mask_;
 };
 
+inline constexpr Peripheral kDma1{Peripheral::Bus::Ahb, 0};
+inline constexpr Peripheral kDma2{Peripheral::Bus::Ahb, 1};
 inline constexpr Peripheral kChecksumUnit{Peripheral::Bus::Ahb, 6};
 inline constexpr Peripheral kUsbHighSpeed{Peripheral::Bus::Ahb, 11};
 inline constexpr Peripheral kSpi2{Peripheral::Bus::Apb1, 14};
+inline constexpr Peripheral kUart4{Peripheral::Bus::Apb1, 19};
 inline constexpr Peripheral kBackupInterface{Peripheral::Bus::Apb1, 27};
 inline constexpr Peripheral kPowerInterface{Peripheral::Bus::Apb1, 28};
 inline constexpr Peripheral kPinRemap{Peripheral::Bus::Apb2, 0};
@@ -38,6 +41,8 @@ inline constexpr Peripheral kPortA{Peripheral::Bus::Apb2, 2};
 inline constexpr Peripheral kPortB{Peripheral::Bus::Apb2, 3};
 inline constexpr Peripheral kPortC{Peripheral::Bus::Apb2, 4};
 inline constexpr Peripheral kPortD{Peripheral::Bus::Apb2, 5};
+inline constexpr Peripheral kAdc1{Peripheral::Bus::Apb2, 9};
 inline constexpr Peripheral kSpi1{Peripheral::Bus::Apb2, 12};
+inline constexpr Peripheral kUsart1{Peripheral::Bus::Apb2, 14};
 
 }  // namespace dseg::chip

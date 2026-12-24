@@ -20,9 +20,11 @@ enum class Type : std::uint8_t {
   Interface = 4,
   Endpoint = 5,
   DeviceQualifier = 6,
+  InterfaceAssociation = 11,
   BinaryObjectStore = 15,
   DeviceCapability = 16,
   DfuFunctional = 0x21,
+  CdcFunctional = 0x24,
 };
 
 struct Class {
@@ -34,6 +36,10 @@ struct Class {
 /// "Look at the interfaces." Windows treats the probe as several functions because of it.
 constexpr Class kComposite{.id = 0xEF, .subclass = 0x02, .protocol = 0x01};
 constexpr Class kVendor{.id = 0xFF, .subclass = 0x00, .protocol = 0x00};
+/// A modem controlled by AT commands, though nothing here understands any: the class that serial
+/// ports use.
+constexpr Class kSerialControl{.id = 0x02, .subclass = 0x02, .protocol = 0x00};
+constexpr Class kSerialData{.id = 0x0A, .subclass = 0x00, .protocol = 0x00};
 constexpr Class kDfuRuntime{.id = 0xFE, .subclass = 0x01, .protocol = 0x01};
 
 /// Writes the descriptors that the USB standard and the DFU class define.
@@ -101,7 +107,7 @@ class StandardWriter : public ByteWriter {
     type(Type::Endpoint);
     u8(std::to_underlying(address));
     u8(kBulk);
-    u16(speed == Speed::High ? 512 : 64);
+    u16(Descriptors::bulk_packet_size(speed));
     u8(0);  // Polling interval; bulk endpoints have none.
   }
 
@@ -112,6 +118,37 @@ class StandardWriter : public ByteWriter {
     bulk_endpoint(Endpoint::DapRequest, speed);
     bulk_endpoint(Endpoint::DapAnswer, speed);
     bulk_endpoint(Endpoint::DapTrace, speed);
+  }
+
+  static constexpr std::size_t kNativeLength = kInterfaceLength + (2 * kEndpointLength);
+  constexpr void native(Speed speed) {
+    interface(Interface::Native, 2, kVendor, String::Native);
+    bulk_endpoint(Endpoint::NativeRequest, speed);
+    bulk_endpoint(Endpoint::NativeAnswer, speed);
+  }
+
+  /// Tells the host that the two interfaces after it are one function.
+  static constexpr std::uint8_t kAssociationLength = 8;
+  constexpr void serial_association() {
+    u8(kAssociationLength);
+    type(Type::InterfaceAssociation);
+    u8(std::to_underlying(Interface::SerialControl));
+    u8(2);  // Interfaces.
+    function(kSerialControl);
+    u8(std::to_underlying(String::Serial));
+  }
+
+  static constexpr std::size_t kSerialFunctionalLength = 5 + 5 + 4 + 5;
+  static constexpr std::size_t kSerialLength = (std::size_t{2} * kInterfaceLength) +
+                                               kSerialFunctionalLength +
+                                               (std::size_t{3} * kEndpointLength);
+  constexpr void serial(Speed speed) {
+    interface(Interface::SerialControl, 1, kSerialControl, String::Serial);
+    serial_functional();
+    interrupt_endpoint(Endpoint::SerialNotification);
+    interface(Interface::SerialData, 2, kSerialData, String::Serial);
+    bulk_endpoint(Endpoint::SerialFromHost, speed);
+    bulk_endpoint(Endpoint::SerialToHost, speed);
   }
 
   static constexpr std::uint8_t kDfuFunctionalLength = 9;
@@ -159,6 +196,45 @@ class StandardWriter : public ByteWriter {
   }
 
  private:
+  /// The class has the endpoint, but the probe has nothing to say on it, so the host may ask as
+  /// rarely as it likes.
+  constexpr void interrupt_endpoint(Endpoint address) {
+    constexpr std::uint8_t kInterrupt = 3;
+    u8(kEndpointLength);
+    type(Type::Endpoint);
+    u8(std::to_underlying(address));
+    u8(kInterrupt);
+    u16(8);
+    u8(16);  // 16 ms at full speed, 4 s at high speed.
+  }
+
+  /// What a serial port of the CDC class can do, in four descriptors.
+  constexpr void serial_functional() {
+    enum class Subtype : std::uint8_t {
+      Header = 0,
+      CallManagement = 1,
+      AbstractControl = 2,
+      Union = 6,
+    };
+    const auto start = [this](std::uint8_t length, Subtype subtype) {
+      u8(length);
+      type(Type::CdcFunctional);
+      u8(std::to_underlying(subtype));
+    };
+    constexpr std::uint8_t kHasLineCoding = 1U << 1;
+
+    start(5, Subtype::Header);
+    u16(0x0120);  // CDC 1.2.
+    start(5, Subtype::CallManagement);
+    u8(0);  // Calls are not the probe's business.
+    u8(std::to_underlying(Interface::SerialData));
+    start(4, Subtype::AbstractControl);
+    u8(kHasLineCoding);
+    start(5, Subtype::Union);
+    u8(std::to_underlying(Interface::SerialControl));
+    u8(std::to_underlying(Interface::SerialData));
+  }
+
   /// USB 2.1: the version that introduced the binary object store.
   static constexpr std::uint16_t kUsbVersion = 0x0210;
   static constexpr std::uint8_t kControlPacketSize = 64;
@@ -283,8 +359,9 @@ constexpr Descriptor<Standard, Standard::kDeviceLength> kDevice{
 constexpr Descriptor<Standard, Standard::kDeviceQualifierLength> kDeviceQualifier{
     [](Standard& out) { out.device_qualifier(); }};
 
-constexpr std::uint16_t kTotalLength =
-    Standard::kConfigurationLength + Standard::kCmsisDapLength + Standard::kDfuRuntimeLength;
+constexpr std::uint16_t kTotalLength = Standard::kConfigurationLength + Standard::kCmsisDapLength +
+                                       Standard::kNativeLength + Standard::kAssociationLength +
+                                       Standard::kSerialLength + Standard::kDfuRuntimeLength;
 
 struct ConfigurationAt {
   Speed speed;
@@ -292,6 +369,9 @@ struct ConfigurationAt {
   constexpr void operator()(Standard& out) const {
     out.configuration(kTotalLength);
     out.cmsis_dap(speed);
+    out.native(speed);
+    out.serial_association();
+    out.serial(speed);
     out.dfu_runtime();
   }
 };
@@ -300,16 +380,18 @@ constexpr Descriptor<Standard, kTotalLength> kFullSpeed{ConfigurationAt{Speed::F
 constexpr Descriptor<Standard, kTotalLength> kHighSpeed{ConfigurationAt{Speed::High}};
 
 constexpr std::uint16_t kMicrosoftConfigurationLength =
-    Microsoft::kConfigurationLength + (2 * Microsoft::kWinUsbLength);
+    Microsoft::kConfigurationLength + (3 * Microsoft::kWinUsbLength);
 constexpr std::uint16_t kMicrosoftLength = Microsoft::kSetLength + kMicrosoftConfigurationLength;
 
 constexpr Descriptor<Microsoft, kMicrosoftLength> kMicrosoft{[](Microsoft& out) {
   /// The interface GUID that every CMSIS-DAP v2 probe uses.
   constexpr std::string_view kCmsisDapGuid = "{CDB3B5AD-293B-4663-AA36-1AAE46463776}";
+  constexpr std::string_view kNativeGuid = "{08A3586E-F67E-4DD1-9BC9-AB93C4D19E3B}";
   constexpr std::string_view kDfuGuid = "{DDD52C07-B783-4D0B-A932-54C201E8D48B}";
   out.set(kMicrosoftLength);
   out.configuration(kMicrosoftConfigurationLength);
   out.winusb(Interface::CmsisDap, kCmsisDapGuid);
+  out.winusb(Interface::Native, kNativeGuid);
   out.winusb(Interface::DfuRuntime, kDfuGuid);
 }};
 
@@ -329,6 +411,21 @@ std::span<const std::uint8_t> Descriptors::device_qualifier() { return kDeviceQu
 
 std::span<const std::uint8_t> Descriptors::configuration(Speed speed) {
   return (speed == Speed::High ? kHighSpeed : kFullSpeed).bytes();
+}
+
+std::uint16_t Descriptors::function_length(Interface first) {
+  switch (first) {
+    case Interface::CmsisDap:
+      return Standard::kCmsisDapLength;
+    case Interface::Native:
+      return Standard::kNativeLength;
+    case Interface::SerialControl:
+      return Standard::kSerialLength;
+    case Interface::DfuRuntime:
+      return Standard::kDfuRuntimeLength;
+    default:
+      return 0;
+  }
 }
 
 std::span<const std::uint8_t> Descriptors::binary_object_store() { return kObjectStore.bytes(); }

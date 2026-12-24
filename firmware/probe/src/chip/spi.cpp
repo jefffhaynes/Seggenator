@@ -23,11 +23,9 @@ struct Control {
   std::uint32_t reserved_16 : 16;
 };
 
-constexpr std::uint32_t kLateSampling = 1;
-
 }  // namespace
 
-void Spi::start(Divider divider, Sampling sampling) const {
+void Spi::start(Divider divider, std::uint32_t sampling) const {
   peripheral_.enable();
   Control control{
       .sample_on_second_edge = 1,
@@ -43,7 +41,7 @@ void Spi::start(Divider divider, Sampling sampling) const {
   };
   // The divider and the sampling point may only change while the peripheral is off.
   control_.write(std::bit_cast<std::uint32_t>(control));
-  high_speed_.write(sampling == Sampling::Late ? kLateSampling : 0);
+  high_speed_.write(sampling);
   control.enable = 1;
   control_.write(std::bit_cast<std::uint32_t>(control));
 }
@@ -51,7 +49,7 @@ void Spi::start(Divider divider, Sampling sampling) const {
 void Spi::stop() const { peripheral_.reset(); }
 
 bool Spi::wait_for(Flag flag, bool level) const {
-  // A byte at the slowest clock takes 4,096 core cycles, and a poll at least a few, so a working
+  // A byte at the slowest clock takes 8,192 core cycles, and a poll at least a few, so a working
   // peripheral is always done well before the count runs out. Counting polls instead of reading
   // a clock keeps the loop short enough for 36 MHz, where a byte lasts 32 core cycles.
   return BoundedPoll<20'000>::until(

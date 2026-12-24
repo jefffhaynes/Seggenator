@@ -46,10 +46,11 @@ class Session {
   void disconnect() { connect(Wire::None); }
   [[nodiscard]] Wire wire() const;
 
-  /// Sets the clock of this session and the ones after it.
-  void set_clock(std::uint32_t hz);
-  /// See `Swd::set_sampling`. False if there is no SWD session.
-  [[nodiscard]] bool set_sampling(chip::Spi::Sampling sampling);
+  /// Sets the clock of this session and the ones after it. Returns what it comes to, which without
+  /// a session is what it would be in SWD.
+  std::uint32_t set_clock(std::uint32_t hz);
+  /// See `Swd::set_late_sampling`. False without an SWD session, too.
+  [[nodiscard]] bool set_late_sampling(bool late);
 
   /// The options of this session and the ones after it.
   [[nodiscard]] const SwdOptions& swd_options() const { return swd_options_; }

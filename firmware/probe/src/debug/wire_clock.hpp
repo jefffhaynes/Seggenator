@@ -18,17 +18,17 @@ class WireClock {
   /// What an SPI can make of the bus clock that feeds it.
   struct Source {
     std::uint32_t bus_hz;
-    /// The fastest clock allowed, `bus_hz` divided by a power of two.
-    std::uint32_t max_hz;
 
-    /// The slowest clock the SPI can make.
+    [[nodiscard]] constexpr std::uint32_t max_hz() const {
+      return bus_hz >> chip::Spi::kFastest.exponent;
+    }
     [[nodiscard]] constexpr std::uint32_t min_hz() const { return bus_hz >> kMaxExponent; }
   };
 
   constexpr WireClock(const Source& source, std::uint32_t hz)
-      : hz_{std::clamp(hz, kMinHz, source.max_hz)} {
+      : hz_{std::clamp(hz, kMinHz, source.max_hz())} {
     if (hz_ >= source.min_hz()) {
-      chip::Spi::Divider divider{1};
+      chip::Spi::Divider divider = chip::Spi::kFastest;
       while ((source.bus_hz >> divider.exponent) > hz_) {
         ++divider.exponent;
       }
@@ -44,6 +44,8 @@ class WireClock {
   [[nodiscard]] constexpr std::uint32_t hz() const { return hz_; }
   /// The SPI's divider, or nothing when the clock is too slow for it.
   [[nodiscard]] constexpr std::optional<chip::Spi::Divider> divider() const { return divider_; }
+  /// Whether this is the fastest clock of the SPI, the only one that has late sampling.
+  [[nodiscard]] constexpr bool fastest() const { return divider_ == chip::Spi::kFastest; }
   /// What to give `Cpu::spin` for half a period, less the time that the pin accesses take.
   [[nodiscard]] constexpr std::uint32_t half_period() const { return half_period_; }
 

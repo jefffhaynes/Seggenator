@@ -1,15 +1,21 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 #include "usb/dap_interface.hpp"
+#include "usb/descriptors.hpp"
+#include "usb/native_interface.hpp"
+#include "usb/serial_interface.hpp"
+#include "usb/stream_sender.hpp"
 
 namespace dseg::usb {
 
-/// The probe as a USB device.
+/// The probe as a USB device: its interfaces, and what the USB stack reports about them.
 ///
-/// There is one at most: the stack's callbacks carry no context, so they find it through
-/// `active`.
+/// `start`, `poll` and `configured` are the stack's side, so they are where it is: in
+/// `tinyusb.cpp` for the chip. The tests have a stand-in with a host in it.
 class Device {
  public:
   /// `serial_number` has to outlive the device.
@@ -30,20 +36,31 @@ class Device {
   [[nodiscard]] bool configured() const;
 
   [[nodiscard]] DapInterface& dap() { return dap_; }
+  [[nodiscard]] StreamSender& trace() { return trace_; }
+  [[nodiscard]] NativeInterface& native() { return native_; }
+  [[nodiscard]] SerialInterface& serial() { return serial_; }
   [[nodiscard]] std::string_view serial_number() const { return serial_number_; }
 
   /// Whether the host has asked for the bootloader through DFU.
   [[nodiscard]] bool detach_requested() const { return detach_requested_; }
+
+  // What the USB stack reports.
+
+  /// The host has configured the device, and the endpoints of the function that starts with `first`
+  /// are open. False if its interface could not get ready.
+  [[nodiscard]] bool opened(Interface first, Speed speed);
+  /// A transfer has ended, after `length` bytes.
+  void transfer_done(Endpoint endpoint, std::size_t length);
+  /// The bus was reset. Whatever was under way is gone.
+  void reset();
   void request_detach() { detach_requested_ = true; }
 
-  /// The device that `start` was called on.
-  [[nodiscard]] static Device& active() { return *active_; }
-
  private:
-  static constinit Device* active_;
-
   std::string_view serial_number_;
   DapInterface dap_;
+  StreamSender trace_{Endpoint::DapTrace};
+  NativeInterface native_;
+  SerialInterface serial_;
   bool detach_requested_ = false;
 };
 

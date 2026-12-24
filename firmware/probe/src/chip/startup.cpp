@@ -9,11 +9,14 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "chip/fault_log.hpp"
+#include "chip/interrupt_table.hpp"
 
 using dseg::chip::FaultKind;
 using dseg::chip::FaultLog;
+using dseg::chip::InterruptTable;
 
 extern "C" {
 
@@ -133,6 +136,13 @@ namespace {
 
 using Handler = void (*)();
 
+/// The hardware's way into one entry of `InterruptTable`: a function that returns with `mret`.
+template <std::size_t kEntry>
+class Gate {
+ public:
+  [[gnu::interrupt]] static void enter() { InterruptTable::kEntries[kEntry].handle(); }
+};
+
 /// One handler per interrupt number, for numbers 1 to 103: `image_entry` takes the place of
 /// number 0.
 class VectorTable {
@@ -141,6 +151,9 @@ class VectorTable {
     handlers_.fill(unexpected_interrupt_entry);
     set(kHardFault, exception_entry);
     set(kUsbHighSpeed, dcd_int_handler_fast);
+    [this]<std::size_t... kEntry>(std::index_sequence<kEntry...>) {
+      (set(InterruptTable::kEntries[kEntry].interrupt.number(), Gate<kEntry>::enter), ...);
+    }(std::make_index_sequence<InterruptTable::kEntries.size()>{});
   }
 
  private:

@@ -54,10 +54,9 @@ The GPIO devices are open to the `gpio` group, which the default Raspberry Pi OS
 
 ## Firmware images
 
-`minichlink` writes raw binaries. `make images` builds both firmware crates and writes `probe-hs-boot.bin` and
-`probe-hs.bin` here. It needs [rustup](https://rustup.rs); the crates' `rust-toolchain.toml` installs the compiler
-target and `llvm-objcopy`. It works on the Pi, or on any Linux or macOS machine, after which you copy the two files
-over.
+`minichlink` writes raw binaries. `make images` builds the [firmware](../probe/) and puts `probe-hs-boot.bin` and
+`probe-hs.bin` here. It needs CMake 3.25 and Ninja, and downloads the RISC-V compiler the first time. It works on any
+Linux or macOS machine, after which you copy the two files over, or on the Pi itself with the 64-bit Raspberry Pi OS.
 
 ## Program the probe
 
@@ -67,7 +66,7 @@ over.
 
 `flash.sh` starts `pi-funprog`, runs `minichlink -C funprog -c s:<its pseudo-terminal>` with your arguments, and
 stops `pi-funprog` afterwards. This writes the bootloader at the start of flash and the application at 32 KiB
-(`APP_ORIGIN` in `probe-hs/src/handoff.rs`), then lets the chip run: the bootloader finds the application and starts
+(`kApplicationStart` in `probe/src/chip/handoff.hpp`), then lets the chip run: the bootloader finds the application and starts
 it, and the probe should enumerate as `1209:0001` "probe-hs CMSIS-DAP" (`lsusb`). From then on the application can be
 updated over USB with `dfu-util`, without the Pi.
 
@@ -79,7 +78,7 @@ To check what's in flash afterwards:
 ```
 
 Speed isn't measured yet. Each GPIO operation is a system call of a microsecond or two, which puts the debug clock
-somewhere around 100 kHz; both images together (about 81 KiB) should take well under a minute.
+somewhere around 100 kHz; both images together (about 63 KiB) should take well under a minute.
 
 ### If it doesn't connect
 

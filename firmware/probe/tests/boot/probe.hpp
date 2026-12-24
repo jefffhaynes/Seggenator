@@ -89,7 +89,7 @@ class SampleImage {
       state = (state * 1'664'525) + 1'013'904'223;
       byte = static_cast<std::uint8_t>(state >> 24);
     }
-    // The Rust application's first four words.
+    // A jump over the vector table, and the beginning of the table.
     constexpr std::array<std::uint32_t, 4> kBeginning{0x5110'006F, 0, 0x0001'4928, 0x0000'8320};
     for (std::size_t index = 0; index < 16 && index < size; ++index) {
       image[index] = static_cast<std::uint8_t>(kBeginning.at(index / 4) >> (8 * (index % 4)));

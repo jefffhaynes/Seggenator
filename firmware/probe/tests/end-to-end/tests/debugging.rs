@@ -62,7 +62,7 @@ fn the_probe_introduces_itself() {
     assert_eq!(details.product.as_deref(), Some("probe-hs CMSIS-DAP"));
     assert_eq!(
         details.serial_number.as_deref(),
-        Some("0123456789ABCDEF01234567")
+        Some("012345671234567823456789")
     );
 }
 

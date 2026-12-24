@@ -236,13 +236,20 @@ Nothing on the target headers yet.
 - [ ] **The probe sees the DK's supply.** `probe-hs-check` shows VTREF about 3.3 V and nRESET about 3.3 V (released).
   `probe-hs-check power on` is refused.
 - [ ] **A raw `DPIDR` read.** `probe-hs-check dpidr` connects at 1000 kHz (the firmware rounds down to its nearest
-  SPI clock, 562.5 kHz) and reads `DPIDR` at both of its sampling points. Expect an Arm debug port, "DPv2, designer
-  Arm" (dseg-core's simulator models the N6's as `0x6ba02477`), at both points, and D1 lit during the read. If neither
-  answers, check the cable's orientation, VTREF, and that no other tool holds the ST-LINK.
+  SPI clock, 562.5 kHz) and reads `DPIDR`. Expect an Arm debug port, "DPv2, designer Arm" (dseg-core's simulator models
+  the N6's as `0x6ba02477`), with normal sampling, "not at this clock" for late sampling, and D1 lit during the read. If
+  nothing answers, check the cable's orientation, VTREF, and that no other tool holds the ST-LINK.
 - [ ] **The SWD clock ceiling.** Repeat with `probe-hs-check dpidr 4000`, `9000`, `18000` and `36000` (2.25, 9, 18
-  and 36 MHz) and note in the record which sampling point reads at each. The firmware's analysis expects both points
-  to work to 9 MHz, normal sampling to 18 MHz, and late sampling at 36 MHz on most 3.3 V targets. The firmware uses
-  late sampling above 18 MHz by itself.
+  and 36 MHz) and note in the record which of them read, at 36 MHz with either sampling point. The firmware uses late
+  sampling there by itself. The target's answer comes back after a round trip through two translators and its own
+  output delay, which should take 15 to 35 ns at 3.3 V, and longer at 1.2 to 1.8 V. What the datasheet leaves for it:
+
+  | Clock | Sampling | Works if the round trip takes |
+  |---|---|---|
+  | 9 MHz | normal | up to 101 ns |
+  | 18 MHz | normal | up to 46 ns: every 3.3 V target |
+  | 36 MHz | normal | up to 18 ns: few |
+  | 36 MHz | late | 10 to 32 ns: most 3.3 V targets |
 - [ ] **A session through dseg.**
 
   ```sh
@@ -286,8 +293,9 @@ Nothing on the target headers yet.
 - **VCOM.** Open the probe's COM port at 115200 baud and connect a 3.3 V UART's TX to J3 pin 17 (VCOM RX) with a
   common ground and VTREF powered (from the target, or `probe-hs-check power on`): its bytes appear in the terminal.
   The probe's own transmit reaches the target (on TDI) only while a debugger holds an SWD session.
-- **JTAG.** dseg uses JTAG for RISC-V chips only, but OpenOCD can scan the N6's chain: `openocd -f interface/cmsis-dap.cfg -c "transport select jtag" -c "adapter speed 1000" -c init -c scan_chain
-  -c shutdown` should report one TAP with an Arm IDCODE.
+- **JTAG.** dseg uses JTAG for RISC-V chips only, but OpenOCD can scan the N6's chain: `openocd -f
+  interface/cmsis-dap.cfg -c "transport select jtag" -c "adapter speed 1000" -c init -c scan_chain -c shutdown` should
+  report one TAP with an Arm IDCODE. Then try 9000 and 18000, the fastest, where the round trip may take up to 45 ns.
 - **Other hosts.** `pyocd list` and OpenOCD's `cmsis-dap` driver should recognise it as a CMSIS-DAP v2 probe by its
   product string, with no configuration.
 - **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0002 -D probe-hs.bin`: two seconds
@@ -332,7 +340,7 @@ What the board, the firmware and the tools don't do yet, which shows up during b
 | Application enumerates, four functions | | | |
 | VTREF and nRESET read with nothing attached, and with the DK (probe-hs-check against the meter) | | | |
 | Target power: VTREF with no load, with 100 mA | | | |
-| `DPIDR` on the DK, normal / late sampling: 0.56, 2.25, 9, 18, 36 MHz | | | |
+| `DPIDR` on the DK: 0.56, 2.25, 9, 18 MHz, and 36 MHz with normal / late sampling | | | |
 | N6 bench at 1, 4.5 and 18 MHz: checks passed | | | |
 | SRAM throughput, write / read (and the ST-LINK's) | | | |
 | GDB session | | | |

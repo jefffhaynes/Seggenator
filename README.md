@@ -57,7 +57,7 @@ design in full; in short:
 |---|---|
 | Host link | USB 2.0 high speed (480 Mbit/s), USB-C |
 | MCU | WCH CH32V305GBU6: 144 MHz RISC-V with a high-speed USB controller and PHY |
-| Target interface | SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying), SWO, a virtual COM port, nTRST and reset |
+| Target interface | SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying for SWD), SWO, a virtual COM port, nTRST and reset |
 | Target voltage | 1.2 to 5.5 V, with a 74LVC1T45 translator on every line |
 | Target power | 3.3 V on VTREF, switched, about 300 mA. Rev B feeds it from a regulator of its own, so a target with a higher supply can't reach the probe's 3.3 V rail; on Rev A, as ordered, the interlock meant to stop that doesn't work (see [Target power](hardware/probe-hs/README.md#target-power)) |
 | Connectors | J-Link's 20-pin 2.54 mm and Arm's 10-pin 1.27 mm Cortex Debug, both keyed box headers. The [target adapter](hardware/target-adapter/) adds STM32's STDC14, TI's 14-pin JTAG, Arm's 20-pin Cortex Debug+ETM and Raspberry Pi's 3-pin debug connector |
@@ -93,7 +93,7 @@ The project is built in layers. Each one talks only to the layers next to it.
 |-------|------------|-------|
 | 1. Probe hardware | The physical probes, probe-hs and probe-lite, and the target adapter: target connectors, level shifting, target power and sensing, USB. | [`hardware/`](hardware/) |
 | 2. Probe firmware | Runs on probe-hs. Drives SWD/JTAG, SWO, the virtual COM port and target power, and serves CMSIS-DAP v2 and the native wire protocol over high-speed USB. A USB DFU bootloader updates it. | [`firmware/`](firmware/) |
-| 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. `no_std` and allocation-free, so the firmware and the host share one implementation. | [`crates/dseg-proto`](crates/dseg-proto) |
+| 3. Host-to-probe protocol | Framed, batched requests and responses between host and probe. This crate is the host's side; the firmware has its own in C++, and tests run the two against each other. | [`crates/dseg-proto`](crates/dseg-proto) |
 | 4. Host core library | Probe abstraction, CMSIS-DAP v2, ST-LINK/V2 and V3, and SEGGER J-Link (SWD) over USB, ADIv5/ADIv6 debug and access ports (including multi-drop SWD), memory access, Cortex-M run control, breakpoints, watchpoints and fault decoding, chip detection and flash programming (STM32F4, nRF52, RP2040; STM32N6 programs load into SRAM; any other Cortex-M chip through its vendor's CMSIS-Pack and flash algorithms), record/replay of probe traffic, device discovery. Exposed to other languages through a C ABI. | [`crates/dseg-core`](crates/dseg-core), [`crates/dseg-pack`](crates/dseg-pack), [`crates/dseg-capi`](crates/dseg-capi) |
 | 4b. Engine | Owns every probe of a process and shares each attached target between any number of clients: async sessions, a cached state snapshot, halt/reset events, and a guard on irreversible writes. Every client (API, MCP, CLI, RTT) builds on it. | [`crates/dseg-engine`](crates/dseg-engine) |
 | 4c. RTT | SEGGER RTT on every channel at once: control block discovery, decoders (text with levels and ANSI, defmt, COBS, CBOR), host timestamps, recording, a query language, summaries and plots. Survives resets and marks the gaps. | [`crates/dseg-rtt`](crates/dseg-rtt) |
@@ -149,8 +149,8 @@ app/           the desktop app's front end (TypeScript, React)
 bench/         hardware bench runs on boards: stm32n6/ runs dseg on an STM32N6570-DK through
                its on-board ST-LINK
 firmware/
-  probe-hs/      probe-hs firmware: CMSIS-DAP v2, the native protocol, SWO, VCOM, target power
-  probe-hs-boot/ its USB DFU bootloader
+  probe/         probe-hs firmware, in C++: CMSIS-DAP v2, the native protocol, SWO, VCOM, target power,
+                 and its USB DFU bootloader
   pi-funprog/    programs a new board's first firmware from a Raspberry Pi's GPIO pins
 docs/          getting started, the support matrix in full, probe-hs bring-up, and the images
                in this README
@@ -197,11 +197,12 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-It also checks the firmware crates (`cargo fmt --check`, clippy and `cargo build --release`
-in each one's directory), the app (`npm run check:api`, `npm test` and `npm run build` in
-`app/`), `make test` in `firmware/pi-funprog`, and the C++ firmware's build, tests and style
-([`firmware/probe`](firmware/probe/README.md#build-and-test) has the commands). Each run keeps
-the probe-hs firmware images it built as artifacts.
+It also checks the probe firmware's build, tests and style
+([`firmware/probe`](firmware/probe/README.md#build-and-test) has the commands), the bench
+firmware (`cargo fmt --check`, clippy and `cargo build --release` in
+`bench/stm32n6/firmware`), the app (`npm run check:api`, `npm test` and `npm run build` in
+`app/`), and `make test` in `firmware/pi-funprog`. Each run keeps the probe-hs firmware images
+it built as an artifact.
 
 List USB devices, recognised debug probes first:
 

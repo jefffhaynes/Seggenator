@@ -55,16 +55,16 @@ class PinSet {
   [[nodiscard]] constexpr bool jtag_reset() const { return (bits_ & 1U << 5) != 0; }
   [[nodiscard]] constexpr bool reset() const { return (bits_ & 1U << 7) != 0; }
 
-  /// The levels on the probe's side of the translators. nRESET is not among the pins the chip
-  /// can read, so its bit says whether the probe leaves the line alone.
-  [[nodiscard]] static std::uint8_t read() {
+  /// The levels on the probe's side of the translators, and nRESET's as the ADC sees it: it
+  /// follows the line within a few milliseconds.
+  [[nodiscard]] static std::uint8_t read(const board::TargetSupply& supply) {
     unsigned bits = 0;
     bits |= board::kSwdClock.is_high() ? 1U << 0 : 0;
     bits |= board::kSwdDataIn.is_high() ? 1U << 1 : 0;
     bits |= board::kJtagDataOut.is_high() ? 1U << 2 : 0;
     bits |= board::kJtagDataIn.is_high() ? 1U << 3 : 0;
     bits |= board::kJtagReset.is_high() ? 1U << 5 : 0;
-    bits |= board::TargetReset::asserted() ? 0 : 1U << 7;
+    bits |= supply.reset_is_high() ? 1U << 7 : 0;
     return static_cast<std::uint8_t>(bits);
   }
 
@@ -179,7 +179,8 @@ bool Dap::dispatch(Command command, ByteReader& request, ByteWriter& response) {
       start_report(response);
       return true;
   }
-  return false;
+  const std::uint8_t id = std::to_underlying(command);
+  return trace_commands_.run(id, request, response) || supply_commands_.run(id, request, response);
 }
 
 void Dap::put(ByteWriter& response, Status status) { response.u8(std::to_underlying(status)); }
@@ -192,12 +193,15 @@ void Dap::info(ByteReader& request, ByteWriter& response) const {
     ProtocolVersion = 0x04,
     FirmwareVersion = 0x09,
     Capabilities = 0xF0,
+    TraceBufferSize = 0xFD,
     PacketCount = 0xFE,
     PacketSize = 0xFF,
   };
   constexpr std::uint8_t kHasSwd = 1U << 0;
   constexpr std::uint8_t kHasJtag = 1U << 1;
+  constexpr std::uint8_t kHasTraceByUart = 1U << 2;
   constexpr std::uint8_t kHasAtomicCommands = 1U << 4;
+  constexpr std::uint8_t kHasTraceEndpoint = 1U << 6;
 
   const auto put_text = [&response](std::string_view text) {
     response.u8(static_cast<std::uint8_t>(text.size() + 1));
@@ -223,7 +227,11 @@ void Dap::info(ByteReader& request, ByteWriter& response) const {
       break;
     case Item::Capabilities:
       response.u8(1);
-      response.u8(kHasSwd | kHasJtag | kHasAtomicCommands);
+      response.u8(kHasSwd | kHasJtag | kHasTraceByUart | kHasAtomicCommands | kHasTraceEndpoint);
+      break;
+    case Item::TraceBufferSize:
+      response.u8(4);
+      response.u32(Trace::kBufferSize);
       break;
     case Item::PacketCount:
       response.u8(1);
@@ -422,7 +430,7 @@ void Dap::pins(ByteReader& request, ByteWriter& response) const {
     }
   }
   Watchdog::wait(std::min(wait, kLongestWait));
-  response.u8(PinSet::read());
+  response.u8(PinSet::read(supply_));
 }
 
 void Dap::set_clock(ByteReader& request, ByteWriter& response) {
@@ -564,13 +572,11 @@ void Dap::execute_commands(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::set_sampling(ByteReader& request, ByteWriter& response) {
-  using Sampling = chip::Spi::Sampling;
   const std::uint8_t late = request.u8();
   if (!request.ok()) {
     return;
   }
-  const bool done = session_.set_sampling(late != 0 ? Sampling::Late : Sampling::Normal);
-  put(response, done ? Status::Ok : Status::Error);
+  put(response, session_.set_late_sampling(late != 0) ? Status::Ok : Status::Error);
 }
 
 void Dap::start_report(ByteWriter& response) const {

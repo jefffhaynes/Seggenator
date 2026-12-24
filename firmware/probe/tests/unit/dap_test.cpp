@@ -41,7 +41,11 @@ class Bench {
   std::size_t packet_size = Dap::kPacketSize;
   RunningProbe probe;
   debug::Session session;
+  debug::Trace trace;
+  board::TargetSupply supply;
   Dap dap{session,
+          trace,
+          supply,
           "0123456789ABCDEF01234567",
           {.cause = chip::ResetCause::Watchdog,
            .fault = {.kind = chip::FaultKind::Exception, .address = 0x1234, .detail = 5}}};
@@ -82,7 +86,8 @@ TEST_CASE("the probe introduces itself") {
   CHECK(bench.send({0x00, 0x02}) == Packet::text_answer("probe-hs CMSIS-DAP"));
   CHECK(bench.send({0x00, 0x03}) == Packet::text_answer("0123456789ABCDEF01234567"));
   CHECK(bench.send({0x00, 0x04}) == Packet::text_answer("2.1.1"));
-  CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x13});
+  CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x57});
+  CHECK(bench.send({0x00, 0xFD}) == Bytes{0x00, 0x04, 0x00, 0x10, 0x00, 0x00});
   CHECK(bench.send({0x00, 0xFE}) == Bytes{0x00, 0x01, 0x04});
   CHECK(bench.send({0x00, 0xFF}) == Bytes{0x00, 0x02, 0x00, 0x02});
   CHECK(bench.send({0x00, 0x77}) == Bytes{0x00, 0x00});
@@ -183,10 +188,12 @@ TEST_CASE("a packet of commands cannot hold another") {
 
 TEST_CASE("the pins follow the host, and reset is open-drain with 0 meaning pulled") {
   Bench bench;
+  bench.probe.model.set_target_supply(1'800);
   bench.send(kConnectSwd);
   constexpr std::uint8_t kReset = 0x80;
-  const Bytes pull{0x10, 0x00, kReset, 0, 0, 0, 0};
-  const Bytes release{0x10, kReset, kReset, 0, 0, 0, 0};
+  // The probe sees the reset line through a filter, so give it 20 ms, which is 0x4E20 us.
+  const Bytes pull{0x10, 0x00, kReset, 0x20, 0x4E, 0, 0};
+  const Bytes release{0x10, kReset, kReset, 0x20, 0x4E, 0, 0};
   CHECK((bench.send(pull)[1] & kReset) == 0);
   CHECK((bench.send(release)[1] & kReset) != 0);
   // Clock low, data low.
@@ -421,9 +428,10 @@ class RandomPackets {
   }
 
  private:
-  static constexpr std::array<std::uint8_t, 24> kCommands{
-      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x10,
-      0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x1D, 0x7E, 0x7F, 0x82, 0x83, 0x84,
+  static constexpr std::array<std::uint8_t, 33> kCommands{
+      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+      0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A,
+      0x1B, 0x1C, 0x1D, 0x1E, 0x7E, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x84,
   };
 
   [[nodiscard]] std::size_t below(std::size_t limit) { return random_() % limit; }
