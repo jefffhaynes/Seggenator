@@ -7,6 +7,7 @@
 #include "chip/handoff.hpp"
 #include "chip/interrupt_lock.hpp"
 #include "chip/reset.hpp"
+#include "chip/watchdog.hpp"
 #include "platform.hpp"
 
 namespace dseg::boot {
@@ -17,15 +18,15 @@ using chip::Handoff;
 using chip::Reset;
 
 std::optional<StayReason> Launcher::reason_to_stay() {
-  BackupMemory::open();
-  const Handoff::Request request = Handoff::take_request();
+  BackupMemory memory;
+  const Handoff::Request request = Handoff::take_request(memory);
   // The application only resets the chip without a request when something went wrong.
   const bool failed = request == Handoff::Request::None && Reset::caused_by_program();
   std::uint32_t failures = 0;
   if (failed) {
-    failures = FailedStarts::add();
+    failures = FailedStarts::add(memory);
   } else {
-    FailedStarts::clear();
+    FailedStarts::clear(memory);
   }
 
   if (request == Handoff::Request::Update) {
@@ -49,9 +50,9 @@ std::optional<StayReason> Launcher::reason_to_stay() {
 }
 
 void Launcher::start_application() {
-  BackupMemory::close();
   // The application turns interrupts on when it is ready for them.
   const chip::InterruptLock lock;
+  chip::Watchdog::start();
   platform::Cpu::jump(Handoff::kApplicationStart);
 }
 

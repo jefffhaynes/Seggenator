@@ -17,6 +17,7 @@ using namespace dseg;
 using debug::Ack;
 using debug::Jtag;
 using debug::JtagChain;
+using debug::PinSet;
 using debug::Request;
 using simulator::DebugPortTap;
 using simulator::PlainTap;
@@ -157,6 +158,37 @@ TEST_CASE("an access reaches its device in the middle of a chain at every clock"
   }
 }
 
+TEST_CASE("a debug port with an 8-bit instruction register understands the instructions") {
+  DebugPortTap arm{8};
+  TapChain chain{arm};
+  const RunningProbe probe{&chain};
+  JtagChain description;
+  REQUIRE(description.configure(std::array<std::uint8_t, 1>{8}));
+  Jtag jtag{description, 0, 9'000'000};
+  jtag.send(kReset, kResetBits);
+  REQUIRE(jtag.select(0));
+  CHECK(jtag.access(kWriteSelect, 0xDEAD'BEEF).ack == Ack::Ok);
+  CHECK(arm.select == 0xDEAD'BEEF);
+  CHECK(jtag.access(kWriteAddress, 0x2000'0000).ack == Ack::Ok);
+  CHECK(jtag.access(kWriteData, 0x0123'4567).ack == Ack::Ok);
+  CHECK(arm.memory.at(0x2000'0000) == 0x0123'4567);
+  CHECK(jtag.access(Request::write_abort(), 0x1F).ack == Ack::Ok);
+  CHECK(arm.aborts == std::vector<std::uint32_t>{0x1F});
+}
+
+TEST_CASE("a TCK that was set low by hand gives no clock of its own") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedChain target;
+    const RunningProbe probe{&target};
+    Jtag jtag{JtagChain{}, 0, hz};
+    constexpr std::array<std::uint8_t, 2> kBytes{0x9E, 0xE7};
+    jtag.set_pins(PinSet{0}, PinSet{PinSet::kClock});
+    CHECK(jtag.exchange(false, kBytes, {}, 16));
+    CHECK(target.data() == "0111100111100111");
+  }
+}
+
 TEST_CASE("one read gives the value of the read before it") {
   Bench bench;
   bench.arm.memory = {{0, 11}, {4, 22}, {8, 33}};
@@ -279,8 +311,8 @@ TEST_CASE("the JTAG clock on the wire is no faster than it says") {
 }
 
 TEST_CASE("an answer that takes long is in time at every clock") {
-  // 42 ns there and back: more than half a clock at 18 MHz, and most of it at 9 MHz.
-  constexpr std::uint64_t kLongRoundTrip = 6;
+  // More than half a clock at 18 MHz, and nearly as long as there is at 9 MHz.
+  constexpr std::chrono::nanoseconds kLongRoundTrip{45};
   for (const std::uint32_t hz : kClocks) {
     CAPTURE(hz);
     Bench bench;

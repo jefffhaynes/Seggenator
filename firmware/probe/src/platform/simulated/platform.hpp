@@ -28,6 +28,8 @@ class Machine {
   /// themselves.
   virtual std::uint32_t address_of(std::span<const std::uint8_t> memory) = 0;
   virtual std::uint32_t writable_address_of(std::span<std::uint8_t> memory) = 0;
+  /// A C library that the firmware uses has found one of its own checks to fail.
+  virtual void library_check_failed() = 0;
   /// The firmware has started the program at `address`. Must not return.
   [[noreturn]] virtual void jump(std::uint32_t address) = 0;
   /// The firmware has asked for a reset and stopped. Must not return.
@@ -96,6 +98,8 @@ class Cpu {
   }
 
   static void synchronize_memory() {}
+
+  static void library_check_failed() { InstalledMachine::current().library_check_failed(); }
 
   [[noreturn]] static void jump(std::uint32_t address) {
     InstalledMachine::current().jump(address);

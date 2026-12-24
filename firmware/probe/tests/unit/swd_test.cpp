@@ -1,6 +1,7 @@
 #include "debug/swd.hpp"
 
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -11,7 +12,9 @@
 #include <doctest/doctest.h>
 
 using namespace dseg;
+using namespace std::chrono_literals;
 using debug::Ack;
+using debug::PinSet;
 using debug::Request;
 using debug::Swd;
 using debug::SwdOptions;
@@ -22,6 +25,8 @@ namespace {
 
 /// Every way the engine clocks bits: SPI1 at its fastest and slowest, and bit-banging.
 constexpr std::array kClocks{36'000'000U, 18'000'000U, 4'500'000U, 281'250U, 100'000U, 1'000U};
+
+constexpr std::array<std::uint8_t, 1> kOneBit{1};
 
 constexpr Request kReadIdcode{0x02};
 constexpr Request kWriteSelect{0x08};
@@ -60,7 +65,7 @@ TEST_CASE("a write looks the same on the wire at every clock") {
         "."};
     const RunningProbe probe{&target};
     const SwdOptions options;
-    const Swd swd{options, hz};
+    Swd swd{options, hz};
     CHECK(swd.access(kWriteSelect, 0xDEAD'BEEF).ack == Ack::Ok);
     CHECK(target.seen() ==
           "10001101"
@@ -81,7 +86,7 @@ TEST_CASE("a read returns the target's word at every clock") {
         Script::word(0x0BB1'1477) + "."};
     const RunningProbe probe{&target};
     const SwdOptions options;
-    const Swd swd{options, hz};
+    Swd swd{options, hz};
     const auto answer = swd.access(kReadIdcode, 0);
     CHECK(answer.ack == Ack::Ok);
     CHECK(answer.value == 0x0BB1'1477);
@@ -103,7 +108,7 @@ TEST_CASE("a read with the wrong parity is refused") {
       word + "."};
   const RunningProbe probe{&target};
   const SwdOptions options;
-  const Swd swd{options, 4'000'000};
+  Swd swd{options, 4'000'000};
   CHECK(swd.access(kReadIdcode, 0).ack == Ack::ParityError);
 }
 
@@ -114,7 +119,7 @@ TEST_CASE("WAIT and FAULT end the transaction after a turnaround") {
                           bits};
     const RunningProbe probe{&target};
     const SwdOptions options;
-    const Swd swd{options, 4'000'000};
+    Swd swd{options, 4'000'000};
     CHECK(swd.access(kReadIdcode, 0).ack == ack);
     CHECK(target.seen() ==
           "10100101"
@@ -132,7 +137,7 @@ TEST_CASE("WAIT is followed by a data phase when the options ask for it") {
         "."
         "010"};
     const RunningProbe probe{&target};
-    const Swd swd{options, 4'000'000};
+    Swd swd{options, 4'000'000};
     CHECK(swd.access(kReadIdcode, 0).ack == Ack::Wait);
     CHECK(target.seen() ==
           "10100101"
@@ -146,7 +151,7 @@ TEST_CASE("WAIT is followed by a data phase when the options ask for it") {
         "."
         "010"};
     const RunningProbe probe{&target};
-    const Swd swd{options, 4'000'000};
+    Swd swd{options, 4'000'000};
     CHECK(swd.access(kWriteSelect, 0xFFFF'FFFF).ack == Ack::Wait);
     CHECK(target.seen() ==
           "10001101"
@@ -165,7 +170,7 @@ TEST_CASE("the turnaround and the idle cycles are the host's choice") {
       "..."};
   const RunningProbe probe{&target};
   const SwdOptions options{.turnaround = 3, .idle_cycles = 5};
-  const Swd swd{options, 4'000'000};
+  Swd swd{options, 4'000'000};
   CHECK(swd.access(kWriteSelect, 0).ack == Ack::Ok);
   CHECK(target.seen() ==
         "10001101"
@@ -179,7 +184,7 @@ TEST_CASE("silence is NoResponse, and the line stays released for a whole data p
   ScriptedTarget target;
   const RunningProbe probe{&target};
   const SwdOptions options;
-  const Swd swd{options, 4'000'000};
+  Swd swd{options, 4'000'000};
   CHECK(swd.access(kReadIdcode, 0).ack == Ack::NoResponse);
   CHECK(target.seen() ==
         "10100101"
@@ -194,7 +199,7 @@ TEST_CASE("sequences go out lowest bit first, whole bytes or not") {
     ScriptedTarget target;
     const RunningProbe probe{&target};
     const SwdOptions options;
-    const Swd swd{options, hz};
+    Swd swd{options, hz};
     constexpr std::array<std::uint8_t, 2> kJtagToSwd{0x9E, 0xE7};
     swd.send(kJtagToSwd, 16);
     swd.send(kJtagToSwd, 3);
@@ -207,16 +212,67 @@ TEST_CASE("sequences go out lowest bit first, whole bytes or not") {
 }
 
 TEST_CASE("sequences come in lowest bit first") {
+  // The line is high during the turnaround.
   ScriptedTarget target{
-      "10110010"
+      "."
+      ".0110010"
       "011"};
   const RunningProbe probe{&target};
   const SwdOptions options;
-  const Swd swd{options, 4'000'000};
+  Swd swd{options, 4'000'000};
+  swd.send(kOneBit, 1);
   std::array<std::uint8_t, 2> bits{0xFF, 0xFF};
-  swd.receive(bits, 11);
+  swd.receive(bits, 11, Swd::NextDriver::Probe);
   CHECK(bits == std::array<std::uint8_t, 2>{0x4D, 0x06});
-  CHECK(target.seen() == "...........");
+  CHECK(target.seen() == "1...........");
+}
+
+TEST_CASE("the target keeps the line from one sequence to the next") {
+  ScriptedTarget target{
+      "."
+      ".011"
+      "0110"
+      "."};
+  const RunningProbe probe{&target};
+  const SwdOptions options;
+  Swd swd{options, 4'000'000};
+  swd.send(kOneBit, 1);
+  std::array<std::uint8_t, 2> bits{};
+  swd.receive(std::span{bits}.first(1), 4, Swd::NextDriver::Target);
+  swd.receive(std::span{bits}.last(1), 4, Swd::NextDriver::Probe);
+  CHECK(bits == std::array<std::uint8_t, 2>{0x0D, 0x06});
+  swd.send(kOneBit, 1);
+  CHECK(target.seen() == "1........1");
+}
+
+TEST_CASE("a clock that was set low by hand gives no clock of its own") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedTarget target;
+    const RunningProbe probe{&target};
+    const SwdOptions options;
+    Swd swd{options, hz};
+    constexpr std::array<std::uint8_t, 2> kBytes{0x9E, 0xE7};
+    swd.set_pins(PinSet{0}, PinSet{PinSet::kClock});
+    swd.send(kBytes, 16);
+    CHECK(target.seen() == "0111100111100111");
+  }
+}
+
+TEST_CASE("single bits wait for a slow answer, however fast the clock is") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedTarget target{
+        "........"
+        "."
+        "010"
+        "."};
+    RunningProbe probe{&target};
+    probe.model.set_round_trip(60ns);
+    const SwdOptions options;
+    Swd swd{options, hz};
+    CHECK(swd.access(kReadIdcode, 0).ack == Ack::Wait);
+  }
 }
 
 TEST_CASE("the clock is the fastest that is not above the one asked for") {
@@ -238,7 +294,7 @@ TEST_CASE("the SWD clock on the wire is no faster than it says") {
     ScriptedTarget target;
     const RunningProbe probe{&target};
     const SwdOptions options;
-    const Swd swd{options, hz};
+    Swd swd{options, hz};
     constexpr std::array<std::uint8_t, 16> kBytes{};
     const auto start = probe.model.now();
     swd.send(kBytes, 128);
@@ -247,16 +303,14 @@ TEST_CASE("the SWD clock on the wire is no faster than it says") {
 }
 
 TEST_CASE("data that arrives late needs the late sampling point") {
-  // 35 ns there and back, longer than the 27.8 ns between two edges at 36 MHz.
-  constexpr std::uint64_t kLongRoundTrip = 5;
-  const auto read = [](std::optional<bool> late) {
+  const auto read = [](std::chrono::nanoseconds round_trip, std::optional<bool> late) {
     ScriptedTarget target{
         "........"
         "."
         "100" +
         Script::word(0x0BB1'1477) + "."};
     RunningProbe probe{&target};
-    probe.model.set_round_trip(kLongRoundTrip);
+    probe.model.set_round_trip(round_trip);
     const SwdOptions options;
     Swd swd{options, Swd::kSource.max_hz()};
     if (late) {
@@ -265,9 +319,29 @@ TEST_CASE("data that arrives late needs the late sampling point") {
     const auto answer = swd.access(kReadIdcode, 0);
     return answer.ack == Ack::Ok && answer.value == 0x0BB1'1477;
   };
-  CHECK(read(std::nullopt));
-  CHECK(read(true));
-  CHECK_FALSE(read(false));
+  // 27.8 ns lie between two edges at 36 MHz, and the chip wants the data 10 ns before it samples.
+  CHECK(read(17ns, false));
+  CHECK_FALSE(read(19ns, false));
+  CHECK_FALSE(read(9ns, true));
+  CHECK(read(11ns, true));
+  CHECK(read(31ns, true));
+  CHECK_FALSE(read(33ns, true));
+  // Which it does by itself.
+  CHECK(read(31ns, std::nullopt));
+}
+
+TEST_CASE("a slow target may use up nearly the whole clock") {
+  // Most bits are read by the SPI, and some one by one.
+  for (const bool wait : {false, true}) {
+    ScriptedTarget target{std::string("........") + "." +
+                          (wait ? "010" : "100" + Script::word(0x0BB1'1477)) + "."};
+    RunningProbe probe{&target};
+    probe.model.set_round_trip(1'500ns);
+    const SwdOptions options;
+    Swd swd{options, 562'500};
+    const auto answer = swd.access(kReadIdcode, 0);
+    CHECK(answer.ack == (wait ? Ack::Wait : Ack::Ok));
+  }
 }
 
 TEST_CASE("only the fastest clock samples late") {
@@ -288,7 +362,7 @@ TEST_CASE("an SPI that stops answering costs one access, not the probe") {
   ScriptedTarget target;
   RunningProbe probe{&target};
   const SwdOptions options;
-  const Swd swd{options, 4'000'000};
+  Swd swd{options, 4'000'000};
   probe.model.break_spi(simulator::SpiModel::Cure::None);
   CHECK(swd.access(kReadIdcode, 0).ack == Ack::NoResponse);
   constexpr std::uint64_t kMillisecond = chip::ClockTree::kHclkHz / 1'000;
@@ -304,7 +378,7 @@ TEST_CASE("an SPI that a reset puts right works in the next access") {
       Script::word(0x0BB1'1477) + "."};
   RunningProbe probe{&target};
   const SwdOptions options;
-  const Swd swd{options, 4'000'000};
+  Swd swd{options, 4'000'000};
   probe.model.break_spi(simulator::SpiModel::Cure::Reset);
   CHECK(swd.access(kReadIdcode, 0).ack == Ack::NoResponse);
   REQUIRE(target.seen().empty());
@@ -318,7 +392,7 @@ TEST_CASE("interrupts are never masked for long") {
     ScriptedTarget target;
     const RunningProbe probe{&target};
     const SwdOptions options{.turnaround = 4, .idle_cycles = 255};
-    const Swd swd{options, hz};
+    Swd swd{options, hz};
     static_cast<void>(swd.access(kReadIdcode, 0));
     constexpr std::array<std::uint8_t, 32> kOnes{};
     swd.send(kOnes, 256);
@@ -330,7 +404,7 @@ TEST_CASE("the session lets go of the target when it ends") {
   const RunningProbe probe;
   const SwdOptions options;
   {
-    const Swd swd{options, 4'000'000};
+    Swd swd{options, 4'000'000};
     CHECK(probe.model.drives_target());
     CHECK(probe.model.spi_enabled());
   }

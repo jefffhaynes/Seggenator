@@ -1,5 +1,5 @@
 [toolchain]
 channel = "stable"
 profile = "minimal"
-components = ["rustfmt", "clippy", "llvm-tools"]
+components = ["rustfmt", "clippy"]
 targets = ["thumbv7em-none-eabihf", "thumbv8m.main-none-eabihf"]

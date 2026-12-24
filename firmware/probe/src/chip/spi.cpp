@@ -1,31 +1,13 @@
 #include "chip/spi.hpp"
 
 #include <algorithm>
-#include <bit>
-#include <utility>
 
 #include "chip/bounded_poll.hpp"
 #include "chip/interrupt_lock.hpp"
 
 namespace dseg::chip {
-namespace {
 
-struct Control {
-  std::uint32_t sample_on_second_edge : 1;
-  std::uint32_t clock_idles_high : 1;
-  std::uint32_t master : 1;
-  std::uint32_t clock_divider : 3;
-  std::uint32_t enable : 1;
-  std::uint32_t low_bit_first : 1;
-  std::uint32_t select_level : 1;
-  std::uint32_t select_by_software : 1;
-  std::uint32_t other_modes : 6;
-  std::uint32_t reserved_16 : 16;
-};
-
-}  // namespace
-
-void Spi::start(Divider divider, std::uint32_t sampling) const {
+void Spi::start(Divider divider, Sampling sampling) const {
   peripheral_.enable();
   Control control{
       .sample_on_second_edge = 1,
@@ -40,41 +22,40 @@ void Spi::start(Divider divider, std::uint32_t sampling) const {
       .reserved_16 = 0,
   };
   // The divider and the sampling point may only change while the peripheral is off.
-  control_.write(std::bit_cast<std::uint32_t>(control));
-  high_speed_.write(sampling);
+  control_.write(control);
+  high_speed_.write({.sample_late = sampling == Sampling::Late ? 1U : 0U, .others = 0});
   control.enable = 1;
-  control_.write(std::bit_cast<std::uint32_t>(control));
+  control_.write(control);
 }
 
 void Spi::stop() const { peripheral_.reset(); }
 
-bool Spi::wait_for(Flag flag, bool level) const {
+bool Spi::wait_until(std::predicate<Status> auto ready) const {
   // A byte at the slowest clock takes 8,192 core cycles, and a poll at least a few, so a working
   // peripheral is always done well before the count runs out. Counting polls instead of reading
   // a clock keeps the loop short enough for 36 MHz, where a byte lasts 32 core cycles.
-  return BoundedPoll<20'000>::until(
-      [&] { return ((status_.read() & std::to_underlying(flag)) != 0) == level; });
+  return BoundedPoll<20'000>::until([&] { return ready(status_.read()); });
 }
 
-std::expected<std::uint32_t, SpiError> Spi::exchange(std::uint32_t out, unsigned count) const {
+std::optional<std::uint32_t> Spi::exchange(std::uint32_t out, unsigned count) const {
   const unsigned bytes = std::min(count, kMaxExchange);
   const InterruptLock lock;
   std::uint32_t in = 0;
   data_.write(out & 0xFF);
   for (unsigned byte = 0; byte < bytes; ++byte) {
     if (byte + 1 < bytes) {
-      if (!wait_for(Flag::TransmitEmpty, true)) {
-        return std::unexpected{SpiError::Timeout};
+      if (!wait_until([](Status status) { return status.transmit_empty == 1; })) {
+        return std::nullopt;
       }
       data_.write((out >> (8 * (byte + 1))) & 0xFF);
     }
-    if (!wait_for(Flag::ReceiveReady, true)) {
-      return std::unexpected{SpiError::Timeout};
+    if (!wait_until([](Status status) { return status.receive_ready == 1; })) {
+      return std::nullopt;
     }
     in |= (data_.read() & 0xFF) << (8 * byte);
   }
-  if (!wait_for(Flag::Busy, false)) {
-    return std::unexpected{SpiError::Timeout};
+  if (!wait_until([](Status status) { return status.busy == 0; })) {
+    return std::nullopt;
   }
   return in;
 }

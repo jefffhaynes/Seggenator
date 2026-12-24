@@ -6,7 +6,8 @@
 #include <span>
 #include <vector>
 
-#include "chip/watchdog.hpp"
+#include "chip/interrupt_lock.hpp"
+#include "chip/time.hpp"
 #include "debug/trace_commands.hpp"
 #include "simulator/running_probe.hpp"
 
@@ -14,6 +15,7 @@
 
 using namespace dseg;
 using namespace std::chrono_literals;
+using debug::DapOutcome;
 using debug::Trace;
 using simulator::RunningProbe;
 
@@ -30,12 +32,16 @@ class Bench {
     std::array<std::uint8_t, 512> response{};
     core::ByteReader reader{request};
     core::ByteWriter writer{std::span{response}.first(room)};
-    REQUIRE(commands.run(reader.u8(), reader, writer));
-    if (!reader.ok()) {
+    const auto outcome = commands.run(reader.u8(), reader, writer);
+    if (outcome == DapOutcome::Truncated) {
       CHECK(writer.size() == 0);
       return {};
     }
     CHECK(reader.remaining() == 0);
+    if (outcome != DapOutcome::Answered) {
+      CHECK(writer.size() == 0);
+      return {outcome == DapOutcome::Ok ? std::uint8_t{0x00} : std::uint8_t{0xFF}};
+    }
     const auto answer = std::span{response}.first(writer.size());
     return {answer.begin(), answer.end()};
   }
@@ -45,7 +51,7 @@ class Bench {
     probe.model.send_trace(bytes, hz);
     while (probe.model.trace_is_arriving()) {
       // About as long as a byte takes.
-      chip::Watchdog::wait(std::chrono::microseconds{(10'000'000 / hz) + 1});
+      chip::CycleClock::wait(std::chrono::microseconds{(10'000'000 / hz) + 1});
     }
   }
 
@@ -133,6 +139,22 @@ TEST_CASE("the ring holds as much as it says, wherever it starts") {
     CHECK(bench.read_all(512) == full);
     CHECK_FALSE(bench.trace.take_overrun());
   }
+}
+
+TEST_CASE("a capture that starts while the last one fills its ring begins with nothing lost") {
+  Bench bench;
+  bench.trace.start();
+  {
+    // The interrupt that counts a full ring comes too late to belong to the first capture.
+    const chip::InterruptLock lock;
+    bench.receive(Bench::pattern(Trace::kBufferSize), 1'000'000);
+    bench.trace.start();
+  }
+  CHECK(bench.trace.unread() == 0);
+  CHECK_FALSE(bench.trace.take_overrun());
+  const Bytes next = Bench::pattern(20);
+  bench.receive(next, 1'000'000);
+  CHECK(bench.read_all(20) == next);
 }
 
 TEST_CASE("lost trace data is reported once, and what follows is whole") {

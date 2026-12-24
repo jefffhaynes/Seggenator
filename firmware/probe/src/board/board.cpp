@@ -27,8 +27,8 @@ void Board::start() {
   kSwdDataOut.set_high();
   kJtagDataIn.set_high();
 
-  kGpioA.configure_low(kPortALowIdle);
-  kGpioB.configure_high(kPortBHighIdle);
+  kPortALowIdle.apply();
+  kPortBHighIdle.apply();
   kTrace.configure(PinMode::PullUp);
   kTraceTwin.configure(PinMode::Floating);
   kTargetResetSense.configure(PinMode::Analog);
@@ -56,8 +56,8 @@ TargetDrive::~TargetDrive() {
   kSwdClock.set_high();
   kSwdDataIn.set_high();
   kSwdDataOut.set_high();
-  kGpioA.configure_low(Board::kPortALowIdle);
-  kGpioB.configure_high(Board::kPortBHighIdle);
+  Board::kPortALowIdle.apply();
+  Board::kPortBHighIdle.apply();
   kJtagReset.configure(PinMode::PullUp);
   kSerialOut.configure(PinMode::PullUp);
   kDataOut.set_low();
@@ -66,8 +66,6 @@ TargetDrive::~TargetDrive() {
 }
 
 void TargetReset::set_asserted(bool asserted) { kTargetResetDrive.set(asserted); }
-
-bool TargetReset::asserted() { return kTargetResetDrive.is_high(); }
 
 bool BootButton::held() {
   chip::kPortC.enable();

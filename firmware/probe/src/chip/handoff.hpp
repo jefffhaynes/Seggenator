@@ -37,10 +37,10 @@ class Handoff {
   /// Restarts the bootloader into the application.
   [[noreturn]] static void restart_application() { restart_with(kStartApplication); }
 
-  /// Reads and clears the request. Needs `BackupMemory::open`.
-  [[nodiscard]] static Request take_request() {
-    const std::uint32_t request = BackupMemory::read(BackupMemory::Slot::BootRequest);
-    BackupMemory::write(BackupMemory::Slot::BootRequest, 0);
+  /// Reads and clears the request.
+  [[nodiscard]] static Request take_request(BackupMemory& memory) {
+    const std::uint32_t request = memory.read(BackupMemory::Slot::BootRequest);
+    memory.write(BackupMemory::Slot::BootRequest, 0);
     switch (request) {
       case kUpdate:
         return Request::Update;
@@ -56,8 +56,8 @@ class Handoff {
   static constexpr std::uint32_t kStartApplication = 0xB007'A440;
 
   [[noreturn]] static void restart_with(std::uint32_t request) {
-    BackupMemory::open();
-    BackupMemory::write(BackupMemory::Slot::BootRequest, request);
+    BackupMemory memory;
+    memory.write(BackupMemory::Slot::BootRequest, request);
     Reset::restart_chip();
   }
 };

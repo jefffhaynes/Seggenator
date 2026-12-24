@@ -1,7 +1,5 @@
 #include "chip/failed_starts.hpp"
 
-#include "chip/backup_memory.hpp"
-
 namespace dseg::chip {
 namespace {
 
@@ -13,15 +11,15 @@ constexpr std::uint32_t kSignatureMask = 0xFFFF'0000;
 
 }  // namespace
 
-std::uint32_t FailedStarts::add() {
-  const std::uint32_t slot = BackupMemory::read(Slot::FailedStarts);
+std::uint32_t FailedStarts::add(BackupMemory& memory) {
+  const std::uint32_t slot = memory.read(Slot::FailedStarts);
   const std::uint32_t before = (slot & kSignatureMask) == kSignature ? slot & ~kSignatureMask : 0;
   // It stays put at the top, where one more would run into the signature.
   const std::uint32_t count = before == ~kSignatureMask ? before : before + 1;
-  BackupMemory::write(Slot::FailedStarts, kSignature | count);
+  memory.write(Slot::FailedStarts, kSignature | count);
   return count;
 }
 
-void FailedStarts::clear() { BackupMemory::write(Slot::FailedStarts, kSignature); }
+void FailedStarts::clear(BackupMemory& memory) { memory.write(Slot::FailedStarts, kSignature); }
 
 }  // namespace dseg::chip

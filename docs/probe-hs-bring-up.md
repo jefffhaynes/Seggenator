@@ -79,6 +79,7 @@ Don't feed 3.3 V into TP4: it would back-feed the regulator. On the Pi:
 
 ```sh
 sudo apt install build-essential git libusb-1.0-0-dev libudev-dev dfu-util
+sudo apt install cmake ninja-build    # only to build the firmware images on the Pi, too
 cd firmware/pi-funprog
 make                      # pi-funprog and the patched minichlink
 make test                 # optional: the end-to-end test against a simulated chip, no board needed
@@ -136,9 +137,21 @@ sudo dfu-util -d 1209:0002 -D probe-hs.bin
   time that it came up on USB. Load a fixed image with the same command. To try the same one again, unplug the probe
   and plug it back in; with **BOOT held** while you do, the bootloader stays whatever the application is like.
 
+- [ ] **First board only: a second update works, too.** Run `probe-hs-check bootloader` and the same `dfu-util` command
+  again. At the end of the first update the bootloader write-protects itself, which rewrites the chip's option bytes.
+  The second one shows that the application's part of flash stayed writable. Do this while the test pads are still
+  within reach: if the update fails, they are the only way back. The
+  [firmware README](../firmware/probe/README.md#the-bootloader) says how to write both images again.
+
 If the DFU download fails, put the application on through the pads instead, and come back to DFU later:
 `./flash.sh -w probe-hs.bin 0x08008000 -b`, or `wlink flash --address 0x08008000 probe-hs.bin`. That works as long as
 no update has gone through over USB (see [Known gaps](#known-gaps)).
+
+- [ ] **First board only, and last on it: updates work with read protection on.** If the power fails just as the
+  bootloader protects itself, the chip can end up read-protected. The manual says that the bootloader still gets to
+  write flash then, and nobody has tried. Come back to this when all the other checks are done: set the protection with
+  `./flash.sh -P` or `wlink protect`, unplug the probe, plug it back in, and update it over USB once more. Taking the
+  protection off, with `./flash.sh -p` or `wlink unprotect`, erases the whole chip, so write both images again.
 
 ## 4. USB enumeration and the LEDs
 
@@ -189,7 +202,7 @@ Nothing on the target headers yet.
   | CMSIS-DAP, firmware | 2.1.1, 0.1.0 |
   | can do | SWD, JTAG, SWO UART, atomic commands, SWO streaming |
   | packets | 512 bytes, 4 buffered |
-  | SWO buffer | 4096 bytes |
+  | SWO buffer | 8192 bytes |
   | VTREF, nRESET | 0.00 V or close to it, with nothing attached |
 
   VTREF and nRESET are measured against the MCU's internal reference, which is only accurate to a few percent;
@@ -298,6 +311,9 @@ Nothing on the target headers yet.
   report one TAP with an Arm IDCODE. Then try 9000 and 18000, the fastest, where the round trip may take up to 45 ns.
 - **Other hosts.** `pyocd list` and OpenOCD's `cmsis-dap` driver should recognise it as a CMSIS-DAP v2 probe by its
   product string, with no configuration.
+- **The computer sleeps.** With target power on and a session open (`dseg gdb`), put the computer to sleep. D1 goes out,
+  because the probe lets go of the target, nRESET included. D2 stays on as long as the port has power: a target that
+  runs from the probe should not restart because the computer sleeps. After waking up, a new session works.
 - **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0002 -D probe-hs.bin`: two seconds
   later the new image runs.
 - **Pulling the plug.** Unplug the probe in the middle of that `dfu-util -D` and plug it back in: the bootloader waits
@@ -309,12 +325,12 @@ Nothing on the target headers yet.
 What the board, the firmware and the tools don't do yet, which shows up during bring-up:
 
 - **Rev A's target-power interlock doesn't work. Don't test it.** Q5 takes its reference from the probe's own 3.3 V
-  rail, so a target that drives VTREF higher while target power is on pulls that rail up with it, to about 4.9 V from
-  a 5 V target, past the MCU's 4.0 V absolute maximum, and Q5 never turns the FETs off. The firmware is the only guard:
-  it refuses to switch power on while VTREF reads above 0.3 V, and drops `TPWR_EN` within about 10 ms if VTREF goes
-  above 3.5 V. So on Rev A, switch target power on only for a target with no supply of its own, and switch it off
-  before connecting one that has one. Rev B gives target power its own regulator and a load switch instead (see the
-  [probe-hs README](../hardware/probe-hs/README.md#target-power)).
+  rail, so a target that drives VTREF higher while target power is on pulls that rail up with it, to about 4.9 V from a
+  5 V target, past the MCU's 4.0 V absolute maximum, and Q5 never turns the FETs off. The firmware is the only guard: it
+  refuses to switch power on while VTREF reads above 0.3 V, and drops `TPWR_EN` within about 10 ms if VTREF goes above
+  3.5 V, whatever command it is working on. So on Rev A, switch target power on only for a target with no supply of its
+  own, and switch it off before connecting one that has one. Rev B gives target power its own regulator and a load
+  switch instead (see the [probe-hs README](../hardware/probe-hs/README.md#target-power)).
 
 - **After an update over USB, the test pads take extra steps.** The bootloader keeps the length and checksum of what it
   wrote, so an application written through the pads later counts as damaged until it is loaded over USB again. The first

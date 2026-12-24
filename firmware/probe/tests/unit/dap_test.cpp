@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <random>
@@ -10,12 +11,16 @@
 #include <utility>
 #include <vector>
 
+#include "board/identity.hpp"
+#include "chip/watchdog.hpp"
 #include "simulator/running_probe.hpp"
+#include "simulator/scripted_target.hpp"
 #include "simulator/tap_chain.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
+using namespace std::chrono_literals;
 using debug::Dap;
 using simulator::DebugPortTap;
 using simulator::PlainTap;
@@ -26,10 +31,11 @@ namespace {
 
 using Bytes = std::vector<std::uint8_t>;
 
-/// A probe with nothing or a scan chain on its cable, and its CMSIS-DAP side.
+/// A probe with nothing or a target on its cable, and its CMSIS-DAP side.
 class Bench {
  public:
   explicit Bench(TapChain* chain = nullptr) : probe{chain} {}
+  explicit Bench(simulator::ScriptedTarget* target) : probe{target} {}
 
   Bytes send(const Bytes& request) {
     std::array<std::uint8_t, Dap::kPacketSize> response{};
@@ -40,12 +46,15 @@ class Bench {
 
   std::size_t packet_size = Dap::kPacketSize;
   RunningProbe probe;
-  debug::Session session;
+  debug::Cable cable;
+  debug::Session session{cable};
   debug::Trace trace;
   board::TargetSupply supply;
+  board::StatusLed status_led;
   Dap dap{session,
           trace,
           supply,
+          status_led,
           "0123456789ABCDEF01234567",
           {.cause = chip::ResetCause::Watchdog,
            .fault = {.kind = chip::FaultKind::Exception, .address = 0x1234, .detail = 5}}};
@@ -86,8 +95,9 @@ TEST_CASE("the probe introduces itself") {
   CHECK(bench.send({0x00, 0x02}) == Packet::text_answer("probe-hs CMSIS-DAP"));
   CHECK(bench.send({0x00, 0x03}) == Packet::text_answer("0123456789ABCDEF01234567"));
   CHECK(bench.send({0x00, 0x04}) == Packet::text_answer("2.1.1"));
+  CHECK(bench.send({0x00, 0x09}) == Packet::text_answer(board::Identity::kVersion));
   CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x57});
-  CHECK(bench.send({0x00, 0xFD}) == Bytes{0x00, 0x04, 0x00, 0x10, 0x00, 0x00});
+  CHECK(bench.send({0x00, 0xFD}) == Bytes{0x00, 0x04, 0x00, 0x20, 0x00, 0x00});
   CHECK(bench.send({0x00, 0xFE}) == Bytes{0x00, 0x01, 0x04});
   CHECK(bench.send({0x00, 0xFF}) == Bytes{0x00, 0x02, 0x00, 0x02});
   CHECK(bench.send({0x00, 0x77}) == Bytes{0x00, 0x00});
@@ -201,6 +211,84 @@ TEST_CASE("the pins follow the host, and reset is open-drain with 0 meaning pull
   CHECK((bench.send({0x10, 0x01, 0x03, 0, 0, 0, 0})[1] & 0x03) == 0x01);
 }
 
+TEST_CASE("a wait for the pins ends as soon as they are where the host wants them") {
+  Bench bench;
+  bench.probe.model.set_target_supply(1'800);
+  bench.send(kConnectSwd);
+  chip::CycleClock::wait(50ms);
+  constexpr std::uint8_t kReset = 0x80;
+  // Each of these allows a second.
+  const auto milliseconds = [&](std::uint8_t levels, std::uint8_t chosen) {
+    const auto start = bench.probe.model.now();
+    const std::uint8_t pins = bench.send({0x10, levels, chosen, 0x40, 0x42, 0x0F, 0})[1];
+    CHECK((pins & chosen & 0x83) == (levels & chosen & 0x83));
+    return (bench.probe.model.now() - start) / (chip::ClockTree::kHclkHz / 1'000);
+  };
+  // The filter in front of the reset line's converter takes a few milliseconds.
+  CHECK(milliseconds(0x00, kReset) < 10);
+  CHECK(milliseconds(kReset, kReset) < 10);
+  CHECK(milliseconds(0x00, 0x03) == 0);
+  CHECK(milliseconds(0x03, 0x03) == 0);
+  // Nor does it wait for TDI, which is not the session's to set in SWD, or for no pin at all.
+  CHECK(milliseconds(0x00, 0x04) == 0);
+  CHECK(milliseconds(0x00, 0x00) == 0);
+}
+
+TEST_CASE("without a session the host sets nRESET and no other pin") {
+  Bench bench;
+  const std::uint8_t before = bench.send({0x10, 0x00, 0x00, 0, 0, 0, 0})[1];
+  const auto start = bench.probe.model.now();
+  // It asks for the opposite of what they are, and allows a second for it.
+  const auto levels = static_cast<std::uint8_t>(~before);
+  CHECK(bench.send({0x10, levels, 0x27, 0x40, 0x42, 0x0F, 0})[1] == before);
+  CHECK(bench.probe.model.now() - start < chip::ClockTree::kHclkHz / 1'000);
+  CHECK_FALSE(bench.probe.model.drives_target());
+}
+
+TEST_CASE("the end of a session lets go of the target's reset, and its start does not") {
+  Bench bench;
+  const Bytes pull{0x10, 0x00, 0x80, 0, 0, 0, 0};
+  for (const Bytes& connect : {kConnectSwd, kConnectJtag}) {
+    // Connecting under reset: pull first, then connect.
+    bench.send(pull);
+    CHECK(bench.probe.model.holds_target_reset());
+    bench.send(connect);
+    CHECK(bench.probe.model.holds_target_reset());
+    bench.send({0x03});
+    CHECK_FALSE(bench.probe.model.holds_target_reset());
+    CHECK_FALSE(bench.probe.model.drives_target());
+  }
+}
+
+TEST_CASE("the host can have the target reset") {
+  Bench bench;
+  CHECK(bench.send({0x0A}) == Bytes{0x0A, 0x00, 0x00});
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
+  constexpr std::uint64_t kMillisecond = chip::ClockTree::kHclkHz / 1'000;
+  CHECK(bench.probe.model.last_target_reset() >= 20 * kMillisecond);
+  CHECK(bench.probe.model.last_target_reset() < 22 * kMillisecond);
+}
+
+TEST_CASE("the target's power goes off in the middle of a command") {
+  Bench bench;
+  REQUIRE(bench.send({0x80, 0x01})[1] == 0x00);
+  bench.probe.model.set_shorted(true);
+  // A delay of 20 ms, which is 0x4E20 us.
+  bench.send({0x09, 0x20, 0x4E});
+  CHECK_FALSE(bench.supply.is_on());
+}
+
+TEST_CASE("only 0 and 1 switch the target's power") {
+  Bench bench;
+  CHECK(bench.send({0x80, 0x02})[1] == 0xFF);
+  CHECK_FALSE(bench.supply.is_on());
+  REQUIRE(bench.send({0x80, 0x01})[1] == 0x00);
+  CHECK(bench.send({0x80, 0xFF})[1] == 0xFF);
+  CHECK(bench.supply.is_on());
+  CHECK(bench.send({0x80, 0x00})[1] == 0x00);
+  CHECK_FALSE(bench.supply.is_on());
+}
+
 TEST_CASE("the pins are JTAG's in a JTAG session") {
   Bench bench;
   CHECK(bench.send(kConnectJtag) == Bytes{0x02, 0x02});
@@ -253,6 +341,70 @@ TEST_CASE("a read over JTAG can wait for a value") {
   bench.send({0x04, 0x00, 0x00, 0x00, 0x08, 0x00});
   CHECK(bench.send({0x05, 0x00, 0x02, 0x20, 0x0F, 0, 0, 0, 0x1F, 3, 0, 0, 0}) ==
         Bytes{0x05, 0x02, 0x01});
+}
+
+TEST_CASE("a value that never comes is an access that went well and a mismatch") {
+  DebugPortTap arm;
+  TapChain chain{arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  bench.send(kResetTaps);
+  bench.send({0x04, 0x00, 0x00, 0x00, 0x02, 0x00});
+  // A mask of 0xF and the value 3, where there is 0.
+  CHECK(bench.send({0x05, 0x00, 0x02, 0x20, 0x0F, 0, 0, 0, 0x1F, 3, 0, 0, 0}) ==
+        Bytes{0x05, 0x01, 0x11});
+}
+
+TEST_CASE("the bit for the match mask means nothing in a read") {
+  DebugPortTap arm;
+  arm.memory = {{0, 0x1111'1111}};
+  TapChain chain{arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  bench.send(kResetTaps);
+  CHECK(bench.send({0x05, 0x00, 0x01, 0x2F}) == Bytes{0x05, 0x01, 0x01, 0x11, 0x11, 0x11, 0x11});
+}
+
+TEST_CASE("a clock of 0 Hz is refused and changes nothing") {
+  Bench bench;
+  bench.send(kConnectSwd);
+  const auto run = [&] {
+    const auto start = bench.probe.model.now();
+    bench.send({0x12, 0x40, 1, 2, 3, 4, 5, 6, 7, 8});
+    return bench.probe.model.now() - start;
+  };
+  const auto before = run();
+  CHECK(bench.send({0x11, 0, 0, 0, 0}) == Bytes{0x11, 0xFF});
+  CHECK(run() == before);
+}
+
+TEST_CASE("the target keeps SWDIO between two sequences that come from it") {
+  // One bit to the target, 8 and 4 from it, the first of which is the turnaround, and one to it.
+  simulator::ScriptedTarget target{
+      "."
+      ".0110010"
+      "0110"
+      "."};
+  Bench bench{&target};
+  bench.send(kConnectSwd);
+  CHECK(bench.send({0x1D, 0x04, 0x01, 0x01, 0x88, 0x84, 0x01, 0x00}) ==
+        Bytes{0x1D, 0x00, 0x4D, 0x06});
+  CHECK(target.seen() == "1............0");
+}
+
+TEST_CASE("a target that is busy for good costs half a second, however patient the host is") {
+  DebugPortTap arm;
+  arm.wait_for(~0U);
+  TapChain chain{arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  bench.send(kResetTaps);
+  bench.send({0x04, 0x00, 0xFF, 0xFF, 0xFF, 0xFF});
+  const auto start = bench.probe.model.now();
+  CHECK(bench.send({0x05, 0x00, 0x01, 0x02}) == Bytes{0x05, 0x00, 0x02});
+  const auto milliseconds = (bench.probe.model.now() - start) / (chip::ClockTree::kHclkHz / 1'000);
+  CHECK(milliseconds >= 500);
+  CHECK(milliseconds < 520);
 }
 
 TEST_CASE("a device that the chain does not have is refused before anything moves") {
@@ -361,7 +513,8 @@ TEST_CASE("a JTAG sequence is refused whole if it is cut short, does not fit or 
 TEST_CASE("the longest wait a host can ask for does not trip the watchdog") {
   Bench bench;
   const auto start = bench.probe.model.now();
-  bench.send({0x10, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF});
+  // Without a supply, the target's reset line stays low when the probe lets go of it.
+  bench.send({0x10, 0x80, 0x80, 0xFF, 0xFF, 0xFF, 0xFF});
   const auto seconds = (bench.probe.model.now() - start) / chip::ClockTree::kHclkHz;
   CHECK(seconds == 3);
 }

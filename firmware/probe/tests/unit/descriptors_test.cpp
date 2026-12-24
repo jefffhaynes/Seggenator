@@ -51,7 +51,7 @@ constexpr std::uint8_t kBulk = 2;
 TEST_CASE("the configuration holds the interfaces and endpoints it announces") {
   for (const auto& [speed, packet_size] :
        {std::pair{Speed::Full, 64U}, std::pair{Speed::High, 512U}}) {
-    const View configuration = Descriptors::configuration(speed);
+    const View configuration = Descriptors::kDescription.configuration(speed);
     ByteReader header{configuration};
     header.u16();
     CHECK(header.u16() == configuration.size());
@@ -82,7 +82,7 @@ TEST_CASE("the configuration holds the interfaces and endpoints it announces") {
 
 TEST_CASE("each function is as long as it says") {
   constexpr std::size_t kHeader = 9;
-  View rest = Descriptors::configuration(Speed::High).subspan(kHeader);
+  View rest = Descriptors::kDescription.configuration(Speed::High).subspan(kHeader);
   std::vector<std::uint8_t> first_interfaces;
   while (!rest.empty()) {
     if (rest[1] == kAssociationType) {
@@ -103,8 +103,8 @@ TEST_CASE("each function is as long as it says") {
 }
 
 TEST_CASE("the Microsoft descriptors nest exactly") {
-  ByteReader set{Descriptors::microsoft_os()};
-  const std::size_t total = Descriptors::microsoft_os().size();
+  ByteReader set{Descriptors::kDescription.microsoft_os};
+  const std::size_t total = Descriptors::kDescription.microsoft_os.size();
   CHECK(set.u16() == 10);
   CHECK(set.u16() == 0);
   CHECK(set.u32() == 0x0603'0000);
@@ -135,11 +135,11 @@ TEST_CASE("the Microsoft descriptors nest exactly") {
 }
 
 TEST_CASE("the object store points at the Microsoft descriptors") {
-  const View store = Descriptors::binary_object_store();
+  const View store = Descriptors::kDescription.binary_object_store;
   CHECK(store[0] == 5);
   CHECK(Host::u16(store, 2) == store.size());
   ByteReader tail{store.last(8)};
   CHECK(tail.u32() == 0x0603'0000);
-  CHECK(tail.u16() == Descriptors::microsoft_os().size());
-  CHECK(tail.u8() == Descriptors::kMicrosoftRequest);
+  CHECK(tail.u16() == Descriptors::kDescription.microsoft_os.size());
+  CHECK(tail.u8() == usb::DeviceDescription::kMicrosoftRequest);
 }

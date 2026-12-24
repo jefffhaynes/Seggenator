@@ -17,8 +17,10 @@ namespace dseg::debug {
 /// finds nothing of use.
 class Trace {
  public:
-  /// How many bytes wait here for the host at most. At the fastest rate that is 9 ms' worth.
-  static constexpr std::uint32_t kBufferSize = 4'096;
+  /// How many bytes wait here for the host at most. At the fastest rate that is 18 ms' worth, and
+  /// nothing reads them while the main loop is busy with a request. The longest takes 10 ms at the
+  /// default clock.
+  static constexpr std::uint32_t kBufferSize = 8'192;
 
   /// How the captured bytes reach the host.
   enum class Transport : std::uint8_t {
@@ -36,11 +38,14 @@ class Trace {
   /// no change, if `hz` is out of range.
   [[nodiscard]] std::optional<std::uint32_t> set_rate(std::uint32_t hz);
 
-  /// Forgets what was captured before and starts anew.
+  /// Forgets what was captured before and has not been read, and starts anew.
   void start();
   /// Stops capturing. What has been captured stays readable.
   void stop();
   [[nodiscard]] bool running() const { return running_; }
+  /// Stops, and forgets what was captured and where it was to go, so that none of it gets to the
+  /// next host.
+  void reset();
 
   [[nodiscard]] Transport transport() const { return transport_; }
   void set_transport(Transport transport) { transport_ = transport; }

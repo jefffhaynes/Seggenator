@@ -35,6 +35,8 @@ class Register {
     write(value);
   }
 
+  bool operator==(const Register&) const = default;
+
  private:
   std::uint32_t address_;
 };

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -15,14 +17,20 @@ namespace dseg::chip {
 /// keeps moving while new ones arrive, and `take_overrun` tells.
 class ReceiveRing {
  public:
-  /// `storage` has to outlive this object.
-  constexpr ReceiveRing(const DmaChannel& channel, std::span<std::uint8_t> storage)
+  /// `storage` has to outlive this object. Its size is a power of two, because positions in it are
+  /// counts of bytes modulo that size, and stay right when a count wraps only if 2^32 is a
+  /// multiple.
+  template <std::size_t kSize>
+    requires(std::has_single_bit(kSize) && kSize <= DmaChannel::kMaxLength)
+  constexpr ReceiveRing(const DmaChannel& channel, std::array<std::uint8_t, kSize>& storage)
       : channel_{channel}, storage_{storage} {}
 
   /// Forgets everything and starts storing what arrives in the register at `source`.
   void start(std::uint32_t source);
   /// Stops storing. What is there stays readable.
   void stop() { channel_.stop(); }
+  /// Forgets it. Only after `stop`.
+  void clear() { started_ = false; }
 
   /// How many bytes wait to be read.
   [[nodiscard]] std::size_t unread();

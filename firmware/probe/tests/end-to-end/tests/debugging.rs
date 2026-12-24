@@ -77,6 +77,18 @@ fn memory_reads_back_at_every_clock() {
     }
 }
 
+/// From what a short cable and a fast target take to the longest that the probe can cope with.
+#[test]
+fn memory_reads_back_at_the_fastest_clock_however_long_the_answers_take() {
+    for nanoseconds in [11, 20, 31] {
+        let mut firmware = Firmware::new(SharedSim::new(SimTarget::new()));
+        firmware.set_round_trip(nanoseconds);
+        let mut target = attach(CmsisDap::new(firmware).unwrap(), 36_000_000);
+        round_trip(&mut target);
+        check_wire(&mut target);
+    }
+}
+
 #[test]
 fn memory_reads_back_when_the_target_makes_the_probe_wait() {
     let mut target = attach(open(&SharedSim::new(SimTarget::new())), 9_000_000);

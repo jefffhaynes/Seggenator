@@ -63,7 +63,8 @@ class PlainTap final : public Tap {
   std::optional<std::uint32_t> idcode_;
 };
 
-/// An Arm JTAG debug port (JTAG-DP) with one access port that reaches a small memory.
+/// An Arm JTAG debug port (JTAG-DP) with one access port that reaches a small memory. Its
+/// instruction register has 4 bits or 8.
 ///
 /// Each scan of DPACC or APACC answers with the result of the read before it, or with WAIT, in
 /// which case the access that came with the scan is dropped.
@@ -71,12 +72,12 @@ class DebugPortTap final : public Tap {
  public:
   static constexpr std::uint32_t kIdcodeValue = 0x4BA0'0477;
 
-  DebugPortTap() : Tap{4} {}
+  explicit DebugPortTap(unsigned instruction_length = 4) : Tap{instruction_length} {}
 
   /// Answers the next `scans` accesses with WAIT.
   void wait_for(unsigned scans) { waits_ = scans; }
 
-  [[nodiscard]] std::uint64_t reset_instruction() const override { return kIdcode; }
+  [[nodiscard]] std::uint64_t reset_instruction() const override { return named(kIdcode); }
   Contents capture(std::uint64_t instruction) override;
   void update(std::uint64_t instruction, std::uint64_t bits) override;
 
@@ -88,11 +89,16 @@ class DebugPortTap final : public Tap {
   std::vector<std::uint32_t> aborts;
 
  private:
-  static constexpr std::uint64_t kAbort = 0b1000;
-  static constexpr std::uint64_t kDebugPort = 0b1010;
-  static constexpr std::uint64_t kAccessPort = 0b1011;
-  static constexpr std::uint64_t kIdcode = 0b1110;
+  // With an instruction register of 8 bits. A shorter one takes the lower halves.
+  static constexpr std::uint64_t kAbort = 0b1111'1000;
+  static constexpr std::uint64_t kDebugPort = 0b1111'1010;
+  static constexpr std::uint64_t kAccessPort = 0b1111'1011;
+  static constexpr std::uint64_t kIdcode = 0b1111'1110;
 
+  /// What `instruction` is in this device's register.
+  [[nodiscard]] std::uint64_t named(std::uint64_t instruction) const {
+    return instruction & bypass();
+  }
   [[nodiscard]] std::uint32_t read(bool access_port, unsigned address);
   void write(bool access_port, unsigned address, std::uint32_t value);
 

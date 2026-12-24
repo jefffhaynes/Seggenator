@@ -198,6 +198,8 @@ void FlashModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t 
 
 void FlashModel::start_erasure(std::uint64_t now) {
   constexpr std::uint64_t kMilliseconds = 16;
+  // The datasheet has no time for the option bytes, so the firmware has to cope with a long one.
+  constexpr std::uint64_t kOptionMilliseconds = 200;
   if ((control_ & kEraseOptions) != 0) {
     if ((control_ & kOptionsUnlocked) == 0) {
       throw Failure{"the option bytes were erased while locked"};
@@ -207,7 +209,7 @@ void FlashModel::start_erasure(std::uint64_t now) {
     if (!powered()) {
       throw PowerCut{};
     }
-    begin(now, kMilliseconds);
+    begin(now, kOptionMilliseconds);
     return;
   }
   const bool sector = (control_ & kEraseSector) != 0;

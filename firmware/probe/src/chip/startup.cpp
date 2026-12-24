@@ -48,7 +48,7 @@ void dcd_int_handler_fast();
 ///
 /// - 0xBC0 (corecfgr) = 0x1F: instruction prefetch and branch prediction on
 /// - 0x804 (intsyscr) = 0x3: the hardware saves the caller-saved registers on interrupt entry
-///   and restores them on `mret`, and interrupts may nest
+///   and restores them on `mret`. Interrupts don't nest: that would take bits 3:2, too
 /// - mtvec: the vector table, holding addresses rather than instructions (mode 3)
 /// - mstatus = 0x1880: the `mret` below stays in machine mode and turns interrupts on
 [[gnu::naked, gnu::used, gnu::section(".text.prepare_core")]] void prepare_core() {
@@ -143,13 +143,15 @@ class Gate {
   [[gnu::interrupt]] static void enter() { InterruptTable::kEntries[kEntry].handle(); }
 };
 
-/// One handler per interrupt number, for numbers 1 to 103: `image_entry` takes the place of
-/// number 0.
+/// One handler per interrupt number, for numbers 2 to 103. `image_entry` takes the place of number
+/// 0. The chip has no number 1, and the linker script puts the image's length there.
 class VectorTable {
  public:
   consteval VectorTable() {
     handlers_.fill(unexpected_interrupt_entry);
-    set(kHardFault, exception_entry);
+    for (const std::size_t number : {kHardFault, kMachineCall, kUserCall, kBreakpoint}) {
+      set(number, exception_entry);
+    }
     set(kUsbHighSpeed, dcd_int_handler_fast);
     [this]<std::size_t... kEntry>(std::index_sequence<kEntry...>) {
       (set(InterruptTable::kEntries[kEntry].interrupt.number(), Gate<kEntry>::enter), ...);
@@ -158,11 +160,18 @@ class VectorTable {
 
  private:
   static constexpr std::size_t kHardFault = 3;
+  // Instructions that nothing in the firmware should run.
+  static constexpr std::size_t kMachineCall = 5;
+  static constexpr std::size_t kUserCall = 8;
+  static constexpr std::size_t kBreakpoint = 9;
   static constexpr std::size_t kUsbHighSpeed = 85;
 
-  consteval void set(std::size_t number, Handler handler) { handlers_[number - 1] = handler; }
+  static constexpr std::size_t kFirst = 2;
+  static constexpr std::size_t kLast = 103;
 
-  std::array<Handler, 103> handlers_{};
+  consteval void set(std::size_t number, Handler handler) { handlers_[number - kFirst] = handler; }
+
+  std::array<Handler, kLast - kFirst + 1> handlers_{};
 };
 
 [[gnu::used, gnu::section(".vectors.table")]] constexpr VectorTable kVectors;

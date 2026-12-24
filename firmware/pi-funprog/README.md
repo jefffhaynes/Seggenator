@@ -39,6 +39,7 @@ has the order to bring up a new board in, starting with this.
 
 ```sh
 sudo apt install build-essential git libusb-1.0-0-dev libudev-dev
+sudo apt install cmake ninja-build    # only to build the firmware images here, too
 cd firmware/pi-funprog
 make
 ```
@@ -70,6 +71,10 @@ stops `pi-funprog` afterwards. This writes the bootloader at the start of flash 
 it, and the probe should enumerate as `1209:0001` "probe-hs CMSIS-DAP" (`lsusb`). From then on the application can be
 updated over USB with `dfu-util`, without the Pi.
 
+**This is for a new board.** After the first update over USB, the same command no longer works: the bootloader has
+write-protected itself, and it takes an application that didn't come over USB for a damaged one. The
+[firmware README](../probe/README.md#the-bootloader) says what to do then.
+
 To check what's in flash afterwards:
 
 ```sh
@@ -87,7 +92,8 @@ somewhere around 100 kHz; both images together (about 63 KiB) should take well u
   `PI_FUNPROG_ARGS="--half-period-ns 5000"`.
 - `cannot open /dev/gpiochip0: Permission denied`: add your user to the `gpio` group and log in again.
 - `cannot claim GPIO line`: something else holds that pin; pick others with `--swdio`/`--swclk`.
-- Read protection enabled (`-i` reports it): `./flash.sh -p` removes it, which erases the flash.
+- Read protection enabled (`-i` reports it): `./flash.sh -p` removes it, which erases the flash, bootloader included.
+  Write both images again afterwards.
 - `pi-funprog` on its own (`./pi-funprog --help`) prints its pseudo-terminal and stays up for repeated `minichlink`
   runs.
 

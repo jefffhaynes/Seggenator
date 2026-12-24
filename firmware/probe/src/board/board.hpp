@@ -10,29 +10,23 @@ class Board {
  public:
   /// Pins 0 to 7 of port A while no debug session runs. U4 and U5 drive the SWD nets from the
   /// target's side then, so all three pins are inputs.
-  static constexpr chip::PinBank kPortALowIdle{{
-      chip::PinMode::Analog,    // not bonded
-      chip::PinMode::Analog,    // kTargetSupplySenseTwin
-      chip::PinMode::Analog,    // not bonded
-      chip::PinMode::Analog,    // not bonded
-      chip::PinMode::Analog,    // kTargetSupplySense
-      chip::PinMode::PullDown,  // kSwdClock
-      chip::PinMode::PullUp,    // kSwdDataIn
-      chip::PinMode::PullUp,    // kSwdDataOut
-  }};
+  static constexpr chip::PinBank kPortALowIdle =
+      chip::PinBank::around(kSwdClock)
+          .with(kTargetSupplySenseTwin, chip::PinMode::Analog)
+          .with(kTargetSupplySense, chip::PinMode::Analog)
+          .with(kSwdClock, chip::PinMode::PullDown)
+          .with(kSwdDataIn, chip::PinMode::PullUp)
+          .with(kSwdDataOut, chip::PinMode::PullUp);
 
   /// Pins 8 to 15 of port B outside JTAG: the three control outputs, and the JTAG pins as
   /// inputs because U4 and U6 may be driving their nets.
-  static constexpr chip::PinBank kPortBHighIdle{{
-      chip::PinMode::Analog,    // not bonded
-      chip::PinMode::Analog,    // not bonded
-      chip::PinMode::Output,    // kTargetEnable
-      chip::PinMode::Output,    // kDataOut
-      chip::PinMode::Output,    // kTargetPower
-      chip::PinMode::Floating,  // kJtagClock
-      chip::PinMode::PullUp,    // kJtagDataIn
-      chip::PinMode::Floating,  // kJtagDataOut
-  }};
+  static constexpr chip::PinBank kPortBHighIdle = chip::PinBank::around(kTargetEnable)
+                                                      .with(kTargetEnable, chip::PinMode::Output)
+                                                      .with(kDataOut, chip::PinMode::Output)
+                                                      .with(kTargetPower, chip::PinMode::Output)
+                                                      .with(kJtagClock, chip::PinMode::Floating)
+                                                      .with(kJtagDataIn, chip::PinMode::PullUp)
+                                                      .with(kJtagDataOut, chip::PinMode::Floating);
 
   /// Puts every pin in its safe state: the probe drives nothing on the target, target power is
   /// off, and the target's reset is released. The board's pull resistors hold the same levels
@@ -51,12 +45,16 @@ class TargetDrive {
   TargetDrive& operator=(const TargetDrive&) = delete;
 };
 
-/// The target's nRESET line.
+/// The target's nRESET line. The probe lets go of it when this goes.
 class TargetReset {
  public:
-  static void set_asserted(bool asserted);
-  /// Whether the probe is pulling the line low.
-  [[nodiscard]] static bool asserted();
+  TargetReset() = default;
+  ~TargetReset() { set_asserted(false); }
+  TargetReset(const TargetReset&) = delete;
+  TargetReset& operator=(const TargetReset&) = delete;
+
+  /// Pulls the line low, or lets go of it.
+  void set_asserted(bool asserted);
 };
 
 /// The BOOT button.
@@ -67,11 +65,15 @@ class BootButton {
   [[nodiscard]] static bool held();
 };
 
-/// The blue status LED.
+/// The blue status LED. It goes out when this goes.
 class StatusLed {
  public:
-  /// Needs `Board::start`.
-  static void turn_on() { kStatusLed.set_high(); }
+  StatusLed() = default;
+  ~StatusLed() { set(false); }
+  StatusLed(const StatusLed&) = delete;
+  StatusLed& operator=(const StatusLed&) = delete;
+
+  void set(bool on) { kStatusLed.set(on); }
 };
 
 }  // namespace dseg::board

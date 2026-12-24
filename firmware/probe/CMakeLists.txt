@@ -37,6 +37,7 @@ add_library(firmware STATIC
   src/chip/flash.cpp
   src/chip/flash_controller.cpp
   src/chip/gpio.cpp
+  src/chip/interval_timer.cpp
   src/chip/peripheral.cpp
   src/chip/pin_remap.cpp
   src/chip/receive_ring.cpp
@@ -54,6 +55,7 @@ add_library(firmware STATIC
   src/debug/swd.cpp
   src/debug/trace.cpp
   src/debug/trace_commands.cpp
+  src/debug/wire_spi.cpp
   src/usb/dap_interface.cpp
   src/usb/descriptors.cpp
   src/usb/device.cpp

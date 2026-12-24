@@ -21,25 +21,40 @@ constexpr std::uint32_t kSignature = 0x1D3A'6E01;
 /// The first word of a page that says only that the application is being replaced.
 constexpr std::uint32_t kReplacing = 0x1D3A'6E00;
 
-/// The words that tell an application from anything else: the first instruction, and the address
-/// of the handler for exceptions, which the core looks up in the table behind it.
+/// The first words of an image: the first instruction, the image's length, and the table in which
+/// the core looks up its handlers.
 class Beginning {
  public:
-  static constexpr std::uint32_t kHandlerOffset = 3 * 4;
+  /// What is in flash at the application's place.
+  Beginning()
+      : instruction_{Flash::word(Image::kStart)},
+        length_{Flash::word(Image::kStart + 4)},
+        exception_handler_{Flash::word(Image::kStart + 12)} {}
 
-  constexpr Beginning(std::uint32_t instruction, std::uint32_t handler)
-      : instruction_{instruction}, handler_{handler} {}
-
-  [[nodiscard]] constexpr bool is_application() const {
-    constexpr std::uint32_t kOpcode = 0x7F;
-    constexpr std::uint32_t kJump = 0x6F;
-    return (instruction_ & kOpcode) == kJump && handler_ >= Handoff::kApplicationStart &&
-           handler_ < Handoff::kApplicationEnd;
+  explicit Beginning(Image::PageData first_page) {
+    core::ByteReader words{first_page};
+    instruction_ = words.u32();
+    length_ = words.u32();
+    // The handler for number 2, the non-maskable interrupt. The exceptions' is number 3.
+    static_cast<void>(words.u32());
+    exception_handler_ = words.u32();
   }
 
+  /// Whether an application begins like this, and not text, say, or another program.
+  [[nodiscard]] bool is_application() const {
+    constexpr std::uint32_t kOpcode = 0x7F;
+    constexpr std::uint32_t kJump = 0x6F;
+    return (instruction_ & kOpcode) == kJump && length_ != 0 &&
+           exception_handler_ >= Handoff::kApplicationStart &&
+           exception_handler_ < Handoff::kApplicationEnd;
+  }
+
+  [[nodiscard]] std::uint32_t length() const { return length_; }
+
  private:
-  std::uint32_t instruction_;
-  std::uint32_t handler_;
+  std::uint32_t instruction_ = 0;
+  std::uint32_t length_ = 0;
+  std::uint32_t exception_handler_ = 0;
 };
 
 /// The page that holds the record, to be programmed.
@@ -74,8 +89,7 @@ class RecordPage {
 
 Image::State Image::state() {
   if (RecordPage::blank()) {
-    const Beginning beginning{Flash::word(kStart), Flash::word(kStart + Beginning::kHandlerOffset)};
-    return beginning.is_application() ? State::Good : State::Missing;
+    return Beginning{}.is_application() ? State::Good : State::Missing;
   }
   const std::uint32_t length = Flash::word(Handoff::kImageRecord + 4);
   if (Flash::word(Handoff::kImageRecord) != kSignature || length == 0 || length > kLargest ||
@@ -89,10 +103,12 @@ Image::State Image::state() {
   return checksum.value() == Flash::word(Handoff::kImageRecord + 8) ? State::Good : State::Damaged;
 }
 
-bool Image::belongs_here(PageData first_page) {
-  core::ByteReader instruction{first_page};
-  core::ByteReader handler{first_page.subspan(Beginning::kHandlerOffset)};
-  return Beginning{instruction.u32(), handler.u32()}.is_application();
+std::optional<std::uint32_t> Image::stated_length(PageData first_page) {
+  const Beginning beginning{first_page};
+  if (!beginning.is_application()) {
+    return std::nullopt;
+  }
+  return beginning.length();
 }
 
 Flash::Result Image::discard() {

@@ -1,5 +1,7 @@
 #include "debug/session.hpp"
 
+#include <algorithm>
+
 #include "chip/time.hpp"
 #include "chip/watchdog.hpp"
 
@@ -8,9 +10,20 @@ namespace dseg::debug {
 using chip::Deadline;
 using chip::Watchdog;
 
+Wire Cable::wire() const { return user_ == nullptr ? Wire::None : user_->wire(); }
+
+Session::~Session() {
+  if (set_reset(false)) {
+    cable_.user_ = nullptr;
+  }
+}
+
 void Session::connect(Wire wire) {
   // The old session has to be over before the new one takes the same lines.
-  wire_.emplace<std::monostate>();
+  if (cable_.user_ != nullptr) {
+    cable_.user_->wire_.emplace<std::monostate>();
+  }
+  cable_.user_ = wire == Wire::None ? nullptr : this;
   switch (wire) {
     case Wire::None:
       break;
@@ -21,6 +34,21 @@ void Session::connect(Wire wire) {
       wire_.emplace<Jtag>(chain_, swd_options_.idle_cycles, hz_);
       break;
   }
+}
+
+void Session::disconnect() {
+  if (!cable_.used_by_other_than(*this)) {
+    connect(Wire::None);
+    cable_.reset_.set_asserted(false);
+  }
+}
+
+bool Session::set_reset(bool asserted) {
+  if (cable_.used_by_other_than(*this)) {
+    return false;
+  }
+  cable_.reset_.set_asserted(asserted);
+  return true;
 }
 
 Wire Session::wire() const {
@@ -77,26 +105,52 @@ bool Session::select(std::size_t device) {
   return jtag == nullptr || jtag->select(device);
 }
 
-bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
-  Watchdog::feed();
-  if (const auto* const swd = std::get_if<Swd>(&wire_)) {
-    swd->send(bits, count);
-    return true;
+PinSet Session::set_pins(PinSet levels, PinSet chosen) {
+  constexpr PinSet kReset{PinSet::kReset};
+  if (cable_.used_by_other_than(*this)) {
+    return PinSet{0};
+  }
+  if (chosen.has(PinSet::kReset)) {
+    cable_.reset_.set_asserted(!levels.has(PinSet::kReset));
+  }
+  if (auto* const swd = std::get_if<Swd>(&wire_)) {
+    swd->set_pins(levels, chosen);
+    return chosen.both(kReset.either(Swd::kPins));
   }
   if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
-    jtag->send(bits, count);
-    return true;
+    jtag->set_pins(levels, chosen);
+    return chosen.both(kReset.either(Jtag::kPins));
   }
-  return false;
+  return chosen.both(kReset);
 }
 
-bool Session::receive(std::span<std::uint8_t> bits, std::size_t count) {
-  const auto* const swd = std::get_if<Swd>(&wire_);
+bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
+  // At the slowest clock a long sequence takes longer than the watchdog waits, so it goes out in
+  // pieces of a quarter of a second at most.
+  constexpr std::size_t kPiece = 256;
+  while (count > 0) {
+    const std::size_t piece = std::min(count, kPiece);
+    Watchdog::feed();
+    if (auto* const swd = std::get_if<Swd>(&wire_)) {
+      swd->send(bits, piece);
+    } else if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+      jtag->send(bits, piece);
+    } else {
+      return false;
+    }
+    bits = bits.subspan(Swd::bytes_for(piece));
+    count -= piece;
+  }
+  return true;
+}
+
+bool Session::receive(std::span<std::uint8_t> bits, std::size_t count, Swd::NextDriver next) {
+  auto* const swd = std::get_if<Swd>(&wire_);
   if (swd == nullptr) {
     return false;
   }
   Watchdog::feed();
-  swd->receive(bits, count);
+  swd->receive(bits, count, next);
   return true;
 }
 
@@ -123,7 +177,7 @@ Answer Session::access_once(Request request, std::uint32_t data) {
   // An access takes up to 0.3 s at the slowest clock with the most idle cycles, and a batch has
   // hundreds, so each one feeds the watchdog.
   Watchdog::feed();
-  if (const auto* const swd = std::get_if<Swd>(&wire_)) {
+  if (auto* const swd = std::get_if<Swd>(&wire_)) {
     return swd->access(request, data);
   }
   if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
@@ -174,12 +228,8 @@ bool Batch::run(const Operation& operation) {
 }
 
 Batch::Result Batch::finish() {
-  if (ack_ == Ack::Ok) {
-    if (read_posted_) {
-      collect_posted_read();
-    } else if (write_unchecked_) {
-      check(session_.access(Request::read_buffer()).ack);
-    }
+  if (ack_ == Ack::Ok && collect_posted_read() && write_unchecked_) {
+    ack_ = session_.access(Request::read_buffer()).ack;
   }
   return {.completed = completed_, .ack = ack_};
 }

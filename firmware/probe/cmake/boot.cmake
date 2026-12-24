@@ -2,7 +2,6 @@
 
 # Its own copy of TinyUSB, because the library is configured when it is compiled and the
 # bootloader offers other USB functions than the application.
-FetchContent_MakeAvailable(tinyusb)
 add_library(tinyusb-boot STATIC
   ${tinyusb_SOURCE_DIR}/src/tusb.c
   ${tinyusb_SOURCE_DIR}/src/common/tusb_fifo.c
@@ -15,11 +14,11 @@ target_include_directories(tinyusb-boot SYSTEM PUBLIC
 add_library(boot STATIC
   src/boot/bootloader.cpp
   src/boot/descriptors.cpp
-  src/boot/device.cpp
   src/boot/image.cpp
   src/boot/launcher.cpp
   src/boot/tinyusb.cpp
   src/boot/updater.cpp
+  src/usb/stack.cpp
 )
 target_link_libraries(boot PUBLIC firmware tinyusb-boot PRIVATE strict_warnings)
 lint(boot)
@@ -39,8 +38,7 @@ endif()
 # What the simulator throws, such as a reset, has to get through the library's functions.
 target_compile_options(tinyusb-boot PRIVATE -fexceptions)
 
-# A program of its own, because the unit tests stand in for the application's USB stack and these
-# use the real one, on a simulated host.
+# A program of its own, because the unit tests have the application's USB side.
 add_executable(boot-tests
   tests/boot/dfu_host.cpp
   tests/boot/flash_test.cpp

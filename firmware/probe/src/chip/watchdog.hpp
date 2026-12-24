@@ -1,6 +1,6 @@
 #pragma once
 
-#include "chip/time.hpp"
+#include <chrono>
 
 namespace dseg::chip {
 
@@ -18,9 +18,6 @@ class Watchdog {
 
   static void start();
   static void feed();
-
-  /// Busy-waits for `time`, however long, and keeps the watchdog fed.
-  static void wait(std::chrono::microseconds time);
 };
 
 }  // namespace dseg::chip

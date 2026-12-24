@@ -24,7 +24,7 @@ This is J-Link's core market. The hardware covers all of it except VCOM receive 
 | Semihosting: target printf and file access through BKPT, used by on-target unit tests | Yes | Gap | The host would service BKPT 0xAB calls when the core halts. Until it does, resuming or stepping past one sets R0 to -1, so the firmware sees the call fail. |
 | Attach to a running board without resetting it, including low-power parts asleep | Yes | Partly | `session.open` attaches without halting by default, and the reset sense divider loads a target's reset pull-up by under 2 µA. Setting each family's debug-in-sleep bits isn't written. |
 | Targets from 1.2 V to 5 V | Yes | Partly | The translators cover 1.2 to 5.5 V. `session.open` takes an SWD clock; choosing it from VTREF, as the slower translator edges at 1.2 to 1.8 V need, is planned. |
-| Downloads near J-Link BASE's 1 MB/s for large images | Yes | Partly | Block transfers are written on the host and in the firmware, which estimates 1.1 to 1.6 MB/s for block reads at 18 to 36 MHz. Nothing is measured until boards arrive. |
+| Downloads near J-Link BASE's 1 MB/s for large images | Yes | Partly | Block transfers are written on the host and in the firmware. SWD at 18 MHz has room for 1.6 MB/s, and every pause between two words takes some of it. Nothing is measured until boards arrive. |
 
 ## Stuck or locked chips
 

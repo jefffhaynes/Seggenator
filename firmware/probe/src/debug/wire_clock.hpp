@@ -48,6 +48,11 @@ class WireClock {
   [[nodiscard]] constexpr bool fastest() const { return divider_ == chip::Spi::kFastest; }
   /// What to give `Cpu::spin` for half a period, less the time that the pin accesses take.
   [[nodiscard]] constexpr std::uint32_t half_period() const { return half_period_; }
+  /// The same for the half in front of reading a single bit. It is long enough for the target's
+  /// answer at any clock.
+  [[nodiscard]] constexpr std::uint32_t answer_time() const {
+    return std::max(half_period_, spins(kLongestAnswer));
+  }
 
   /// What to give `Cpu::spin` for at least this many core clock cycles.
   [[nodiscard]] static constexpr std::uint32_t spins(std::uint32_t cycles) {
@@ -57,6 +62,10 @@ class WireClock {
 
  private:
   static constexpr unsigned kMaxExponent = 8;
+  /// The longest that the target's data takes from the clock edge that calls for it to the
+  /// probe's input, in core clock cycles: 62 ns, through two translators, the cable and a slow
+  /// target.
+  static constexpr std::uint32_t kLongestAnswer = 9;
 
   std::uint32_t hz_;
   std::optional<chip::Spi::Divider> divider_;

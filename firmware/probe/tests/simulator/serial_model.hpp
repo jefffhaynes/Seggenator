@@ -1,8 +1,8 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 
+#include "simulator/clock_model.hpp"
 #include "simulator/dma_model.hpp"
 #include "simulator/memory_map.hpp"
 #include "simulator/register_block.hpp"
@@ -25,9 +25,12 @@ class PinRemapModel final : public RegisterBlock {
   std::uint32_t remap2_ = 0;
 };
 
-/// The chip's two serial ports, and what moves their bytes: DMA, and its interrupts.
+/// The chip's two serial ports, and what moves their bytes: DMA.
 class SerialModel {
  public:
+  /// `clocks` has to outlive this object.
+  explicit SerialModel(const ClockModel& clocks) : clocks_{clocks} {}
+
   [[nodiscard]] MemoryMap& memory() { return memory_; }
   [[nodiscard]] DmaModel& dma1() { return dma1_; }
   [[nodiscard]] DmaModel& dma2() { return dma2_; }
@@ -43,33 +46,24 @@ class SerialModel {
     port_.keep_target_side(before.port_);
   }
 
-  /// Turns interrupts on, 32 to a word.
-  void enable_interrupts(std::uint32_t word, std::uint32_t mask) { enabled_.at(word) |= mask; }
-  /// Whether any interrupt is on.
-  [[nodiscard]] bool interrupts_enabled() const {
-    return enabled_ != std::array<std::uint32_t, 4>{};
-  }
-
-  /// Whether an interrupt waits to be handled.
-  [[nodiscard]] bool interrupt_pending() const;
-  /// Handles the ones that wait as the chip would: by calling the firmware's handlers.
-  void handle_interrupts() const;
-
  private:
-  /// Whether the peripheral behind interrupt `number` asks for it, and the program has it on.
-  [[nodiscard]] bool pending(std::uint8_t number) const;
-
+  const ClockModel& clocks_;
   MemoryMap memory_;
   DmaModel dma1_{memory_};
   DmaModel dma2_{memory_};
   PinRemapModel remap_;
-  UartModel trace_{
-      dma1_,
-      {.data_address = 0x4001'3804, .bus_cycles = 2, .receive_channel = 5, .send_channel = {}}};
-  UartModel port_{
-      dma2_,
-      {.data_address = 0x4000'4C04, .bus_cycles = 4, .receive_channel = 3, .send_channel = 5}};
-  std::array<std::uint32_t, 4> enabled_{};
+  UartModel trace_{clocks_,
+                   dma1_,
+                   {.data_address = 0x4001'3804,
+                    .bus = ClockModel::Bus::Apb2,
+                    .receive_channel = 5,
+                    .send_channel = {}}};
+  UartModel port_{clocks_,
+                  dma2_,
+                  {.data_address = 0x4000'4C04,
+                   .bus = ClockModel::Bus::Apb1,
+                   .receive_channel = 3,
+                   .send_channel = 5}};
 };
 
 }  // namespace dseg::simulator

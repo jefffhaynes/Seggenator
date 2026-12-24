@@ -10,7 +10,11 @@
 namespace dseg::chip {
 
 /// The 96-bit number each chip is made with, as 24 hexadecimal digits: the probe's serial
-/// number.
+/// number. The manual promises that no two chips share the whole of it, and nothing about its
+/// parts.
+///
+/// It lies in flash that the chip reads at half of the core's clock, and at 60 MHz at most. Create
+/// this while the core runs at 120 MHz or less.
 class UniqueId {
  public:
   static constexpr std::size_t kDigits = 24;
