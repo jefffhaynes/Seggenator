@@ -145,12 +145,18 @@ the firmware does something the hardware would not forgive:
 - leaves the watchdog hungry
 - changes flash out of order, without erasing it first, at too high a clock, or while reading from it
 
+How fast everything runs follows from the registers that the firmware writes, not from what the firmware takes its clocks
+to be: a wrong setting of the PLL or of the USB PHY gives a serial port at a wrong rate, or a probe that doesn't
+connect. The target's answers arrive after a round trip that a test can set, and an SPI that samples them too early or
+too late reads noise. The start-up code can't run on a PC, so the build checks the vector table of each image instead
+(`cmake/check-image.cmake`).
+
 A model is only as right as our reading of the datasheet, so passing says nothing about analog behaviour or about
 mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is for those.
 
 | Tests | What they do |
 |---|---|
-| `tests/unit` | One class at a time, the whole firmware from its USB side, and 20,000 random packets, with the address and undefined-behaviour sanitizers on |
+| `tests/unit` | One class at a time, the whole firmware from its USB side, what Windows, a terminal and `dfu-util` ask it, and 20,000 random packets, with the address and undefined-behaviour sanitizers on |
 | `tests/boot` | The bootloader through resets, updates from a simulated USB host, and a power cut at every flash operation of an update |
 | `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash, with CMSIS-DAP and with dseg's own protocol. Over JTAG it scans chains and debugs a RISC-V chip |
 
