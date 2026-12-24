@@ -53,6 +53,9 @@ class Dap {
     Clock = 0x11,
     Sequence = 0x12,
     SwdConfigure = 0x13,
+    JtagSequence = 0x14,
+    JtagConfigure = 0x15,
+    JtagIdcode = 0x16,
     SwdSequence = 0x1D,
     QueueCommands = 0x7E,
     ExecuteCommands = 0x7F,
@@ -86,6 +89,9 @@ class Dap {
   void sequence(core::ByteReader& request, core::ByteWriter& response);
   void configure_swd(core::ByteReader& request, core::ByteWriter& response);
   void swd_sequence(core::ByteReader& request, core::ByteWriter& response);
+  void configure_jtag(core::ByteReader& request, core::ByteWriter& response);
+  void jtag_sequence(core::ByteReader& request, core::ByteWriter& response);
+  void jtag_idcode(core::ByteReader& request, core::ByteWriter& response);
   void execute_commands(core::ByteReader& request, core::ByteWriter& response);
   void set_sampling(core::ByteReader& request, core::ByteWriter& response);
   void start_report(core::ByteWriter& response) const;

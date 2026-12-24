@@ -24,7 +24,8 @@ using std::chrono::milliseconds;
 /// command, length and terminator. `DAP_ExecuteCommands` stops when less than this is left.
 constexpr std::size_t kLongestFixedAnswer = 1 + 1 + chip::UniqueId::kDigits + 1;
 
-/// One entry of `DAP_SWD_Sequence`: a number of clocks, and which side drives the data.
+/// The first byte of an entry of `DAP_SWD_Sequence` or `DAP_JTAG_Sequence`: a number of clocks,
+/// and what happens during them.
 class SequenceEntry {
  public:
   explicit constexpr SequenceEntry(std::uint8_t info) : info_{info} {}
@@ -34,6 +35,9 @@ class SequenceEntry {
     return count == 0 ? 64 : count;
   }
   [[nodiscard]] constexpr std::size_t bytes() const { return Swd::bytes_for(bits()); }
+  /// The level of TMS. In SWD this bit means nothing.
+  [[nodiscard]] constexpr bool mode_select() const { return (info_ & 0x40) != 0; }
+  /// The host wants to know what the target sends.
   [[nodiscard]] constexpr bool captures() const { return (info_ & 0x80) != 0; }
 
  private:
@@ -47,6 +51,7 @@ class PinSet {
 
   [[nodiscard]] constexpr bool clock() const { return (bits_ & 1U << 0) != 0; }
   [[nodiscard]] constexpr bool data() const { return (bits_ & 1U << 1) != 0; }
+  [[nodiscard]] constexpr bool jtag_data() const { return (bits_ & 1U << 2) != 0; }
   [[nodiscard]] constexpr bool jtag_reset() const { return (bits_ & 1U << 5) != 0; }
   [[nodiscard]] constexpr bool reset() const { return (bits_ & 1U << 7) != 0; }
 
@@ -145,6 +150,15 @@ bool Dap::dispatch(Command command, ByteReader& request, ByteWriter& response) {
     case Command::SwdSequence:
       swd_sequence(request, response);
       return true;
+    case Command::JtagSequence:
+      jtag_sequence(request, response);
+      return true;
+    case Command::JtagConfigure:
+      configure_jtag(request, response);
+      return true;
+    case Command::JtagIdcode:
+      jtag_idcode(request, response);
+      return true;
     case Command::QueueCommands:
     case Command::ExecuteCommands:
       if (executing_) {
@@ -181,6 +195,7 @@ void Dap::info(ByteReader& request, ByteWriter& response) const {
     PacketSize = 0xFF,
   };
   constexpr std::uint8_t kHasSwd = 1U << 0;
+  constexpr std::uint8_t kHasJtag = 1U << 1;
   constexpr std::uint8_t kHasAtomicCommands = 1U << 4;
 
   const auto put_text = [&response](std::string_view text) {
@@ -207,7 +222,7 @@ void Dap::info(ByteReader& request, ByteWriter& response) const {
       break;
     case Item::Capabilities:
       response.u8(1);
-      response.u8(kHasSwd | kHasAtomicCommands);
+      response.u8(kHasSwd | kHasJtag | kHasAtomicCommands);
       break;
     case Item::PacketCount:
       response.u8(1);
@@ -239,14 +254,27 @@ void Dap::host_status(ByteReader& request, ByteWriter& response) {
 void Dap::connect(ByteReader& request, ByteWriter& response) {
   constexpr std::uint8_t kDefault = 0;
   constexpr std::uint8_t kSwd = 1;
+  constexpr std::uint8_t kJtag = 2;
   constexpr std::uint8_t kFailed = 0;
   const std::uint8_t port = request.u8();
   if (!request.ok()) {
     return;
   }
-  const bool swd = port == kDefault || port == kSwd;
-  session_.connect(swd ? Wire::Swd : Wire::None);
-  response.u8(swd ? kSwd : kFailed);
+  switch (port) {
+    case kDefault:
+    case kSwd:
+      session_.connect(Wire::Swd);
+      response.u8(kSwd);
+      break;
+    case kJtag:
+      session_.connect(Wire::Jtag);
+      response.u8(kJtag);
+      break;
+    default:
+      session_.disconnect();
+      response.u8(kFailed);
+      break;
+  }
 }
 
 void Dap::disconnect(ByteWriter& response) {
@@ -261,9 +289,7 @@ void Dap::configure_transfers(ByteReader& request, ByteWriter& response) {
   if (!request.ok()) {
     return;
   }
-  SwdOptions options = session_.swd_options();
-  options.idle_cycles = idle_cycles;
-  session_.set_swd_options(options);
+  session_.set_idle_cycles(idle_cycles);
   RetryOptions retries = session_.retries();
   retries.wait = wait;
   retries.match = match;
@@ -272,7 +298,7 @@ void Dap::configure_transfers(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::transfer(ByteReader& request, ByteWriter& response) {
-  request.u8();  // The target's place in a JTAG chain; SWD has no chain.
+  const std::uint8_t device = request.u8();
   const std::uint8_t count = request.u8();
 
   // Look ahead: the whole request has to be there, and every value read has to fit in the
@@ -287,7 +313,7 @@ void Dap::transfer(ByteReader& request, ByteWriter& response) {
     }
   }
   const auto status = response.reserve(2);
-  if (!ahead.ok() || response.space() < 4 * reads) {
+  if (!ahead.ok() || response.space() < 4 * reads || !session_.select(device)) {
     request = ahead;
     status[0] = 0;
     status[1] = std::to_underlying(Status::Error);
@@ -311,7 +337,7 @@ void Dap::transfer(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::transfer_block(ByteReader& request, ByteWriter& response) {
-  request.u8();  // The target's place in a JTAG chain; SWD has no chain.
+  const std::uint8_t device = request.u8();
   const std::uint16_t count = request.u16();
   // Blocks are plain reads or writes: the bits that ask for matching do not apply.
   const Request access{Request{request.u8()}.wire_bits()};
@@ -322,7 +348,7 @@ void Dap::transfer_block(ByteReader& request, ByteWriter& response) {
   if (!request.ok()) {
     return;
   }
-  if (access.read() && response.space() < length) {
+  if ((access.read() && response.space() < length) || !session_.select(device)) {
     status.u16(0);
     put(status, Status::Error);
     return;
@@ -340,13 +366,14 @@ void Dap::transfer_block(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::write_abort(ByteReader& request, ByteWriter& response) {
-  request.u8();  // The target's place in a JTAG chain; SWD has no chain.
+  const std::uint8_t device = request.u8();
   const std::uint32_t value = request.u32();
   if (!request.ok()) {
     return;
   }
-  const Answer answer = session_.access(Request::write_abort(), value);
-  put(response, answer.ack == Ack::Ok ? Status::Ok : Status::Error);
+  const bool done =
+      session_.select(device) && session_.access(Request::write_abort(), value).ack == Ack::Ok;
+  put(response, done ? Status::Ok : Status::Error);
 }
 
 void Dap::delay(ByteReader& request, ByteWriter& response) {
@@ -378,12 +405,16 @@ void Dap::pins(ByteReader& request, ByteWriter& response) const {
   if (selected.reset()) {
     board::TargetReset::set_asserted(!levels.reset());
   }
-  if (session_.wire() == Wire::Swd) {
+  if (const Wire wire = session_.wire(); wire != Wire::None) {
+    const bool jtag = wire == Wire::Jtag;
     if (selected.clock()) {
-      board::kSwdClock.set(levels.clock());
+      (jtag ? board::kJtagClock : board::kSwdClock).set(levels.clock());
     }
     if (selected.data()) {
       board::kSwdDataOut.set(levels.data());
+    }
+    if (selected.jtag_data() && jtag) {
+      board::kJtagDataOut.set(levels.jtag_data());
     }
     if (selected.jtag_reset()) {
       board::kJtagReset.set(levels.jtag_reset());
@@ -454,6 +485,59 @@ void Dap::swd_sequence(ByteReader& request, ByteWriter& response) {
     if (!done) {
       return;
     }
+  }
+}
+
+void Dap::configure_jtag(ByteReader& request, ByteWriter& response) {
+  const std::uint8_t count = request.u8();
+  const auto instruction_lengths = request.bytes(count);
+  if (!request.ok()) {
+    return;
+  }
+  put(response, session_.set_jtag_chain(instruction_lengths) ? Status::Ok : Status::Error);
+}
+
+void Dap::jtag_sequence(ByteReader& request, ByteWriter& response) {
+  const std::uint8_t count = request.u8();
+
+  // Look ahead, so that a bad request is refused whole instead of being half sent.
+  ByteReader ahead{request};
+  std::size_t captured = 0;
+  for (unsigned index = 0; index < count; ++index) {
+    const SequenceEntry entry{ahead.u8()};
+    ahead.bytes(entry.bytes());
+    captured += entry.captures() ? entry.bytes() : 0;
+  }
+  if (!ahead.ok() || session_.wire() != Wire::Jtag || response.space() < 1 + captured) {
+    request = ahead;
+    put(response, Status::Error);
+    return;
+  }
+
+  const std::size_t start = response.size();
+  put(response, Status::Ok);
+  for (unsigned index = 0; index < count; ++index) {
+    const SequenceEntry entry{request.u8()};
+    const auto sent = request.bytes(entry.bytes());
+    const auto received = response.reserve(entry.captures() ? entry.bytes() : 0);
+    if (!session_.exchange(entry.mode_select(), sent, received, entry.bits())) {
+      request = ahead;
+      response.rewind(start);
+      put(response, Status::Error);
+      return;
+    }
+  }
+}
+
+void Dap::jtag_idcode(ByteReader& request, ByteWriter& response) {
+  const std::uint8_t device = request.u8();
+  if (!request.ok()) {
+    return;
+  }
+  const auto idcode = session_.select(device) ? session_.read_idcode() : std::nullopt;
+  put(response, idcode ? Status::Ok : Status::Error);
+  if (idcode) {
+    response.u32(*idcode);
   }
 }
 

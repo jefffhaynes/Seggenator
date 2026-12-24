@@ -243,7 +243,7 @@ TEST_CASE("data that arrives late needs the late sampling point") {
     RunningProbe probe{&target};
     probe.model.set_round_trip(kLongRoundTrip);
     const SwdOptions options;
-    Swd swd{options, Swd::kMaxHz};
+    Swd swd{options, Swd::kSource.max_hz};
     swd.set_sampling(sampling);
     const auto answer = swd.access(kReadIdcode, 0);
     return answer.ack == Ack::Ok && answer.value == 0x0BB1'1477;
@@ -257,10 +257,26 @@ TEST_CASE("an SPI that stops answering costs one access, not the probe") {
   RunningProbe probe{&target};
   const SwdOptions options;
   const Swd swd{options, 4'000'000};
-  probe.model.break_spi();
+  probe.model.break_spi(simulator::SpiModel::Cure::None);
   CHECK(swd.access(kReadIdcode, 0).ack == Ack::NoResponse);
   constexpr std::uint64_t kMillisecond = chip::ClockTree::kHclkHz / 1'000;
   CHECK(probe.model.longest_masked() < 2 * kMillisecond);
+}
+
+TEST_CASE("an SPI that a reset puts right works in the next access") {
+  // A dead SPI makes no clocks, so the second access is the first that the target hears of.
+  ScriptedTarget target{
+      "........"
+      "."
+      "100" +
+      Script::word(0x0BB1'1477) + "."};
+  RunningProbe probe{&target};
+  const SwdOptions options;
+  const Swd swd{options, 4'000'000};
+  probe.model.break_spi(simulator::SpiModel::Cure::Reset);
+  CHECK(swd.access(kReadIdcode, 0).ack == Ack::NoResponse);
+  REQUIRE(target.seen().empty());
+  CHECK(swd.access(kReadIdcode, 0).value == 0x0BB1'1477);
 }
 
 TEST_CASE("interrupts are never masked for long") {
@@ -284,7 +300,9 @@ TEST_CASE("the session lets go of the target when it ends") {
   {
     const Swd swd{options, 4'000'000};
     CHECK(probe.model.drives_target());
+    CHECK(probe.model.spi_enabled());
   }
   CHECK_FALSE(probe.model.drives_target());
+  CHECK_FALSE(probe.model.spi_enabled());
   CHECK(probe.model.target_clocks() == 0);
 }

@@ -8,16 +8,19 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <variant>
 
 #include "core/byte_io.hpp"
+#include "debug/jtag.hpp"
+#include "debug/jtag_chain.hpp"
 #include "debug/swd.hpp"
 #include "debug/transfer.hpp"
 
 namespace dseg::debug {
 
-enum class Wire : std::uint8_t { None, Swd };
+enum class Wire : std::uint8_t { None, Swd, Jtag };
 
 /// What to do about answers that say "not yet".
 struct RetryOptions {
@@ -51,31 +54,51 @@ class Session {
   /// The options of this session and the ones after it.
   [[nodiscard]] const SwdOptions& swd_options() const { return swd_options_; }
   void set_swd_options(const SwdOptions& options);
+  /// Clocks after each access, on either wire.
+  void set_idle_cycles(std::uint8_t cycles);
   [[nodiscard]] const RetryOptions& retries() const { return retries_; }
   void set_retries(const RetryOptions& retries) { retries_ = retries; }
 
-  /// Clocks raw bits, lowest first. False if there is no SWD session to do it on.
+  /// Describes the scan chain to this session and the ones after it, and picks device 0. False,
+  /// and no change, if there can be no such chain.
+  [[nodiscard]] bool set_jtag_chain(std::span<const std::uint8_t> instruction_lengths);
+  /// Picks the device on the scan chain that the next batch of accesses goes to. In SWD, where
+  /// there is only one, any will do. False if the chain has no such device. See `Jtag::select`.
+  [[nodiscard]] bool select(std::size_t device);
+
+  /// Sends raw bits on SWDIO or TMS, lowest first. False if there is no session.
   [[nodiscard]] bool send(std::span<const std::uint8_t> bits, std::size_t count);
+  /// Receives raw bits on SWDIO, lowest first. False if there is no SWD session.
   [[nodiscard]] bool receive(std::span<std::uint8_t> bits, std::size_t count);
+  /// See `Jtag::exchange`. False if there is no JTAG session, too.
+  [[nodiscard]] bool exchange(bool tms, std::span<const std::uint8_t> tdi,
+                              std::span<std::uint8_t> tdo, std::size_t count);
+  /// See `Jtag::read_idcode`. Nothing if there is no JTAG session, either.
+  [[nodiscard]] std::optional<std::uint32_t> read_idcode();
 
   /// One access, repeated while the target answers WAIT. If it is a posted read, the value
   /// belongs to the posted read before it.
   [[nodiscard]] Answer access(Request request, std::uint32_t data = 0);
+  /// Whether this is a read whose value only comes with the next access.
+  [[nodiscard]] bool posts(Request request) const {
+    return request.read() && (request.access_port() || wire() == Wire::Jtag);
+  }
 
  private:
-  [[nodiscard]] Answer access_once(Request request, std::uint32_t data) const;
+  [[nodiscard]] Answer access_once(Request request, std::uint32_t data);
 
   std::uint32_t hz_ = 4'000'000;
   SwdOptions swd_options_;
   RetryOptions retries_;
-  std::variant<std::monostate, Swd> wire_;
+  JtagChain chain_;
+  std::variant<std::monostate, Swd, Jtag> wire_;
 };
 
 /// Runs operations in order, and hides from the host that reads are posted: every read returns
 /// the value of the register it names.
 ///
-/// Give it each operation in turn, then call `finish`, which collects the last posted read, or
-/// makes sure that the last write went through.
+/// After `Session::select`, give it each operation in turn, then call `finish`, which collects
+/// the last posted read, or makes sure that the last write went through.
 class Batch {
  public:
   struct Result {

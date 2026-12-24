@@ -11,15 +11,18 @@ namespace dseg::simulator {
 /// watchdog, as `main` does.
 class RunningProbe {
  public:
-  explicit RunningProbe(SwdTarget* target = nullptr) : model{target}, installed_{model} {
+  explicit RunningProbe(SwdTarget* target = nullptr) : model{target}, installed_{model} { start(); }
+  explicit RunningProbe(JtagTarget* target) : model{target}, installed_{model} { start(); }
+
+  ProbeModel model;
+
+ private:
+  static void start() {
     board::Board::start();
     chip::CycleClock::start();
     chip::Watchdog::start();
   }
 
-  ProbeModel model;
-
- private:
   platform::InstalledMachine installed_;
 };
 

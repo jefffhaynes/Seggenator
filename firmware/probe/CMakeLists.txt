@@ -35,6 +35,7 @@ add_library(firmware STATIC
   src/chip/time.cpp
   src/chip/watchdog.cpp
   src/debug/dap.cpp
+  src/debug/jtag.cpp
   src/debug/session.cpp
   src/debug/swd.cpp
   src/usb/dap_interface.cpp

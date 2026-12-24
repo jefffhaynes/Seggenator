@@ -7,23 +7,30 @@
 #include <random>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "simulator/running_probe.hpp"
+#include "simulator/tap_chain.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
 using debug::Dap;
+using simulator::DebugPortTap;
+using simulator::PlainTap;
 using simulator::RunningProbe;
+using simulator::TapChain;
 
 namespace {
 
 using Bytes = std::vector<std::uint8_t>;
 
-/// A probe with no target on its cable, and its CMSIS-DAP side.
+/// A probe with nothing or a scan chain on its cable, and its CMSIS-DAP side.
 class Bench {
  public:
+  explicit Bench(TapChain* chain = nullptr) : probe{chain} {}
+
   Bytes send(const Bytes& request) {
     std::array<std::uint8_t, Dap::kPacketSize> response{};
     last = dap.handle(request, response);
@@ -61,6 +68,9 @@ class Packet {
 };
 
 const Bytes kConnectSwd{0x02, 0x01};
+const Bytes kConnectJtag{0x02, 0x02};
+/// `DAP_SWJ_Sequence`: from anywhere to Run-Test/Idle.
+const Bytes kResetTaps{0x12, 0x06, 0b01'1111};
 const Bytes kUnderstoodNothing{0xFF};
 
 }  // namespace
@@ -71,7 +81,7 @@ TEST_CASE("the probe introduces itself") {
   CHECK(bench.send({0x00, 0x02}) == Packet::text_answer("probe-hs CMSIS-DAP"));
   CHECK(bench.send({0x00, 0x03}) == Packet::text_answer("0123456789ABCDEF01234567"));
   CHECK(bench.send({0x00, 0x04}) == Packet::text_answer("2.1.1"));
-  CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x11});
+  CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x13});
   CHECK(bench.send({0x00, 0xFE}) == Bytes{0x00, 0x01, 0x04});
   CHECK(bench.send({0x00, 0xFF}) == Bytes{0x00, 0x02, 0x00, 0x02});
   CHECK(bench.send({0x00, 0x77}) == Bytes{0x00, 0x00});
@@ -88,7 +98,7 @@ TEST_CASE("connecting drives the target and disconnecting lets go") {
 TEST_CASE("a port the probe does not have fails to connect and ends the session") {
   Bench bench;
   bench.send(kConnectSwd);
-  CHECK(bench.send({0x02, 0x02}) == Bytes{0x02, 0x00});
+  CHECK(bench.send({0x02, 0x03}) == Bytes{0x02, 0x00});
   CHECK_FALSE(bench.probe.model.drives_target());
 }
 
@@ -174,6 +184,163 @@ TEST_CASE("the pins follow the host, and reset is open-drain with 0 meaning pull
   CHECK((bench.send({0x10, 0x01, 0x03, 0, 0, 0, 0})[1] & 0x03) == 0x01);
 }
 
+TEST_CASE("the pins are JTAG's in a JTAG session") {
+  Bench bench;
+  CHECK(bench.send(kConnectJtag) == Bytes{0x02, 0x02});
+  constexpr std::uint8_t kClock = 0x01;
+  constexpr std::uint8_t kModeSelect = 0x02;
+  constexpr std::uint8_t kDataOut = 0x04;
+  constexpr std::uint8_t kReset = 0x20;
+  constexpr std::uint8_t kAll = kClock | kModeSelect | kDataOut | kReset;
+  for (const std::uint8_t levels : {kClock, kModeSelect, kDataOut, kReset, kAll, std::uint8_t{0}}) {
+    CAPTURE(levels);
+    CHECK((bench.send({0x10, levels, kAll, 0, 0, 0, 0})[1] & kAll) == levels);
+  }
+}
+
+TEST_CASE("transfers reach the device they name on the scan chain") {
+  PlainTap other{5, 0x1234'5677};
+  DebugPortTap arm;
+  arm.memory = {{0x100, 0x1111'1111}, {0x104, 0x2222'2222}, {0x108, 0x3333'3333}};
+  TapChain chain{other, arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  CHECK(bench.send({0x15, 0x02, 0x05, 0x04}) == Bytes{0x15, 0x00});
+  CHECK(bench.send(kResetTaps) == Bytes{0x12, 0x00});
+
+  // Write TAR, read the data register twice, write SELECT and read it back.
+  CHECK(bench.send(
+            {0x05, 0x01, 0x05, 0x05, 0x00, 0x01, 0, 0, 0x0F, 0x0F, 0x08, 0xF0, 0, 0, 0, 0x0A}) ==
+        Bytes{0x05, 0x05, 0x01, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0xF0, 0, 0, 0});
+  CHECK(arm.select == 0xF0);
+  // A block carries on where that stopped, with the target busy at first.
+  arm.wait_for(3);
+  CHECK(bench.send({0x06, 0x01, 0x01, 0x00, 0x0F}) ==
+        Bytes{0x06, 0x01, 0x00, 0x01, 0x33, 0x33, 0x33, 0x33});
+  CHECK(bench.send({0x06, 0x01, 0x02, 0x00, 0x0D, 1, 0, 0, 0, 2, 0, 0, 0}) ==
+        Bytes{0x06, 0x02, 0x00, 0x01});
+  CHECK(arm.memory.at(0x10C) == 1);
+  CHECK(arm.memory.at(0x110) == 2);
+  CHECK(bench.send({0x08, 0x01, 0x1E, 0, 0, 0}) == Bytes{0x08, 0x00});
+  CHECK(arm.aborts == std::vector<std::uint32_t>{0x1E});
+}
+
+TEST_CASE("a read over JTAG can wait for a value") {
+  DebugPortTap arm;
+  arm.memory = {{0, 1}, {4, 2}, {8, 0x13}};
+  TapChain chain{arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  bench.send(kResetTaps);
+  // Eight repeats, a mask of 0xF, and the value 3.
+  bench.send({0x04, 0x00, 0x00, 0x00, 0x08, 0x00});
+  CHECK(bench.send({0x05, 0x00, 0x02, 0x20, 0x0F, 0, 0, 0, 0x1F, 3, 0, 0, 0}) ==
+        Bytes{0x05, 0x02, 0x01});
+}
+
+TEST_CASE("a device that the chain does not have is refused before anything moves") {
+  TapChain chain{};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  const auto clocks = bench.probe.model.target_clocks();
+  CHECK(bench.send({0x05, 0x01, 0x01, 0x02}) == Bytes{0x05, 0x00, 0xFF});
+  CHECK(bench.send({0x06, 0x01, 0x01, 0x00, 0x0F}) == Bytes{0x06, 0x00, 0x00, 0xFF});
+  CHECK(bench.send({0x08, 0x01, 0, 0, 0, 0}) == Bytes{0x08, 0xFF});
+  CHECK(bench.send({0x16, 0x01}) == Bytes{0x16, 0xFF});
+  CHECK(bench.send({0x15, 0x00}) == Bytes{0x15, 0xFF});
+  CHECK(bench.send({0x15, 0x09, 4, 4, 4, 4, 4, 4, 4, 4, 4}) == Bytes{0x15, 0xFF});
+  CHECK(bench.probe.model.target_clocks() == clocks);
+}
+
+TEST_CASE("the chain that the host describes outlives the session") {
+  PlainTap first{5, 0x1234'5677};
+  DebugPortTap arm;
+  TapChain chain{first, arm};
+  Bench bench{&chain};
+  CHECK(bench.send({0x15, 0x02, 0x05, 0x04}) == Bytes{0x15, 0x00});
+  bench.send(kConnectJtag);
+  CHECK(bench.send({0x16, 0x01}) == Bytes{0x16, 0x00, 0x77, 0x04, 0xA0, 0x4B});
+  CHECK(bench.send({0x16, 0x00}) == Bytes{0x16, 0x00, 0x77, 0x56, 0x34, 0x12});
+}
+
+TEST_CASE("the clock and the idle cycles can change in the middle of a JTAG session") {
+  DebugPortTap arm;
+  TapChain chain{arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  bench.send(kResetTaps);
+  const Bytes read_control{0x05, 0x00, 0x01, 0x06};
+  const auto run = [&] {
+    const auto start = bench.probe.model.now();
+    const auto idle = chain.idle_clocks();
+    CHECK(bench.send(read_control)[2] == 0x01);
+    return std::pair{bench.probe.model.now() - start, chain.idle_clocks() - idle};
+  };
+  const auto [time, idle] = run();
+  bench.send({0x04, 0x05, 0x00, 0x00, 0x00, 0x00});
+  // The read itself, and the one that collects its value.
+  CHECK(run().second - idle == 2 * 5);
+  bench.send({0x11, 0x10, 0x27, 0x00, 0x00});
+  CHECK(run().first > 100 * time);
+}
+
+TEST_CASE("a JTAG sequence whose bits don't fit in the answer is refused whole") {
+  Bench bench;
+  bench.send(kConnectJtag);
+  const auto clocks = bench.probe.model.target_clocks();
+  // Seventeen serial numbers fill the answer but for 50 bytes; then come 64 bytes of TDO.
+  Bytes packet{0x7F, 18};
+  for (int command = 0; command < 17; ++command) {
+    packet.insert(packet.end(), {0x00, 0x03});
+  }
+  packet.insert(packet.end(), {0x14, 8});
+  for (int entry = 0; entry < 8; ++entry) {
+    packet.push_back(0x80);
+    packet.insert(packet.end(), 8, 0xAA);
+  }
+  const Bytes answer = bench.send(packet);
+  CHECK(answer[1] == 18);
+  CHECK(Bytes{answer.end() - 2, answer.end()} == Bytes{0x14, 0xFF});
+  CHECK(bench.probe.model.target_clocks() == clocks);
+}
+
+TEST_CASE("a JTAG sequence says so when the SPI fails") {
+  Bench bench;
+  bench.send(kConnectJtag);
+  bench.probe.model.break_spi(simulator::SpiModel::Cure::Reset);
+  const Bytes sequence{0x14, 0x02, 0x90, 0x12, 0x34, 0x88, 0x56};
+  // The command after it still runs.
+  CHECK(bench.send(Packet::joined({{0x7F, 0x02}, sequence, {0x03}})) ==
+        Bytes{0x7F, 0x02, 0x14, 0xFF, 0x03, 0x00});
+  bench.send(kConnectJtag);
+  CHECK(bench.send(sequence) == Bytes{0x14, 0x00, 0xFF, 0xFF, 0xFF});
+}
+
+TEST_CASE("raw JTAG sequences run the TAPs") {
+  PlainTap tap{5, 0x1234'5677};
+  TapChain chain{tap};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  // Test-Logic-Reset, Run-Test/Idle, Select-DR, two clocks to Shift-DR, then the IDCODE: 31 bits
+  // and the last one with TMS high.
+  CHECK(bench.send({0x14, 0x06, 0x45, 0xFF, 0x01, 0xFF, 0x41, 0xFF, 0x02, 0xFF, 0x9F, 0, 0, 0, 0,
+                    0xC1, 0}) == Bytes{0x14, 0x00, 0x77, 0x56, 0x34, 0x12, 0x00});
+}
+
+TEST_CASE("a JTAG sequence is refused whole if it is cut short, does not fit or has no session") {
+  Bench bench;
+  const Bytes one_clock{0x14, 0x01, 0x01, 0x00};
+  CHECK(bench.send(one_clock) == Bytes{0x14, 0xFF});
+  bench.send(kConnectSwd);
+  CHECK(bench.send(one_clock) == Bytes{0x14, 0xFF});
+  bench.send(kConnectJtag);
+  const auto clocks = bench.probe.model.target_clocks();
+  CHECK(bench.send({0x14, 0x02, 0x01, 0x00, 0x08}) == kUnderstoodNothing);
+  // An SWD sequence has no business in a JTAG session.
+  CHECK(bench.send({0x1D, 0x01, 0x08, 0xFF}) == Bytes{0x1D, 0xFF});
+  CHECK(bench.probe.model.target_clocks() == clocks);
+}
+
 TEST_CASE("the longest wait a host can ask for does not trip the watchdog") {
   Bench bench;
   const auto start = bench.probe.model.now();
@@ -199,15 +366,23 @@ TEST_CASE("asking for the bootloader ends the session and answers first") {
 
 TEST_CASE("the slowest clock with the longest sequences keeps the watchdog fed") {
   Bench bench;
-  bench.send(kConnectSwd);
+  std::uint8_t command = 0;
+  SUBCASE("in SWD") {
+    bench.send(kConnectSwd);
+    command = 0x1D;
+  }
+  SUBCASE("in JTAG") {
+    bench.send(kConnectJtag);
+    command = 0x14;
+  }
   bench.send({0x11, 0xE8, 0x03, 0x00, 0x00});
   bench.send({0x04, 0xFF, 0x00, 0x00, 0x00, 0x00});
-  Bytes sequences{0x1D, 55};
+  Bytes sequences{command, 55};
   for (int entry = 0; entry < 55; ++entry) {
     sequences.push_back(0x00);
     sequences.insert(sequences.end(), 8, 0xAA);
   }
-  CHECK(bench.send(sequences) == Bytes{0x1D, 0x00});
+  CHECK(bench.send(sequences) == Bytes{command, 0x00});
 }
 
 namespace {
@@ -219,11 +394,14 @@ class RandomPackets {
   explicit RandomPackets(std::uint32_t seed) : random_{seed} {}
 
   void send(int packets) {
-    Bench bench;
+    PlainTap other{5, 0x1234'5677};
+    DebugPortTap arm;
+    TapChain chain{arm, other};
+    Bench bench{&chain};
     for (int packet = 0; packet < packets; ++packet) {
       CAPTURE(packet);
       if (below(4) == 0) {
-        bench.send(kConnectSwd);
+        bench.send(below(2) == 0 ? kConnectSwd : kConnectJtag);
       }
       const Bytes answer = bench.send(next());
       REQUIRE(answer.size() <= Dap::kPacketSize);
@@ -231,9 +409,9 @@ class RandomPackets {
   }
 
  private:
-  static constexpr std::array<std::uint8_t, 21> kCommands{
-      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
-      0x10, 0x11, 0x12, 0x13, 0x1D, 0x7E, 0x7F, 0x82, 0x83, 0x84,
+  static constexpr std::array<std::uint8_t, 24> kCommands{
+      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x10,
+      0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x1D, 0x7E, 0x7F, 0x82, 0x83, 0x84,
   };
 
   [[nodiscard]] std::size_t below(std::size_t limit) { return random_() % limit; }

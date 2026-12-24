@@ -28,6 +28,7 @@ class Peripheral {
 };
 
 inline constexpr Peripheral kUsbHighSpeed{Peripheral::Bus::Ahb, 11};
+inline constexpr Peripheral kSpi2{Peripheral::Bus::Apb1, 14};
 inline constexpr Peripheral kBackupInterface{Peripheral::Bus::Apb1, 27};
 inline constexpr Peripheral kPowerInterface{Peripheral::Bus::Apb1, 28};
 inline constexpr Peripheral kPinRemap{Peripheral::Bus::Apb2, 0};

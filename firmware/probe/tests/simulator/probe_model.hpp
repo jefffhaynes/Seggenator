@@ -1,5 +1,5 @@
 /// A simulated probe-hs: the chip's registers and the board around them, down to the levels on
-/// the SWD cable.
+/// the debug cable.
 ///
 /// The firmware's real drivers run on it. It is strict where the hardware would be: a register
 /// of a peripheral whose clock is off, an unknown register, two outputs fighting over a net, a
@@ -12,8 +12,10 @@
 #include <map>
 #include <optional>
 
+#include "chip/clock_tree.hpp"
 #include "platform.hpp"
 #include "simulator/gpio_model.hpp"
+#include "simulator/jtag_target.hpp"
 #include "simulator/spi_model.hpp"
 #include "simulator/swd_target.hpp"
 
@@ -22,7 +24,8 @@ namespace dseg::simulator {
 class ProbeModel final : public platform::Machine {
  public:
   /// A probe that has just been powered up, with `target` on its cable, or nothing.
-  explicit ProbeModel(SwdTarget* target = nullptr) : target_{target} {}
+  explicit ProbeModel(SwdTarget* target = nullptr) : target_{target}, swd_{target} {}
+  explicit ProbeModel(JtagTarget* target) : target_{target}, jtag_{target} {}
 
   // platform::Machine
   std::uint32_t read(std::uint32_t address) override;
@@ -41,8 +44,14 @@ class ProbeModel final : public platform::Machine {
   /// The crystal does not start.
   void break_crystal() { crystal_works_ = false; }
 
-  /// SPI1 stops answering.
-  void break_spi() { spi_.break_down(); }
+  /// Both SPIs stop answering.
+  void break_spi(SpiModel::Cure cure) {
+    spi1_.break_down(cure);
+    spi2_.break_down(cure);
+  }
+
+  /// Whether an SPI is on.
+  [[nodiscard]] bool spi_enabled() const { return spi1_.enabled() || spi2_.enabled(); }
 
   /// Core clock cycles since power-up.
   [[nodiscard]] std::uint64_t now() const { return now_; }
@@ -55,7 +64,7 @@ class ProbeModel final : public platform::Machine {
 
   [[nodiscard]] bool watchdog_running() const { return fed_at_.has_value(); }
 
-  /// Rising edges on the target's SWCLK.
+  /// Rising edges on the target's SWCLK or TCK.
   [[nodiscard]] std::uint64_t target_clocks() const { return target_clocks_; }
 
   /// The level of an output or a pulled input, from the chip's side. Pins are named as on the
@@ -69,21 +78,27 @@ class ProbeModel final : public platform::Machine {
  private:
   enum Port : unsigned { A, B, C, D };
 
-  /// Moves time along, and the SPI and the watchdog with it.
+  /// Moves time along, and the SPIs and the watchdog with it.
   void advance(std::uint64_t cycles);
   void feed_watchdog();
 
   /// Throws if two outputs are on one net, or a sense pin is driven.
   void check_nets() const;
-  /// Passes an edge of the probe's SWCLK on to the target.
+  /// Passes an edge of the probe's SWCLK or TCK on to the target.
   void update_clock();
   /// Passes a change of the target's nRESET on to it.
   void update_reset();
 
   [[nodiscard]] bool outputs(Port port, unsigned pin) const;
+  /// The level of a pin that an SPI drives if the pin is in its alternate mode.
+  [[nodiscard]] bool output_level(Port port, unsigned pin, bool spi_level) const;
   [[nodiscard]] bool clock_net() const;
-  /// The probe's side of the data line's translator.
+  /// The probe's side of the translator for SWDIO and TMS.
   [[nodiscard]] bool data_net() const;
+  /// TDI, from the probe.
+  [[nodiscard]] bool jtag_in_net() const;
+  /// TDO, from the target.
+  [[nodiscard]] bool jtag_out_net() const;
   /// The level the probe drives the target's SWDIO to, if it does.
   [[nodiscard]] std::optional<bool> probe_drives_data() const;
   [[nodiscard]] std::uint32_t input_levels(Port port) const;
@@ -96,11 +111,20 @@ class ProbeModel final : public platform::Machine {
   static constexpr std::uint32_t kAccessCycles = 4;
   static constexpr std::uint32_t kSpinCycles = 3;
 
-  SwdTarget* target_;
+  static constexpr std::uint64_t kPclk1Cycles =
+      chip::ClockTree::kHclkHz / chip::ClockTree::kPclk1Hz;
+  static constexpr std::uint64_t kPclk2Cycles =
+      chip::ClockTree::kHclkHz / chip::ClockTree::kPclk2Hz;
+
+  /// The target, and again as the wire it speaks.
+  Target* target_ = nullptr;
+  SwdTarget* swd_ = nullptr;
+  JtagTarget* jtag_ = nullptr;
   std::uint64_t now_ = 0;
 
   std::array<GpioModel, 4> ports_;
-  SpiModel spi_;
+  SpiModel spi1_{kPclk2Cycles};
+  SpiModel spi2_{kPclk1Cycles};
   /// The clock controller, one word per register.
   std::array<std::uint32_t, 16> clock_controller_{};
   std::uint32_t reset_flags_ = 0;
@@ -129,6 +153,9 @@ class ProbeModel final : public platform::Machine {
   /// The target's level before its last change, which the probe still sees until the round trip
   /// is over.
   std::optional<bool> previous_data_;
+  /// TDO's level since the last falling edge of TCK, and the one before.
+  bool jtag_out_ = true;
+  bool previous_jtag_out_ = true;
   std::uint64_t data_changes_at_ = 0;
 
   bool reset_requested_ = false;

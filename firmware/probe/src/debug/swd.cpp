@@ -13,7 +13,6 @@ using board::kDataOut;
 using board::kSwdClock;
 using board::kSwdDataIn;
 using board::kSwdDataOut;
-using chip::ClockTree;
 using chip::kSpi1Bus;
 using chip::PinBank;
 using chip::PinMode;
@@ -43,7 +42,7 @@ constexpr unsigned kDataAndParityBits = 33;
 
 }  // namespace
 
-Swd::Swd(const SwdOptions& options, std::uint32_t hz) : options_{options} {
+Swd::Swd(const SwdOptions& options, std::uint32_t hz) : options_{options}, clock_{kSource, hz} {
   kSwdClock.set_high();
   kSwdDataOut.set_high();
   board::kGpioA.configure_low(kBitsOut);
@@ -54,27 +53,9 @@ Swd::Swd(const SwdOptions& options, std::uint32_t hz) : options_{options} {
 Swd::~Swd() { kSpi1Bus.stop(); }
 
 std::uint32_t Swd::set_clock(std::uint32_t hz) {
-  hz = std::clamp(hz, kMinHz, kMaxHz);
-  if (hz >= kMinSpiHz) {
-    Spi::Divider divider{1};
-    while ((ClockTree::kPclk2Hz >> divider.exponent) > hz) {
-      ++divider.exponent;
-    }
-    hz = ClockTree::kPclk2Hz >> divider.exponent;
-    divider_ = divider;
-  } else {
-    divider_.reset();
-  }
-
-  // Besides the busy-wait, whose passes take about 3 core cycles, half a clock has about 6
-  // cycles of pin accesses.
-  constexpr std::uint32_t kPinCycles = 6;
-  constexpr std::uint32_t kSpinCycles = 3;
-  const std::uint32_t half_clock_cycles = ClockTree::kHclkHz / (2 * hz);
-  half_clock_ = half_clock_cycles > kPinCycles ? (half_clock_cycles - kPinCycles) / kSpinCycles : 0;
-
-  set_sampling(hz > kMaxNormalSamplingHz ? Spi::Sampling::Late : Spi::Sampling::Normal);
-  return hz;
+  clock_ = WireClock{kSource, hz};
+  set_sampling(clock_.hz() > kMaxNormalSamplingHz ? Spi::Sampling::Late : Spi::Sampling::Normal);
+  return clock_.hz();
 }
 
 void Swd::set_sampling(Spi::Sampling sampling) {
@@ -83,8 +64,8 @@ void Swd::set_sampling(Spi::Sampling sampling) {
 }
 
 void Swd::start_spi() const {
-  if (divider_) {
-    kSpi1Bus.start(*divider_, sampling_);
+  if (const auto divider = clock_.divider()) {
+    kSpi1Bus.start(*divider, sampling_);
   } else {
     kSpi1Bus.stop();
   }
@@ -193,7 +174,7 @@ void Swd::turn_to_probe(bool level) {
 }
 
 auto Swd::send_bytes(std::uint32_t word, unsigned count) const -> SpiResult<void> {
-  if (!divider_) {
+  if (!clock_.divider()) {
     send_bits(word, 8 * count);
     return {};
   }
@@ -207,7 +188,7 @@ auto Swd::send_bytes(std::uint32_t word, unsigned count) const -> SpiResult<void
 }
 
 auto Swd::receive_word() const -> SpiResult<std::uint32_t> {
-  if (!divider_) {
+  if (!clock_.divider()) {
     return receive_bits(kDataBits);
   }
   board::kGpioA.configure_low(kSpiIn);
@@ -219,17 +200,17 @@ auto Swd::receive_word() const -> SpiResult<std::uint32_t> {
 void Swd::send_bit(bool bit) const {
   kSwdDataOut.set(bit);
   kSwdClock.set_low();
-  platform::Cpu::spin(half_clock_);
+  platform::Cpu::spin(clock_.half_period());
   kSwdClock.set_high();
-  platform::Cpu::spin(half_clock_);
+  platform::Cpu::spin(clock_.half_period());
 }
 
 bool Swd::receive_bit() const {
   kSwdClock.set_low();
-  platform::Cpu::spin(half_clock_);
+  platform::Cpu::spin(clock_.half_period());
   const bool bit = kSwdDataIn.is_high();
   kSwdClock.set_high();
-  platform::Cpu::spin(half_clock_);
+  platform::Cpu::spin(clock_.half_period());
   return bit;
 }
 
