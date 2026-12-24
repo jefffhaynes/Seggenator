@@ -2,13 +2,12 @@
 #
 #   Rust format      rustfmt over the host workspace
 #   Rust (OS)        clippy and the workspace's tests on Linux and Windows. Linux also
-#                    builds dseg-proto for the Cortex-M targets (it is no_std, shared with
-#                    firmware) and checks that the generated C header is committed up to date
-#   Firmware         rustfmt, clippy and a release build of probe-hs-boot, probe-hs and the
-#                    STM32N6 bench firmware; the probe-hs images are kept as the run's artifact
-#   Probe firmware   the C++ firmware in firmware/probe: its image, its tests on a simulated
-#                    probe, dseg-core driving it end to end, and its style; the image is kept
-#                    as an artifact
+#                    builds dseg-proto for the Cortex-M targets (it is no_std) and checks
+#                    that the generated C header is committed up to date
+#   Bench firmware   rustfmt, clippy and a release build of the STM32N6 bench firmware
+#   Probe firmware   the firmware in firmware/probe: its images, its tests on a simulated
+#                    probe, dseg-core driving it end to end, and its style; the images are
+#                    kept as the run's artifact
 #   App              the front end's generated API types, tests and production build
 #   pi-funprog       its build, and its end-to-end test against a simulated target
 #   All checks       passes only when every job above passed: the one check to require in
@@ -92,8 +91,8 @@ jobs:
             exit 1
           fi
 
-  firmware:
-    name: Firmware
+  bench:
+    name: Bench firmware
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -101,51 +100,15 @@ jobs:
       # Pinned to a commit; only main saves the cache (see the rust job).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            firmware/probe-hs-boot -> target
-            firmware/probe-hs -> target
-            bench/stm32n6/firmware -> target
+          workspaces: bench/stm32n6/firmware -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Each crate is its own workspace, with its own toolchain file, target and Cargo.lock.
-      - name: probe-hs-boot
-        working-directory: firmware/probe-hs-boot
-        run: |
-          cargo fmt --check
-          cargo clippy --release --locked -- -D warnings
-          cargo build --release --locked
-      - name: probe-hs
-        working-directory: firmware/probe-hs
-        run: |
-          cargo fmt --check
-          cargo clippy --release --locked -- -D warnings
-          cargo build --release --locked
+      # A workspace of its own, with its own toolchain file, target and Cargo.lock.
       - name: STM32N6 bench firmware
         working-directory: bench/stm32n6/firmware
         run: |
           cargo fmt --check
           cargo clippy --release --locked -- -D warnings
           cargo build --release --locked
-      - name: probe-hs images
-        run: |
-          make -C firmware/pi-funprog images
-          mkdir -p "$RUNNER_TEMP/images"
-          cp firmware/pi-funprog/probe-hs-boot.bin firmware/pi-funprog/probe-hs.bin "$RUNNER_TEMP/images/"
-          cp firmware/probe-hs-boot/target/riscv32imafc-unknown-none-elf/release/probe-hs-boot "$RUNNER_TEMP/images/probe-hs-boot.elf"
-          cp firmware/probe-hs/target/riscv32imafc-unknown-none-elf/release/probe-hs "$RUNNER_TEMP/images/probe-hs.elf"
-          {
-            echo "### probe-hs images"
-            echo
-            echo "| File | Bytes |"
-            echo "|---|---|"
-            for f in probe-hs-boot.bin probe-hs.bin; do
-              echo "| $f | $(stat -c %s "$RUNNER_TEMP/images/$f") |"
-            done
-          } >>"$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: probe-hs-firmware
-          path: ${{ runner.temp }}/images/*
-          if-no-files-found: error
 
   probe:
     name: Probe firmware
@@ -176,18 +139,21 @@ jobs:
         working-directory: firmware/probe
         run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 clang-format --dry-run -Werror
       # LINT runs clang-tidy on each of our files as it is compiled.
-      - name: Image
+      - name: Images
         working-directory: firmware/probe
         run: |
           cmake --preset chip -DLINT=ON
           cmake --build --preset chip | tee "$RUNNER_TEMP/build.txt"
           {
-            echo "### probe-hs images, C++"
+            echo "### probe-hs images"
             echo
             echo '```'
             grep -B 1 -A 3 "Memory region" "$RUNNER_TEMP/build.txt"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
+      # The documented way to get the images onto a new board.
+      - name: Images for pi-funprog
+        run: make -C firmware/pi-funprog images
       - name: Unit tests
         working-directory: firmware/probe
         run: |
@@ -202,7 +168,7 @@ jobs:
           cargo test --locked
       - uses: actions/upload-artifact@v7
         with:
-          name: probe-firmware-cpp
+          name: probe-hs-firmware
           path: |
             firmware/probe/build/chip/probe-hs.bin
             firmware/probe/build/chip/probe-hs.elf
@@ -252,7 +218,7 @@ jobs:
   all:
     name: All checks
     if: always()
-    needs: [fmt, rust, firmware, probe, app, pi-funprog]
+    needs: [fmt, rust, bench, probe, app, pi-funprog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

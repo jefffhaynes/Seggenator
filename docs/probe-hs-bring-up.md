@@ -15,12 +15,13 @@ at the end.
   - a WCH-LinkE in its RISC-V mode, with [`wlink`](https://github.com/ch32-rs/wlink).
 - A multimeter, and ideally an inline USB-C power meter.
 - The STM32N6570-DK, and a cable to its MIPI20 debug connector CN10 (see [step 6](#6-first-debug-of-the-n6-dk)).
-- On the PC: this repository built (`cargo build --release` at the root), and Rust with `rustup` for the firmware.
+- On the PC: this repository built (`cargo build --release` at the root), and CMake 3.25 and Ninja for the firmware.
 
-The firmware images are raw binaries made from the two firmware crates. On Linux or macOS,
-`make images` in [`firmware/pi-funprog`](../firmware/pi-funprog/) builds both and writes `probe-hs-boot.bin` and
-`probe-hs.bin` there. It works on the Pi too, given rustup, but it is much quicker to build on a PC and copy them
-over.
+There are two firmware images, both raw binaries: the bootloader, `probe-hs-boot.bin`, and the application,
+`probe-hs.bin`. On Linux or macOS, `make images` in [`firmware/pi-funprog`](../firmware/pi-funprog/) builds both and
+puts them there. On Windows, or without `make`, the commands are in
+[`firmware/probe`](../firmware/probe/README.md#build-and-test). Every CI run keeps the images it built, too, as the
+artifact `probe-hs-firmware`.
 
 Tools used below, all in this repository:
 
@@ -107,17 +108,16 @@ Then:
 wlink flash --address 0x08000000 probe-hs-boot.bin
 ```
 
-(`cargo run --release` in `firmware/probe-hs-boot` does the same from the ELF: the crate's runner is `wlink flash`.)
-
 ### The bootloader runs
 
 With only the bootloader in flash, it finds no application and stays in USB DFU mode:
 
 - [ ] **D1, the blue LED, is on steadily.**
 - [ ] **It enumerates as `1209:0002` "probe-hs bootloader"**, at high speed. On Linux, `lsusb -d 1209:0002` lists it
-  and `lsusb -t` shows its port at `480M`; `dfu-util -l` lists a DFU interface. On Windows, Device Manager
-  lists it under "Universal Serial Bus devices" with no warning mark, and `dfu-util -l` lists it with no driver
-  installed by hand.
+  and `lsusb -t` shows its port at `480M`. On Windows, Device Manager lists it under "Universal Serial Bus devices"
+  with no warning mark, with no driver installed by hand.
+- [ ] **It says why it waits.** `dfu-util -l` lists one DFU interface, named "Application (there is none)". The
+  [other names](../firmware/probe/README.md#the-bootloader) are worth knowing for later.
 - If D1 is on but nothing enumerates, suspect USB: the D+/D- routing, the ESD array U2, or the 12 MHz crystal (the
   USB PHY's PLL needs it). If D1 stays off too, the bootloader isn't running: read the flash back and compare.
 
@@ -129,19 +129,20 @@ Through the bootloader, which tests it too. From the Pi, with the probe plugged 
 sudo dfu-util -d 1209:0002 -D probe-hs.bin
 ```
 
-- [ ] **dfu-util finishes without errors.** The bootloader then stays in DFU mode: **unplug the probe and plug it in
-  again** to start the application (see [Known gaps](#known-gaps)).
-- If, once the application is on, the probe keeps dropping off USB and coming back every second or so, the application
-  is panicking during start-up: its panic handler resets the chip, which starts it again. **Hold BOOT while plugging
-  the probe in**, and the bootloader stays in DFU mode instead of starting it; then load a fixed image. On Linux,
-  `dmesg -w` shows each re-enumeration.
+- [ ] **dfu-util finishes without errors**, and two seconds later the probe restarts into the application by itself:
+  D1 goes out and `1209:0002` leaves USB.
+- If the bootloader comes back instead, `dfu-util -l` says why. "Application (keeps failing)" means that the
+  application went down three times in a row, each time within 10 seconds of starting. On Linux, `dmesg -w` shows each
+  time that it came up on USB. Load a fixed image with the same command. To try the same one again, unplug the probe
+  and plug it back in; with **BOOT held** while you do, the bootloader stays whatever the application is like.
 
 If the DFU download fails, put the application on through the pads instead, and come back to DFU later:
-`./flash.sh -w probe-hs.bin 0x08008000 -b`, or `wlink flash --address 0x08008000 probe-hs.bin`.
+`./flash.sh -w probe-hs.bin 0x08008000 -b`, or `wlink flash --address 0x08008000 probe-hs.bin`. That works as long as
+no update has gone through over USB (see [Known gaps](#known-gaps)).
 
 ## 4. USB enumeration and the LEDs
 
-After the replug the bootloader sees a valid application and starts it.
+The bootloader checks the application at every reset and starts it if it is whole.
 
 - [ ] **It enumerates as `1209:0001` "probe-hs CMSIS-DAP"**, manufacturer "dseg", at high speed, with a serial
   number of 24 hex digits (the chip's unique ID). Write the serial number in the record. It is a composite device
@@ -162,7 +163,7 @@ After the replug the bootloader sees a valid application and starts it.
   Manager shows none of the four functions with a warning mark. Then, with no other program using the probe,
   `dfu-util -d 1209:0001,1209:0002 -D probe-hs.bin` restarts it into the bootloader and loads the image. The first time,
   Windows may take longer to set the bootloader up than the 5 seconds dfu-util waits ("Lost device after RESET?"): run
-  the same command again. Unplug and replug afterwards.
+  the same command again. The probe restarts into the new image by itself.
 - [ ] **Linux only: access without sudo.** dseg's udev rules (`packaging/linux/60-dseg.rules`, which the .deb, .rpm and
   `install.sh` install) cover both the application and the bootloader. On a machine without dseg installed, such as
   the Pi, this one does the same for the logged-in user:
@@ -203,7 +204,8 @@ Nothing on the target headers yet.
 - [ ] **Power is refused on a powered target.** With a target that has its own supply attached (the N6 DK in the next
   step does), `probe-hs-check power on` answers "target power refused" and D2 stays off.
 - [ ] **The bootloader on request.** `probe-hs-check bootloader` restarts the probe into DFU mode (D1 on, "probe-hs
-  bootloader" enumerates). Unplug and replug to return to the application.
+  bootloader" enumerates, and `dfu-util -l` shows "Application (update asked for)"). Unplug and replug to return to the
+  application.
 
 ## 6. First debug of the N6 DK
 
@@ -284,13 +286,15 @@ Nothing on the target headers yet.
 - **VCOM.** Open the probe's COM port at 115200 baud and connect a 3.3 V UART's TX to J3 pin 17 (VCOM RX) with a
   common ground and VTREF powered (from the target, or `probe-hs-check power on`): its bytes appear in the terminal.
   The probe's own transmit reaches the target (on TDI) only while a debugger holds an SWD session.
-- **JTAG.** The firmware serves CMSIS-DAP's JTAG commands, which our host doesn't use yet. OpenOCD can scan the N6's
-  chain: `openocd -f interface/cmsis-dap.cfg -c "transport select jtag" -c "adapter speed 1000" -c init -c scan_chain
+- **JTAG.** dseg uses JTAG for RISC-V chips only, but OpenOCD can scan the N6's chain: `openocd -f interface/cmsis-dap.cfg -c "transport select jtag" -c "adapter speed 1000" -c init -c scan_chain
   -c shutdown` should report one TAP with an Arm IDCODE.
 - **Other hosts.** `pyocd list` and OpenOCD's `cmsis-dap` driver should recognise it as a CMSIS-DAP v2 probe by its
   product string, with no configuration.
-- **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0002 -D probe-hs.bin`, then unplug and
-  replug: the new image runs.
+- **An update round trip.** `probe-hs-check bootloader`, then `dfu-util -d 1209:0002 -D probe-hs.bin`: two seconds
+  later the new image runs.
+- **Pulling the plug.** Unplug the probe in the middle of that `dfu-util -D` and plug it back in: the bootloader waits
+  with "Application (there is none)" or, right at the start or the end, the old or the new application runs. The same
+  command then completes the update.
 
 ## Known gaps
 
@@ -304,11 +308,10 @@ What the board, the firmware and the tools don't do yet, which shows up during b
   before connecting one that has one. Rev B gives target power its own regulator and a load switch instead (see the
   [probe-hs README](../hardware/probe-hs/README.md#target-power)).
 
-- **After a DFU download the bootloader stays in DFU mode** until the probe is unplugged and plugged in again. It
-  declares itself manifestation-tolerant, and a USB reset in that state doesn't restart it (embassy-usb's DFU class
-  restarts only from the manifest states). `dfu-util -R` doesn't help.
-- **The bootloader isn't write-protected** (the option bytes aren't set yet), so a wrong address in `flash.sh` or
-  `wlink` can overwrite it; the test pads always recover the board.
+- **After an update over USB, the test pads take extra steps.** The bootloader keeps the length and checksum of what it
+  wrote, so an application written through the pads later counts as damaged until it is loaded over USB again. The first
+  update also write-protects the bootloader, and writing a new one means lifting that first. The
+  [firmware README](../firmware/probe/README.md#the-bootloader) has the commands.
 - **dseg doesn't read probe-hs's voltages or switch its target power**: `probe.list` shows no VTREF for it, and there
   is no power call. `probe-hs-check` does both until dseg-proto and the host learn the vendor commands.
 - **The SWD sampling point** chosen with vendor command `0x83` lasts until the next `DAP_Connect` or `DAP_SWJ_Clock`,
