@@ -58,6 +58,7 @@ constexpr Register<Configuration2> kConfiguration2{0x4002'102C};
 
 constexpr std::uint32_t kSourcePll = 2;
 constexpr std::uint32_t kPclkHalf = 0b100;
+constexpr std::uint32_t kPclkQuarter = 0b101;
 constexpr std::uint32_t kAdcSixth = 0b10;
 constexpr std::uint32_t kPllTimes8 = 0b0110;
 constexpr std::uint32_t kPllTimes12 = 0b1010;
@@ -79,7 +80,7 @@ std::expected<void, ClockError> ClockTree::start(Speed speed) {
 
   kConfiguration.modify([speed](Configuration& configuration) {
     configuration.hclk_divider = 0;
-    configuration.pclk1_divider = 0;
+    configuration.pclk1_divider = kPclkQuarter;
     configuration.pclk2_divider = kPclkHalf;
     configuration.adc_divider = kAdcSixth;
     configuration.pll_from_crystal = 1;

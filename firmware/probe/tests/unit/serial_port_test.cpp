@@ -70,7 +70,7 @@ TEST_CASE("the serial port receives without a debug session") {
 }
 
 TEST_CASE("the serial port works both ways at any rate it can make") {
-  for (const std::uint32_t hz : {2'400U, 9'600U, 115'200U, 921'600U, 3'000'000U, 9'000'000U}) {
+  for (const std::uint32_t hz : {600U, 9'600U, 115'200U, 921'600U, 2'000'000U, 2'250'000U}) {
     CAPTURE(hz);
     Bench bench;
     const board::TargetDrive drive;

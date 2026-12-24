@@ -96,7 +96,7 @@ class Uart {
 
 /// On APB2, so up to 4.5 Mbit/s. Receives trace data.
 inline constexpr Uart kUsart1Port{0x4001'3800, kUsart1, ClockTree::kPclk2Hz};
-/// On APB1, so up to 9 Mbit/s. The serial port to the target.
+/// On APB1, so up to 2.25 Mbit/s. The serial port to the target.
 inline constexpr Uart kUart4Port{0x4000'4C00, kUart4, ClockTree::kPclk1Hz};
 
 }  // namespace dseg::chip

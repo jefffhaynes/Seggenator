@@ -219,7 +219,7 @@ TEST_CASE("trace for the command transport stays off the endpoint") {
 }
 
 TEST_CASE("the serial port carries long texts both ways at the same time") {
-  constexpr std::uint32_t kHz = 3'000'000;
+  constexpr std::uint32_t kHz = 2'000'000;
   for (const usb::Speed speed : {usb::Speed::High, usb::Speed::Full}) {
     Bench bench{speed};
     bench.dap(kConnectSwd);

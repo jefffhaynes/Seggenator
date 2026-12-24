@@ -1,7 +1,7 @@
 # probe-hs: a high-speed USB-C debug probe
 
 The next tier up from [probe-lite](../probe-lite/): a two-layer, 64 × 38 mm board aimed at what SEGGER's J-Link
-BASE and PLUS do. It has 480 Mbit/s USB, SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying),
+BASE and PLUS do. It has 480 Mbit/s USB, SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying for SWD),
 SWO, a virtual COM port, and target I/O from 1.2 to 5.5 V. Parts cost about $2.51 at 1,000 boards and $4.51 for
 one. Every fitted part is on the top side, so JLCPCB can assemble it in one pass. Four M2 holes inside the
 outline hold it in a 3D-printed case, and a green LED shows when target power is on.
@@ -33,9 +33,9 @@ licences that come with them):
 | | J-Link BASE / PLUS | probe-hs |
 |---|---|---|
 | Host link | USB 2.0 high speed | USB 2.0 high speed (480 Mbit/s PHY in the MCU), USB-C |
-| Target interface clock | up to 15 MHz | SPI-driven SWD and JTAG: 18 MHz (144 MHz / 8); 36 MHz (/ 4) to try on 3.3 V targets |
+| Target interface clock | up to 15 MHz | SPI-driven SWD and JTAG: 18 MHz; SWD at 36 MHz to try on 3.3 V targets |
 | Download to RAM | up to 1 MB/s | not measured; 18 MHz SWD is enough for about 1 MB/s if firmware keeps the bus busy |
-| SWO | up to 30 MHz | UART (NRZ) up to 9 Mbit/s on USART1; Manchester by timer capture |
+| SWO | up to 30 MHz | UART (NRZ) up to 4.5 Mbit/s on USART1; Manchester by timer capture |
 | VCOM | yes | UART4, on TDI and a separate RX line (see [VCOM](#vcom)) |
 | Target voltage | 1.2 to 5 V | 1.2 to 5.5 V (74LVC1T45 on every line) |
 | Target power | 5 V on pin 19 of the 20-pin | 3.3 V on VTREF, switched, about 300 mA |
@@ -68,7 +68,7 @@ supply) are left open.
 ## Why these parts
 
 **The MCU.** The CH32V305GBU6 is the cheapest part I found with a 480 Mbit/s USB controller and its PHY built in:
-$0.99 at 1,000 and $1.71 for one at JLCPCB (LCSC C19100608, 19 December 2026, 7,481 in stock). Its SPI1 runs from the 144 MHz bus, so SWD can clock at 18 or 36 MHz from hardware, and USART1, a timer and a
+$0.99 at 1,000 and $1.71 for one at JLCPCB (LCSC C19100608, 19 December 2026, 7,481 in stock). Its SPI1 divides a 72 MHz bus clock, so SWD can clock at 18 or 36 MHz from hardware, and USART1, a timer and a
 second SPI (for JTAG) sit on pins the 28-pin package brings out.
 
 Two alternatives I looked at: the CH32V205 (192 MHz, high-speed USB) is newer and comes only in LQFP-48 and

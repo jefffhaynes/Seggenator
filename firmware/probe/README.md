@@ -7,11 +7,11 @@ first boards haven't arrived. [STYLE.md](STYLE.md) is how the code is written.
 | Part | State |
 |---|---|
 | Start-up, clocks, watchdog, fault log | done |
-| SWD and JTAG, 1 kHz to 36 MHz | done |
+| SWD up to 36 MHz and JTAG up to 18 MHz, down to 1 kHz | done |
 | CMSIS-DAP v2 over high-speed USB | done |
 | Restart into the bootloader through DFU | done |
 | Trace (SWO) up to 4.5 Mbit/s, through commands and on an endpoint of its own | done; UART encoding only, as in Rust |
-| Serial port to the target, up to 9 Mbit/s | done |
+| Serial port to the target, up to 2.25 Mbit/s | done |
 | dseg's own protocol | done |
 | Target power and voltage readings | done |
 | Bootloader: updates over USB, image check, a way out when the application keeps failing | done |
@@ -170,7 +170,7 @@ On purpose, and nearly all in how it copes with trouble:
 - `DAP_SWO_Mode` stops a running capture unless it asks for the encoding in use.
 - Trace that has been captured when the host stops the capture still goes out on the endpoint. The Rust version keeps
   it back.
-- A trace rate below 1,099 bit/s is refused, and the serial port goes no lower than 2,198 bit/s: the dividers have 16
+- A trace rate below 1,099 bit/s is refused, and the serial port goes no lower than 550 bit/s: the dividers have 16
   bits. The Rust version accepts lower ones and runs at some other rate.
 - The serial port sends by DMA, and it notices when more has arrived than its buffer holds. It then drops what is there,
   and what follows is whole. In the Rust version old and new bytes mix.

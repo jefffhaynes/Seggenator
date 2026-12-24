@@ -68,7 +68,7 @@ class SerialModel {
       {.data_address = 0x4001'3804, .bus_cycles = 2, .receive_channel = 5, .send_channel = {}}};
   UartModel port_{
       dma2_,
-      {.data_address = 0x4000'4C04, .bus_cycles = 1, .receive_channel = 3, .send_channel = 5}};
+      {.data_address = 0x4000'4C04, .bus_cycles = 4, .receive_channel = 3, .send_channel = 5}};
   std::array<std::uint32_t, 4> enabled_{};
 };
 

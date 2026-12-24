@@ -1,6 +1,7 @@
 #include "debug/swd.hpp"
 
 #include <array>
+#include <optional>
 #include <string>
 
 #include "simulator/failure.hpp"
@@ -231,10 +232,24 @@ TEST_CASE("the clock is the fastest that is not above the one asked for") {
   CHECK(swd.set_clock(0) == 1'000);
 }
 
+TEST_CASE("the SWD clock on the wire is no faster than it says") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedTarget target;
+    const RunningProbe probe{&target};
+    const SwdOptions options;
+    const Swd swd{options, hz};
+    constexpr std::array<std::uint8_t, 16> kBytes{};
+    const auto start = probe.model.now();
+    swd.send(kBytes, 128);
+    CHECK(probe.model.now() - start >= 128 * std::uint64_t{chip::ClockTree::kHclkHz} / hz);
+  }
+}
+
 TEST_CASE("data that arrives late needs the late sampling point") {
   // 35 ns there and back, longer than the 27.8 ns between two edges at 36 MHz.
   constexpr std::uint64_t kLongRoundTrip = 5;
-  const auto read = [](chip::Spi::Sampling sampling) {
+  const auto read = [](std::optional<bool> late) {
     ScriptedTarget target{
         "........"
         "."
@@ -243,13 +258,30 @@ TEST_CASE("data that arrives late needs the late sampling point") {
     RunningProbe probe{&target};
     probe.model.set_round_trip(kLongRoundTrip);
     const SwdOptions options;
-    Swd swd{options, Swd::kSource.max_hz};
-    swd.set_sampling(sampling);
+    Swd swd{options, Swd::kSource.max_hz()};
+    if (late) {
+      REQUIRE(swd.set_late_sampling(*late));
+    }
     const auto answer = swd.access(kReadIdcode, 0);
     return answer.ack == Ack::Ok && answer.value == 0x0BB1'1477;
   };
-  CHECK(read(chip::Spi::Sampling::Late));
-  CHECK_FALSE(read(chip::Spi::Sampling::Normal));
+  CHECK(read(std::nullopt));
+  CHECK(read(true));
+  CHECK_FALSE(read(false));
+}
+
+TEST_CASE("only the fastest clock samples late") {
+  ScriptedTarget target{
+      "........"
+      "."
+      "100" +
+      Script::word(0x0BB1'1477) + "."};
+  const RunningProbe probe{&target};
+  const SwdOptions options;
+  Swd swd{options, 18'000'000};
+  CHECK_FALSE(swd.set_late_sampling(true));
+  CHECK(swd.set_late_sampling(false));
+  CHECK(swd.access(kReadIdcode, 0).value == 0x0BB1'1477);
 }
 
 TEST_CASE("an SPI that stops answering costs one access, not the probe") {

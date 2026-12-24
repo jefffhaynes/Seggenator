@@ -24,7 +24,7 @@ class SerialPort {
   SerialPort(const SerialPort&) = delete;
   SerialPort& operator=(const SerialPort&) = delete;
 
-  /// Changes the rate to the closest one that UART4 can make, 2,198 bit/s to 9 Mbit/s. Garbles a
+  /// Changes the rate to the closest one that UART4 can make, 550 bit/s to 2.25 Mbit/s. Garbles a
   /// byte on its way, so wait until nothing is being sent.
   static void set_rate(std::uint32_t hz);
 
@@ -44,7 +44,7 @@ class SerialPort {
   }
 
  private:
-  /// At the fastest rate this takes 1.1 ms to fill.
+  /// At the fastest rate this takes 4.5 ms to fill.
   std::array<std::uint8_t, 1024> received_{};
   std::array<std::uint8_t, kLongestSend> outgoing_{};
   chip::ReceiveRing ring_{chip::kUart4ReceiveDma, received_};

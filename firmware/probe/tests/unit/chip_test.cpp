@@ -21,6 +21,16 @@ TEST_CASE("the clocks start") {
   ProbeModel model;
   const platform::InstalledMachine installed{model};
   CHECK(chip::ClockTree::start().has_value());
+
+  // Drivers work out their clocks from the constants, so the registers have to say the same.
+  constexpr std::uint32_t kConfiguration = 0x4002'1004;
+  const std::uint32_t configuration = platform::Bus::read(kConfiguration);
+  const auto bus_hz = [configuration](unsigned lowest_bit) {
+    const std::uint32_t divider = (configuration >> lowest_bit) & 0b111;
+    return chip::ClockTree::kHclkHz >> (divider < 0b100 ? 0 : divider - 0b011);
+  };
+  CHECK(bus_hz(8) == chip::ClockTree::kPclk1Hz);
+  CHECK(bus_hz(11) == chip::ClockTree::kPclk2Hz);
 }
 
 TEST_CASE("a crystal that does not start is reported while the watchdog is still patient") {

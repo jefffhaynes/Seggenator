@@ -16,7 +16,6 @@ using board::kSwdDataOut;
 using chip::kSpi1Bus;
 using chip::PinBank;
 using chip::PinMode;
-using chip::Spi;
 
 constexpr std::size_t kClockPin = 5;
 constexpr std::size_t kDataInPin = 6;
@@ -31,10 +30,6 @@ constexpr PinBank kBitsIn = kBitsOut.with(kDataOutPin, PinMode::PullUp);
 constexpr PinBank kSpiOut =
     kBitsOut.with(kClockPin, PinMode::Alternate).with(kDataOutPin, PinMode::Alternate);
 constexpr PinBank kSpiIn = kBitsIn.with(kClockPin, PinMode::Alternate);
-
-/// The fastest clock at which data still arrives in time for SPI1's normal sampling point. The
-/// way out and back through two translators and the target takes about 15 to 35 ns.
-constexpr std::uint32_t kMaxNormalSamplingHz = 18'000'000;
 
 constexpr unsigned kAckBits = 3;
 constexpr unsigned kDataBits = 32;
@@ -54,20 +49,30 @@ Swd::~Swd() { kSpi1Bus.stop(); }
 
 std::uint32_t Swd::set_clock(std::uint32_t hz) {
   clock_ = WireClock{kSource, hz};
-  set_sampling(clock_.hz() > kMaxNormalSamplingHz ? Spi::Sampling::Late : Spi::Sampling::Normal);
+  // The way out and back through two translators and the target takes about 15 to 35 ns. The
+  // normal sampling point leaves 46 ns for it at 18 MHz, but only 18 ns at 36 MHz.
+  late_sampling_ = clock_.fastest();
+  start_spi();
   return clock_.hz();
 }
 
-void Swd::set_sampling(Spi::Sampling sampling) {
-  sampling_ = sampling;
+bool Swd::set_late_sampling(bool late) {
+  if (late && !clock_.fastest()) {
+    return false;
+  }
+  late_sampling_ = late;
   start_spi();
+  return true;
 }
 
 void Swd::start_spi() const {
-  if (const auto divider = clock_.divider()) {
-    kSpi1Bus.start(*divider, sampling_);
-  } else {
+  const auto divider = clock_.divider();
+  if (!divider) {
     kSpi1Bus.stop();
+  } else if (late_sampling_) {
+    kSpi1Bus.start_late();
+  } else {
+    kSpi1Bus.start(*divider);
   }
 }
 
