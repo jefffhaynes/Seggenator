@@ -564,13 +564,11 @@ void Dap::execute_commands(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::set_sampling(ByteReader& request, ByteWriter& response) {
-  using Sampling = chip::Spi::Sampling;
   const std::uint8_t late = request.u8();
   if (!request.ok()) {
     return;
   }
-  const bool done = session_.set_sampling(late != 0 ? Sampling::Late : Sampling::Normal);
-  put(response, done ? Status::Ok : Status::Error);
+  put(response, session_.set_late_sampling(late != 0) ? Status::Ok : Status::Error);
 }
 
 void Dap::start_report(ByteWriter& response) const {

@@ -27,7 +27,7 @@ using simulator::TapChain;
 namespace {
 
 /// Every way the engine clocks bits: SPI2 at its fastest and slowest, and bit-banging.
-constexpr std::array kClocks{36'000'000U, 18'000'000U, 4'500'000U, 562'500U, 100'000U, 1'000U};
+constexpr std::array kClocks{18'000'000U, 9'000'000U, 562'500U, 140'625U, 100'000U, 1'000U};
 
 constexpr Request kReadControl{0x06};
 constexpr Request kReadSelect{0x0A};
@@ -258,18 +258,33 @@ TEST_CASE("every device's IDCODE is found, behind devices with and without one")
 TEST_CASE("the JTAG clock is the fastest that is not above the one asked for") {
   const RunningProbe probe;
   Jtag jtag{JtagChain{}, 0, 1'000'000};
-  CHECK(jtag.set_clock(100'000'000) == 36'000'000);
-  CHECK(jtag.set_clock(35'999'999) == 18'000'000);
-  CHECK(jtag.set_clock(562'500) == 562'500);
-  CHECK(jtag.set_clock(562'499) == 562'499);
+  CHECK(jtag.set_clock(100'000'000) == 18'000'000);
+  CHECK(jtag.set_clock(17'999'999) == 9'000'000);
+  CHECK(jtag.set_clock(140'625) == 140'625);
+  CHECK(jtag.set_clock(140'624) == 140'624);
   CHECK(jtag.set_clock(0) == 1'000);
 }
 
-TEST_CASE("the target has a whole clock to answer in") {
-  for (const std::uint32_t hz : {36'000'000U, 18'000'000U}) {
+TEST_CASE("the JTAG clock on the wire is no faster than it says") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedChain target;
+    const RunningProbe probe{&target};
+    Jtag jtag{JtagChain{}, 0, hz};
+    constexpr std::array<std::uint8_t, 16> kBytes{};
+    const auto start = probe.model.now();
+    CHECK(jtag.exchange(false, kBytes, {}, 128));
+    CHECK(probe.model.now() - start >= 128 * std::uint64_t{chip::ClockTree::kHclkHz} / hz);
+  }
+}
+
+TEST_CASE("an answer that takes long is in time at every clock") {
+  // 42 ns there and back: more than half a clock at 18 MHz, and most of it at 9 MHz.
+  constexpr std::uint64_t kLongRoundTrip = 6;
+  for (const std::uint32_t hz : kClocks) {
     CAPTURE(hz);
     Bench bench;
-    bench.probe.model.set_round_trip(chip::ClockTree::kHclkHz / hz);
+    bench.probe.model.set_round_trip(kLongRoundTrip);
     Jtag jtag{bench.description, 0, hz};
     jtag.send(kReset, kResetBits);
     REQUIRE(jtag.select(Bench::kArm));

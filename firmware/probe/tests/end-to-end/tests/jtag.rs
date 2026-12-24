@@ -20,7 +20,7 @@ const RAM: u64 = 0x8000_0000;
 
 /// What the firmware does with SPI2 at its fastest, in between and at its slowest, and
 /// bit-banged.
-const CLOCKS: [u32; 5] = [36_000_000, 9_000_000, 1_000_000, 562_500, 100_000];
+const CLOCKS: [u32; 5] = [18_000_000, 9_000_000, 1_000_000, 140_625, 100_000];
 
 fn tap(tap: impl SimTap + 'static) -> Box<dyn SimTap> {
     Box::new(tap)

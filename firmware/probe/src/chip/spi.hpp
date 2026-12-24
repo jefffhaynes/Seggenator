@@ -20,13 +20,9 @@ class Spi {
   /// The bus clock divided by 2 to the power of `exponent`, 1 to 8.
   struct Divider {
     std::uint8_t exponent;
+    bool operator==(const Divider&) const = default;
   };
-
-  /// When the peripheral samples its input.
-  enum class Sampling : std::uint8_t {
-    Normal,  ///< On the rising edge.
-    Late,    ///< Half a clock after it, for clocks so fast that the answer arrives late.
-  };
+  static constexpr Divider kFastest{1};
 
   constexpr Spi(std::uint32_t base, Peripheral peripheral)
       : peripheral_{peripheral},
@@ -35,8 +31,17 @@ class Spi {
         data_{base + 0x0C},
         high_speed_{base + 0x24} {}
 
-  /// Turns the peripheral on with this clock and sampling point. Works while it runs, too.
-  void start(Divider divider, Sampling sampling) const;
+  /// Turns the peripheral on with this clock. Works while it runs, too.
+  void start(Divider divider) const { start(divider, kNormalSampling); }
+
+  /// Turns the peripheral on with its fastest clock, half of the bus clock, and samples each bit
+  /// half a clock after the rising edge instead of on it. For answers that arrive late.
+  ///
+  /// The chip can do that at slower clocks, too, but there it depends on the lot that the chip is
+  /// from. According to the reference manual (V2.5, sections 20.4.1 and 20.4.10), early lots then
+  /// sample normally, and recent ones divide the bus clock by 2 to 9 instead of 2 to 256, which
+  /// would make a slow clock many times too fast. At half of the bus clock all of them agree.
+  void start_late() const { start(kFastest, kLateSampling); }
   /// Turns the peripheral off, whatever state it is in.
   void stop() const;
 
@@ -53,6 +58,11 @@ class Spi {
  private:
   enum class Flag : std::uint8_t { ReceiveReady = 0x01, TransmitEmpty = 0x02, Busy = 0x80 };
 
+  // What the high-speed register can hold.
+  static constexpr std::uint32_t kNormalSampling = 0;
+  static constexpr std::uint32_t kLateSampling = 1;
+
+  void start(Divider divider, std::uint32_t sampling) const;
   [[nodiscard]] bool wait_for(Flag flag, bool level) const;
 
   Peripheral peripheral_;

@@ -7,7 +7,7 @@ first boards haven't arrived. [STYLE.md](STYLE.md) is how the code is written.
 | Part | State |
 |---|---|
 | Start-up, clocks, watchdog, fault log | done |
-| SWD and JTAG, 1 kHz to 36 MHz | done |
+| SWD up to 36 MHz and JTAG up to 18 MHz, down to 1 kHz | done |
 | CMSIS-DAP v2 over high-speed USB | done |
 | Restart into the bootloader through DFU | done |
 | Bootloader: updates over USB, image check, a way out when the application keeps failing | done |

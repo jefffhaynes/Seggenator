@@ -55,6 +55,9 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
       if ((value & kEnable) != 0 && (bus_cycles_ << ((value & kDividerMask) >> 3)) < 2) {
         throw Failure{"the SPI's clock is faster than the 50 MHz that its pins are made for"};
       }
+      if ((value & kEnable) != 0 && samples_late() && (value & kDividerMask) != 0) {
+        throw Failure{"the SPI samples late at a clock where not every lot of the chip does"};
+      }
       if (shifting_ && !broken_) {
         throw Failure{"the SPI was reconfigured in the middle of a byte"};
       }
@@ -74,6 +77,9 @@ void SpiModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t no
       }
       break;
     case kHighSpeed:
+      if (enabled()) {
+        throw Failure{"the SPI's sampling point was changed while the peripheral was on"};
+      }
       high_speed_ = value;
       break;
     default:
@@ -95,7 +101,6 @@ std::optional<std::uint64_t> SpiModel::next_event() const {
 }
 
 SpiModel::Event SpiModel::step(bool input) {
-  const bool samples_late = (high_speed_ & 1) != 0;
   const auto sample = [&] {
     shift_in_ = static_cast<std::uint8_t>((std::uint32_t{shift_in_} >> 1) | (input ? 0x80U : 0U));
   };
@@ -111,7 +116,7 @@ SpiModel::Event SpiModel::step(bool input) {
     case Event::ClockRose:
       // The target only sees the edge after this, so `input` is still the bit before it.
       clock_ = true;
-      if (!samples_late) {
+      if (!samples_late()) {
         sample();
       }
       next_ = Event::Sampled;
@@ -119,7 +124,7 @@ SpiModel::Event SpiModel::step(bool input) {
       break;
     case Event::Sampled:
       // Half a clock after the rising edge, just before the next falling edge.
-      if (samples_late) {
+      if (samples_late()) {
         sample();
       }
       ++bit_;

@@ -16,7 +16,6 @@ using board::kJtagDataOut;
 using chip::kSpi2Bus;
 using chip::PinBank;
 using chip::PinMode;
-using chip::Spi;
 
 /// TMS goes out on the pin that sends SWD's data.
 constexpr chip::Pin kModeSelect = board::kSwdDataOut;
@@ -273,10 +272,13 @@ void Jtag::load_instruction(std::uint8_t instruction) {
 }
 
 void Jtag::start_spi() const {
-  if (const auto divider = clock_.divider()) {
-    kSpi2Bus.start(*divider, Spi::Sampling::Late);
-  } else {
+  const auto divider = clock_.divider();
+  if (!divider) {
     kSpi2Bus.stop();
+  } else if (clock_.fastest()) {
+    kSpi2Bus.start_late();
+  } else {
+    kSpi2Bus.start(*divider);
   }
 }
 

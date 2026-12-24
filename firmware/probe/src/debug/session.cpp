@@ -55,13 +55,9 @@ void Session::set_idle_cycles(std::uint8_t cycles) {
   }
 }
 
-bool Session::set_sampling(chip::Spi::Sampling sampling) {
+bool Session::set_late_sampling(bool late) {
   auto* const swd = std::get_if<Swd>(&wire_);
-  if (swd == nullptr) {
-    return false;
-  }
-  swd->set_sampling(sampling);
-  return true;
+  return swd != nullptr && swd->set_late_sampling(late);
 }
 
 bool Session::set_jtag_chain(std::span<const std::uint8_t> instruction_lengths) {

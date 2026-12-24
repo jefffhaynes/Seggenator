@@ -45,10 +45,7 @@ struct SwdOptions {
 /// back.
 class Swd {
  public:
-  static constexpr WireClock::Source kSource{
-      .bus_hz = chip::ClockTree::kPclk2Hz,
-      .max_hz = chip::ClockTree::kPclk2Hz / 2,
-  };
+  static constexpr WireClock::Source kSource{chip::ClockTree::kPclk2Hz};
 
   Swd(const SwdOptions& options, std::uint32_t hz);
   ~Swd();
@@ -61,9 +58,10 @@ class Swd {
   /// clock.
   std::uint32_t set_clock(std::uint32_t hz);
 
-  /// Overrides the sampling point until the next `set_clock`. At 36 MHz, which one works depends
-  /// on the target and the cable, and the host finds out by trying.
-  void set_sampling(chip::Spi::Sampling sampling);
+  /// Reads each bit half a clock later or not, whatever `set_clock` picked, until its next call.
+  /// At 36 MHz, which one works depends on the target and the cable, and the host finds out by
+  /// trying. Slower clocks only have the normal sampling point: false if asked for the late one.
+  [[nodiscard]] bool set_late_sampling(bool late);
 
   /// One transaction. Access-port reads are posted: the value belongs to the previous one.
   [[nodiscard]] Answer access(Request request, std::uint32_t data) const;
@@ -123,7 +121,7 @@ class Swd {
   board::TargetDrive drive_;
   SwdOptions options_;
   WireClock clock_;
-  chip::Spi::Sampling sampling_ = chip::Spi::Sampling::Normal;
+  bool late_sampling_ = false;
 };
 
 }  // namespace dseg::debug

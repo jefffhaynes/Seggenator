@@ -17,8 +17,9 @@
 //! ```
 //!
 //! `--serial <serial>` picks one probe when several are plugged in. The `dpidr` check runs
-//! at 1000 kHz unless given a clock, and tries both of the firmware's SWD read sampling
-//! points, so a board whose round trip is outside one of them still shows which works.
+//! at 1000 kHz unless given a clock. At the fastest one, 36 MHz, the firmware has two sampling
+//! points for SWD reads, and the check tries both, because which of them works depends on the
+//! round trip through the probe, the cable and the target.
 
 use std::process::ExitCode;
 
@@ -230,7 +231,11 @@ fn dpidr<T: DapTransport>(dap: &mut CmsisDap<T>, khz: u32) -> Result<()> {
         // DAP_Connect and DAP_SWJ_Clock put the firmware back on the default sampling
         // point for the clock, so the choice is sent after them.
         dap.connect(Wire::Swd)?;
-        dap.command(&[VENDOR_SWD_SAMPLE_LATE, u8::from(late)])?;
+        let answer = dap.command(&[VENDOR_SWD_SAMPLE_LATE, u8::from(late)])?;
+        if answer.get(1) != Some(&0) {
+            println!("{khz} kHz, {name} sampling: not at this clock");
+            continue;
+        }
         match read_dpidr(dap) {
             Ok(idr) => {
                 any = true;

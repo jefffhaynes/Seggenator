@@ -57,7 +57,7 @@ design in full; in short:
 |---|---|
 | Host link | USB 2.0 high speed (480 Mbit/s), USB-C |
 | MCU | WCH CH32V305GBU6: 144 MHz RISC-V with a high-speed USB controller and PHY |
-| Target interface | SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying), SWO, a virtual COM port, nTRST and reset |
+| Target interface | SWD and JTAG clocked from SPI at up to 18 MHz (36 MHz worth trying for SWD), SWO, a virtual COM port, nTRST and reset |
 | Target voltage | 1.2 to 5.5 V, with a 74LVC1T45 translator on every line |
 | Target power | 3.3 V on VTREF, switched, about 300 mA. Rev B feeds it from a regulator of its own, so a target with a higher supply can't reach the probe's 3.3 V rail; on Rev A, as ordered, the interlock meant to stop that doesn't work (see [Target power](hardware/probe-hs/README.md#target-power)) |
 | Connectors | J-Link's 20-pin 2.54 mm and Arm's 10-pin 1.27 mm Cortex Debug, both keyed box headers. The [target adapter](hardware/target-adapter/) adds STM32's STDC14, TI's 14-pin JTAG, Arm's 20-pin Cortex Debug+ETM and Raspberry Pi's 3-pin debug connector |

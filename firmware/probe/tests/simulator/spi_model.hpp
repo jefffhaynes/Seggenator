@@ -46,6 +46,7 @@ class SpiModel {
 
   void start_byte(std::uint8_t byte, std::uint64_t at);
   void finish_byte();
+  [[nodiscard]] bool samples_late() const { return (high_speed_ & 1) != 0; }
   /// Core clock cycles in half an SPI clock.
   [[nodiscard]] std::uint64_t half_clock() const;
 

@@ -7,13 +7,14 @@
 /// the rising edge, which is SPI mode 3. The SPI can't make TMS, but TMS only changes where the
 /// TAPs change state and at the end of a scan. In between, whole bytes go through the SPI.
 ///
-/// TDO starts out on a falling edge, so the way through the translators and the target would
-/// have only half a clock until the rising edge. The target can't change TDO again before the
-/// next falling edge, though, so sampling just ahead of that is always right and gives it a
-/// whole clock.
+/// SPI2 divides 36 MHz by 2 to 256, for 18 MHz down to 140.625 kHz. Below that everything is
+/// bit-banged.
 ///
-/// SPI2 divides 144 MHz by 4 to 256, for 36 MHz down to 562.5 kHz. Half of 144 MHz would be more
-/// than the pins are rated for. Below that range everything is bit-banged.
+/// TDO starts out on a falling edge, so its way through the translators and the target has only
+/// half a clock until the rising edge. That is 55 ns at 9 MHz, of which SPI2 needs 10 ns, and the
+/// way takes about 15 to 35 ns. At 18 MHz it is too short, so SPI2 samples late there: just ahead
+/// of the next falling edge, before which the target can't change TDO again. A whole clock at
+/// 36 MHz would be too short for most targets once more.
 
 #pragma once
 
@@ -34,10 +35,7 @@ namespace dseg::debug {
 /// back. It assumes that the TAPs are in Run-Test/Idle at each access, as CMSIS-DAP does.
 class Jtag {
  public:
-  static constexpr WireClock::Source kSource{
-      .bus_hz = chip::ClockTree::kPclk1Hz,
-      .max_hz = chip::ClockTree::kPclk1Hz / 4,
-  };
+  static constexpr WireClock::Source kSource{chip::ClockTree::kPclk1Hz};
 
   Jtag(const JtagChain& chain, std::uint8_t idle_cycles, std::uint32_t hz);
   ~Jtag();
