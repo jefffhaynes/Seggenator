@@ -1,6 +1,7 @@
 /// The application's boundary with TinyUSB, which is written in C: everything that has to be a C
 /// function or takes the library's types is in this file or in `stack.cpp`, and nowhere else.
 
+#include <chrono>
 #include <cstdint>
 #include <span>
 #include <utility>
@@ -57,16 +58,16 @@ class Driver {
     return active_device->opened(first, Stack::speed()) ? length : 0;
   }
 
-  static bool transfer_done(std::uint8_t /*port*/, std::uint8_t address, xfer_result_t result,
-                            std::uint32_t length) {
+  [[nodiscard]] static bool transfer_done(std::uint8_t /*port*/, std::uint8_t address,
+                                          xfer_result_t result, std::uint32_t length) {
     active_device->transfer_done(Endpoint{address}, result == XFER_RESULT_SUCCESS ? length : 0);
     return true;
   }
 
   /// Handles the control requests to an interface or an endpoint. False stalls a request of the
   /// serial port's class, which tells the host that the probe does not have it or can't do it.
-  static bool control(std::uint8_t port, std::uint8_t stage,
-                      const tusb_control_request_t* request) {
+  [[nodiscard]] static bool control(std::uint8_t port, std::uint8_t stage,
+                                    const tusb_control_request_t* request) {
     // The library has the request's type as a byte and, in a union with it, as bit fields.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
     const auto type = request->bmRequestType_bit;
@@ -91,8 +92,8 @@ class Driver {
     }
   }
 
-  static bool control_serial(std::uint8_t port, std::uint8_t stage,
-                             const tusb_control_request_t* request) {
+  [[nodiscard]] static bool control_serial(std::uint8_t port, std::uint8_t stage,
+                                           const tusb_control_request_t* request) {
     SerialInterface& serial = active_device->serial();
     switch (request->bRequest) {
       case CDC_REQUEST_SET_LINE_CODING:

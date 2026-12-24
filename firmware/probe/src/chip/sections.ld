@@ -67,6 +67,9 @@ SECTIONS
     } >FLASH
     ASSERT(link_constructors_start == link_constructors_end, "a static object needs a constructor to run: make it constinit")
 
+    /* The C library calls this to get memory for malloc. */
+    ASSERT(!DEFINED(_sbrk), "something uses the heap: there is none")
+
     /DISCARD/ :
     {
         *(.eh_frame .eh_frame_hdr .fini_array .fini_array.* .comment)

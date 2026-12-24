@@ -35,7 +35,7 @@ class SerialInterface {
   // What the USB stack reports.
 
   /// The host has configured the device: open the endpoints.
-  bool opened(std::uint16_t max_packet_size);
+  [[nodiscard]] bool opened(std::uint16_t max_packet_size);
   void data_arrived(std::size_t length);
   /// The host has made the endpoint for its bytes start over. Those that have arrived stay.
   void receiver_restarted();

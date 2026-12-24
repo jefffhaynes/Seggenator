@@ -8,6 +8,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string_view>
 
 #include "chip/peripheral.hpp"
 #include "platform.hpp"
@@ -19,8 +21,7 @@ namespace dseg::usb {
 namespace {
 
 /// The device that the stack runs. The library's callbacks carry no context, so they find it here.
-class Active {
- public:
+struct Active {
   const DeviceDescription* description = nullptr;
   std::span<const std::string_view> names;
 };

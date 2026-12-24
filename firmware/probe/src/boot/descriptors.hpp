@@ -18,7 +18,7 @@ class Descriptors {
   /// The most that a host may send in one block. More makes updates faster and takes as much RAM.
   static constexpr std::uint16_t kBlockSize = 2048;
 
-  static const usb::DeviceDescription kDescription;
+  static constinit const usb::DeviceDescription kDescription;
 };
 
 }  // namespace dseg::boot

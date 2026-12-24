@@ -63,9 +63,9 @@ Each directory may use the ones above it in this table, and none below.
 | `chip/` | Drivers for the CH32V305, its start-up code and linker scripts |
 | `board/` | The pin map, what the probe drives when, and its USB identity |
 | `debug/` | SWD, JTAG, the debug session, trace capture, and the commands of CMSIS-DAP and of dseg's own protocol |
-| `usb/` | Descriptors, one class for each interface, and the boundary with TinyUSB |
+| `usb/` | Descriptors, one class for each interface, and the boundary with TinyUSB. What both images need is in `stack.*`, `device_description.hpp` and `descriptor_writer.hpp` |
 | `app/` | `main` and the loop that ties it together |
-| `boot/` | The bootloader, a program of its own. It uses `platform/`, `core/`, `chip/` and `board/` |
+| `boot/` | The bootloader, a program of its own. It uses `platform/`, `core/`, `chip/`, `board/`, and the shared part of `usb/` |
 
 ## How it stays up
 
@@ -234,6 +234,10 @@ On purpose, and nearly all in how it copes with trouble:
   packet that was still waiting goes out at the new rate.
 - The serial port can add a parity bit and a second stop bit, and refuses what it can't do. The Rust version takes any
   format and rate, reports it back, and runs without parity at some rate that it can make.
+- JTAG ends at 18 MHz. The Rust version goes up to 36 MHz, where it takes a fast target and a short cable to read the
+  answers right.
+- The vendor command `0x83`, which has SWD read its answers later, says so when it can't: without an SWD session, and
+  at any clock but 36 MHz. The Rust version always answers OK.
 - The serial port ends at 2.25 Mbit/s, where the Rust version goes up to 9 Mbit/s. It shares its bus clock with JTAG,
   which needs a slow one to read late answers safely on every lot of the chip.
 - CMSIS-DAP and dseg's own protocol have a session each, and the last one to connect gets the cable. In the Rust version

@@ -158,19 +158,19 @@ class Batch {
 
   /// Runs one operation. False if the batch has failed, now or earlier; it then ignores
   /// operations.
-  bool run(const Operation& operation);
+  [[nodiscard]] bool run(const Operation& operation);
 
   [[nodiscard]] Result finish();
 
  private:
-  bool post_read(Request request);
-  bool collect_posted_read();
-  bool read(Request request);
-  bool wait_for_value(const Operation& operation);
-  bool write(const Operation& operation);
+  [[nodiscard]] bool post_read(Request request);
+  [[nodiscard]] bool collect_posted_read();
+  [[nodiscard]] bool read(Request request);
+  [[nodiscard]] bool wait_for_value(const Operation& operation);
+  [[nodiscard]] bool write(const Operation& operation);
 
   /// Notes how an access ended. True if it was OK.
-  bool check(Ack ack);
+  [[nodiscard]] bool check(Ack ack);
   void complete() { ++completed_; }
 
   Session& session_;

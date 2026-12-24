@@ -228,12 +228,8 @@ bool Batch::run(const Operation& operation) {
 }
 
 Batch::Result Batch::finish() {
-  if (ack_ == Ack::Ok) {
-    if (read_posted_) {
-      collect_posted_read();
-    } else if (write_unchecked_) {
-      check(session_.access(Request::read_buffer()).ack);
-    }
+  if (ack_ == Ack::Ok && collect_posted_read() && write_unchecked_) {
+    ack_ = session_.access(Request::read_buffer()).ack;
   }
   return {.completed = completed_, .ack = ack_};
 }

@@ -54,7 +54,7 @@ enum class FunctionName : std::uint8_t {
 
 class Descriptors {
  public:
-  static const DeviceDescription kDescription;
+  static constinit const DeviceDescription kDescription;
 
   /// How many bytes of the configuration describe the function that `first` belongs to, from the
   /// descriptor of `first` on. 0 if `first` is not a function's first interface.

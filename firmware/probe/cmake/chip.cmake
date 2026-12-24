@@ -10,6 +10,11 @@ add_compile_options(
   $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
   $<$<COMPILE_LANGUAGE:CXX>:-fno-threadsafe-statics>
   -fno-asynchronous-unwind-tables
+  # The fault log says where a check failed by an address in flash. These two would have many callers
+  # share one address: by leaving the unlikely part of a small function, such as a span's check of
+  # its index, in one place when the rest is inlined, and by merging functions that turn out alike.
+  -fno-partial-inlining
+  -fno-ipa-icf
 )
 get_directory_property(options COMPILE_OPTIONS)
 target_compile_options(firmware PRIVATE ${options})

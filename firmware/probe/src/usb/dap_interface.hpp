@@ -39,7 +39,7 @@ class DapInterface {
   // What the USB stack reports.
 
   /// The host has configured the device: open the endpoints.
-  bool opened(std::uint16_t max_packet_size);
+  [[nodiscard]] bool opened(std::uint16_t max_packet_size);
   void request_arrived(std::size_t length);
   void answer_sent();
   /// The host has made an endpoint start over: the one for requests, which drops those that have

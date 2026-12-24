@@ -368,6 +368,21 @@ TEST_CASE("the descriptors say what the bootloader is, and why it runs") {
   CHECK(ByteReader{dfu.subspan(5)}.u16() == Descriptors::kBlockSize);
 }
 
+TEST_CASE("the bootloader has one configuration, which is the same at either speed") {
+  BootingProbe probe;
+  probe.reset(ResetKind::PowerOn);
+  Update update{probe, StayReason::Requested};
+  DfuHost& host = update.host;
+  constexpr std::uint8_t kConfiguration = 2;
+  constexpr std::uint8_t kOtherSpeedConfiguration = 7;
+  auto expected = host.descriptor(kConfiguration).value();
+  expected[1] = kOtherSpeedConfiguration;
+  CHECK(host.descriptor(kOtherSpeedConfiguration) == expected);
+  probe.model().expect_library_refusal();
+  CHECK_FALSE(host.descriptor(kConfiguration, 1).has_value());
+  CHECK_FALSE(host.descriptor(kOtherSpeedConfiguration, 1).has_value());
+}
+
 TEST_CASE("Windows finds the descriptors that bind WinUSB") {
   BootingProbe probe;
   probe.reset(ResetKind::PowerOn);

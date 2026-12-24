@@ -66,7 +66,8 @@ Answer Swd::transact(Request request, std::uint32_t data) {
   constexpr std::uint32_t kAckWait = 0b010;
   constexpr std::uint32_t kAckFault = 0b100;
 
-  // If the SPI fails, nobody knows where the target is in the transaction, so no more clocks go out.
+  // If the SPI fails, nobody knows where the target is in the transaction, so no more clocks go
+  // out.
   send_bytes(header(request), 1);
   if (spi_.failed()) {
     return {.ack = Ack::NoResponse};

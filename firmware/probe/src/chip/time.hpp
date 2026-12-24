@@ -45,7 +45,7 @@ class DeadlineOn {
    public:
     /// Implicit, so that a constant from `<chrono>` will do wherever this is wanted.
     template <typename Rep, typename Period>
-    // NOLINTNEXTLINE(google-explicit-constructor)
+    // NOLINTNEXTLINE(google-explicit-constructor,misc-explicit-constructor)
     consteval Limit(std::chrono::duration<Rep, Period> time)
         : time_{std::chrono::duration_cast<typename Clock::duration>(time)} {
       if (time > Clock::duration::max()) {

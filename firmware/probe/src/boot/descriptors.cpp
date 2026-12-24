@@ -73,7 +73,7 @@ constexpr usb::DeviceDescription::Configuration kAtEitherSpeed{
 
 }  // namespace
 
-constinit const usb::DeviceDescription Descriptors::kDescription{
+constexpr usb::DeviceDescription Descriptors::kDescription{
     .device = kDevice.bytes(),
     .qualifier = kDeviceQualifier.bytes(),
     .full_speed = kAtEitherSpeed,

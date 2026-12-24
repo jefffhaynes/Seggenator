@@ -11,7 +11,9 @@ if(LINT)
   if(CMAKE_CROSSCOMPILING)
     # Clang reads the code as the cross compiler does: same architecture, same headers.
     list(APPEND lint_command
-      --extra-arg=--target=riscv32-unknown-elf --extra-arg=-nostdinc --extra-arg=-Qunused-arguments)
+      --extra-arg=--target=riscv32-unknown-elf --extra-arg=-nostdinc --extra-arg=-Qunused-arguments
+      # Clang doesn't know these options.
+      --removed-arg=-fno-partial-inlining --removed-arg=-fno-ipa-icf)
     foreach(directory IN LISTS CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
       list(APPEND lint_command --extra-arg=-isystem${directory})
     endforeach()

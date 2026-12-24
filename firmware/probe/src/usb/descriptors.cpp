@@ -1,5 +1,10 @@
 #include "usb/descriptors.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+#include <utility>
+
 #include "board/identity.hpp"
 #include "usb/descriptor_writer.hpp"
 
@@ -198,7 +203,7 @@ constexpr Descriptor<StandardWriter, StandardWriter::kObjectStoreLength> kObject
 
 }  // namespace
 
-constinit const DeviceDescription Descriptors::kDescription{
+constexpr DeviceDescription Descriptors::kDescription{
     .device = kDevice.bytes(),
     .qualifier = kDeviceQualifier.bytes(),
     .full_speed = {.in_use = kFullSpeed.bytes(), .at_other_speed = kFullSpeedOnRequest.bytes()},
