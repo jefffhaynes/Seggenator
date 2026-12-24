@@ -43,10 +43,18 @@ constexpr std::uint32_t kHighestCoreHz = 144'000'000;
 constexpr double kCrystalStart = 4e-3;
 constexpr double kPllLock = 200e-6;
 
-/// What a prescaler of a bus divides by, from its three bits.
-constexpr std::uint32_t prescaler(std::uint32_t bits) {
-  return bits < 0b100 ? 1U : 2U << (bits & 0b11);
-}
+/// The divider between the core's clock and a bus's.
+class Prescaler {
+ public:
+  explicit constexpr Prescaler(std::uint32_t bits) : bits_{bits} {}
+
+  [[nodiscard]] constexpr std::uint32_t divider() const {
+    return bits_ < 0b100 ? 1U : 2U << (bits_ & 0b11);
+  }
+
+ private:
+  std::uint32_t bits_;
+};
 
 }  // namespace
 
@@ -118,7 +126,9 @@ void ClockModel::switch_oscillators(std::uint64_t now) {
   if ((control & kPllOn) == 0) {
     pll_ready_at_.reset();
   } else if (!pll_ready_at_) {
-    if (field(kConfiguration, 16, 1) == 1 && !(crystal_ready_at_ && now >= *crystal_ready_at_)) {
+    const bool from_crystal = field(kConfiguration, 16, 1) == 1;
+    const bool crystal_ready = crystal_ready_at_ && now >= *crystal_ready_at_;
+    if (from_crystal && !crystal_ready) {
       throw Failure{"the PLL was turned on before the crystal was ready"};
     }
     pll_ready_at_ = after(kPllLock, pll_works_);
@@ -172,9 +182,9 @@ std::uint32_t ClockModel::pll_hz() const {
 std::uint32_t ClockModel::bus_cycles(Bus bus) const {
   switch (bus) {
     case Bus::Apb1:
-      return prescaler(field(kConfiguration, 8, 3));
+      return Prescaler{field(kConfiguration, 8, 3)}.divider();
     case Bus::Apb2:
-      return prescaler(field(kConfiguration, 11, 3));
+      return Prescaler{field(kConfiguration, 11, 3)}.divider();
     default:
       return 1;
   }
@@ -195,10 +205,14 @@ bool ClockModel::internal_oscillator_on() const {
 }
 
 bool ClockModel::feeds(Bus bus, unsigned bit) const {
-  const std::uint32_t offset = bus == Bus::Ahb    ? kAhbClocks
-                               : bus == Bus::Apb1 ? kApb1Clocks
-                                                  : kApb2Clocks;
-  return field(offset, bit, 1) == 1;
+  switch (bus) {
+    case Bus::Apb1:
+      return field(kApb1Clocks, bit, 1) == 1;
+    case Bus::Apb2:
+      return field(kApb2Clocks, bit, 1) == 1;
+    default:
+      return field(kAhbClocks, bit, 1) == 1;
+  }
 }
 
 void ClockModel::require_usb() const {

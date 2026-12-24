@@ -120,7 +120,7 @@ class Windows {
  public:
   /// What it finds out about an interface.
   struct Function {
-    std::uint8_t interface;
+    std::uint8_t interface = 0;
     /// The driver that it asks for, and what the driver should note in the registry.
     std::string driver;
     std::string property;
