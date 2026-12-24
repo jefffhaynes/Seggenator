@@ -1,4 +1,4 @@
-#include "boot/usb_host.hpp"
+#include "boot/dfu_host.hpp"
 
 #include <algorithm>
 #include <array>
@@ -33,17 +33,17 @@ class Controller {
 
 }  // namespace
 
-UsbHost::UsbHost(std::function<void()> run_device) : run_device_{std::move(run_device)} {
+DfuHost::DfuHost(std::function<void()> run_device) : run_device_{std::move(run_device)} {
   Controller::ready.reset();
   Controller::stalled = false;
 }
 
-UsbHost::~UsbHost() {
+DfuHost::~DfuHost() {
   // The library keeps its state in static variables. This is the device being switched off.
   tud_deinit(kPort);
 }
 
-void UsbHost::reset_bus() {
+void DfuHost::reset_bus() {
   if (!Controller::started) {
     throw Failure{"the device is not connected to the bus"};
   }
@@ -53,12 +53,12 @@ void UsbHost::reset_bus() {
   run_device_();
 }
 
-bool UsbHost::configure() {
+bool DfuHost::configure() {
   return write({.type = 0x00, .request = TUSB_REQ_SET_ADDRESS, .value = 5, .index = 0}) &&
          write({.type = 0x00, .request = TUSB_REQ_SET_CONFIGURATION, .value = 1, .index = 0});
 }
 
-std::optional<std::vector<std::uint8_t>> UsbHost::read(const Request& request,
+std::optional<std::vector<std::uint8_t>> DfuHost::read(const Request& request,
                                                        std::uint16_t length) {
   std::vector<std::uint8_t> data;
   if (!transfer(request, length, {}, data)) {
@@ -67,12 +67,12 @@ std::optional<std::vector<std::uint8_t>> UsbHost::read(const Request& request,
   return data;
 }
 
-bool UsbHost::write(const Request& request, std::span<const std::uint8_t> data) {
+bool DfuHost::write(const Request& request, std::span<const std::uint8_t> data) {
   std::vector<std::uint8_t> nothing;
   return transfer(request, static_cast<std::uint16_t>(data.size()), data, nothing);
 }
 
-std::optional<std::vector<std::uint8_t>> UsbHost::descriptor(std::uint8_t type,
+std::optional<std::vector<std::uint8_t>> DfuHost::descriptor(std::uint8_t type,
                                                              std::uint8_t index) {
   constexpr std::uint16_t kPlenty = 1024;
   return read({.type = 0x80,
@@ -82,7 +82,7 @@ std::optional<std::vector<std::uint8_t>> UsbHost::descriptor(std::uint8_t type,
               kPlenty);
 }
 
-std::string UsbHost::string(std::uint8_t index) {
+std::string DfuHost::string(std::uint8_t index) {
   const auto units = descriptor(TUSB_DESC_STRING, index).value();
   std::string text;
   for (std::size_t offset = 2; offset < units.size(); offset += 2) {
@@ -91,7 +91,7 @@ std::string UsbHost::string(std::uint8_t index) {
   return text;
 }
 
-bool UsbHost::transfer(const Request& request, std::uint16_t length,
+bool DfuHost::transfer(const Request& request, std::uint16_t length,
                        std::span<const std::uint8_t> out, std::vector<std::uint8_t>& in) {
   const std::array setup{
       request.type,

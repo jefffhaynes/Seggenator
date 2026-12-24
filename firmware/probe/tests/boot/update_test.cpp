@@ -9,8 +9,8 @@
 
 #include "boot/bootloader.hpp"
 #include "boot/descriptors.hpp"
+#include "boot/dfu_host.hpp"
 #include "boot/probe.hpp"
-#include "boot/usb_host.hpp"
 #include "chip/clock_tree.hpp"
 #include "chip/handoff.hpp"
 #include "core/byte_io.hpp"
@@ -25,8 +25,8 @@ using boot::StayReason;
 using core::ByteReader;
 using simulator::BootingProbe;
 using simulator::ChipReset;
+using simulator::DfuHost;
 using simulator::SampleImage;
-using simulator::UsbHost;
 using ResetKind = BootingProbe::ResetKind;
 
 namespace {
@@ -116,7 +116,7 @@ class Update {
   Bootloader bootloader_;
 
  public:
-  UsbHost host;
+  DfuHost host;
 };
 
 }  // namespace
@@ -208,7 +208,7 @@ TEST_CASE("the descriptors say what the bootloader is, and why it runs") {
   BootingProbe probe;
   probe.reset(ResetKind::PowerOn);
   Update update{probe, StayReason::Failing};
-  UsbHost& host = update.host;
+  DfuHost& host = update.host;
 
   const auto device = host.descriptor(1).value();
   REQUIRE(device.size() == 18);

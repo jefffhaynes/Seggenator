@@ -11,7 +11,7 @@ namespace dseg::simulator {
 
 /// A USB host with the bootloader plugged into it: the other side of TinyUSB's interface for
 /// device controllers. It knows only control transfers, which is all that DFU needs.
-class UsbHost {
+class DfuHost {
  public:
   struct Request {
     std::uint8_t type;
@@ -21,10 +21,10 @@ class UsbHost {
   };
 
   /// `run_device` is one pass of the device's main loop.
-  explicit UsbHost(std::function<void()> run_device);
-  ~UsbHost();
-  UsbHost(const UsbHost&) = delete;
-  UsbHost& operator=(const UsbHost&) = delete;
+  explicit DfuHost(std::function<void()> run_device);
+  ~DfuHost();
+  DfuHost(const DfuHost&) = delete;
+  DfuHost& operator=(const DfuHost&) = delete;
 
   /// Resets the bus, which is also how a device notices that it has been plugged in.
   void reset_bus();

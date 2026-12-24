@@ -42,11 +42,11 @@ target_compile_options(tinyusb-boot PRIVATE -fexceptions)
 # A program of its own, because the unit tests stand in for the application's USB stack and these
 # use the real one, on a simulated host.
 add_executable(boot-tests
+  tests/boot/dfu_host.cpp
   tests/boot/flash_test.cpp
   tests/boot/launcher_test.cpp
   tests/boot/update_test.cpp
   tests/boot/updater_test.cpp
-  tests/boot/usb_host.cpp
   tests/unit/main.cpp
 )
 target_include_directories(boot-tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
