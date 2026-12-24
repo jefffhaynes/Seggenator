@@ -1,9 +1,15 @@
 # Runs clippy and the host workspace's tests on macOS once a day, and on demand from this
 # workflow's page (Run workflow).
 #
-# It is apart from ci.yml because GitHub often has no hosted Mac free: a job that gets none is
-# cancelled after about 15 minutes, which would fail a pull request that has nothing wrong
-# with it. release.yml still builds and tests the macOS packages for every release.
+# It is apart from ci.yml because GitHub often has no hosted Mac free, which must not fail a
+# pull request that has nothing wrong with it. release.yml still builds and tests the macOS
+# packages for every release.
+#
+# How a run ends says what happened:
+#
+#   Success     the tests ran on a Mac and passed
+#   Failure     the tests ran on a Mac and failed
+#   Cancelled   no Mac was free, so nothing ran (or a newer run replaced this one)
 
 name: macOS tests
 
@@ -39,3 +45,39 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
+
+  # GitHub cancels a job that has waited about 15 minutes for a runner, but reports the whole
+  # run as failed. Cancelling the run before then keeps "failed" for real failures.
+  no-mac:
+    name: Cancel if no Mac is free
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write # to cancel this run
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      MAC_JOB: Rust (macOS)
+      WAIT_MINUTES: 12
+    steps:
+      - name: Wait for the Mac job to start
+        run: |
+          while [ $SECONDS -lt $((15 * 60)) ]; do
+            # A failed request is only tried again. It neither fails nor cancels the run.
+            job=$(gh api "$RUN/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.name == env.MAC_JOB) | [.status, .created_at] | @tsv') || job=
+            if [ -n "$job" ]; then
+              IFS=$'\t' read -r status created <<<"$job"
+              echo "$(date -u +%T) $status"
+              case $status in
+                in_progress | completed) exit 0 ;;
+              esac
+              # GitHub's 15 minutes count from the Mac job's creation. This job can start later.
+              if [ $(($(date +%s) - $(date -d "$created" +%s))) -ge $((WAIT_MINUTES * 60)) ]; then
+                echo "::notice::GitHub had no Mac free, so the macOS tests did not run."
+                gh api -X POST "$RUN/cancel" && exit 0
+              fi
+            fi
+            sleep 20
+          done
+          echo "::warning::Could not cancel this run, so GitHub may report it as failed."

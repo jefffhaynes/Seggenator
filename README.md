@@ -183,8 +183,13 @@ On Windows the host build uses the MSVC toolchain.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every pull request and
 every push to main, with the tests on Linux and Windows. The same tests run on macOS once a
-day ([`macos.yml`](.github/workflows/macos.yml)), because GitHub often has no Mac free. CI
-also fails on any change `cargo fmt` would make and on any clippy warning, so run these
+day ([`macos.yml`](.github/workflows/macos.yml)), because GitHub often has no Mac free. A
+[macOS run](https://github.com/jefffhaynes/dseg/actions/workflows/macos.yml) that shows as
+cancelled got no Mac and tested nothing; the
+[passing runs](https://github.com/jefffhaynes/dseg/actions/workflows/macos.yml?query=is%3Asuccess)
+show when the tests last passed.
+
+CI also fails on any change `cargo fmt` would make and on any clippy warning, so run these
 before pushing:
 
 ```
