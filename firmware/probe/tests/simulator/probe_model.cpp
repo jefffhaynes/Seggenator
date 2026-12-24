@@ -380,7 +380,10 @@ std::uint32_t ProbeModel::writable_address_of(std::span<std::uint8_t> memory) {
 }
 
 void ProbeModel::library_check_failed() {
-  throw Failure{"a check of the USB stack failed: the firmware used it in a way it does not allow"};
+  if (!library_may_refuse_) {
+    throw Failure{
+        "a check of the USB stack failed: the firmware used it in a way it does not allow"};
+  }
 }
 
 void ProbeModel::halt() {

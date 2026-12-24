@@ -44,7 +44,7 @@ const Bytes kDevice{
 /// At high speed.
 const Bytes kConfiguration{
     9,    0x02, 146,  0,    5,    1,    0,    0x80,
-    100,  // 146 bytes, 5 interfaces, bus-powered, 200 mA.
+    250,  // 146 bytes, 5 interfaces, bus-powered, 500 mA.
 
     9,    0x04, 0,    0,    3,    0xFF, 0x00, 0x00,
     4,                                      // Interface 0: CMSIS-DAP.
@@ -257,6 +257,46 @@ TEST_CASE("at full speed only the size of the packets differs") {
   CHECK(Reader{bench}.descriptor(kConfigurationType) == expected);
 }
 
+TEST_CASE("a computer may ask what the probe would be at the other speed") {
+  constexpr std::uint8_t kConfigurationType = 2;
+  constexpr std::uint8_t kOtherSpeedType = 7;
+  const auto read = [](usb::Speed speed, std::uint8_t type) {
+    Bench bench{speed};
+    return Reader{bench}.descriptor(type);
+  };
+  for (const usb::Speed speed : {usb::Speed::High, usb::Speed::Full}) {
+    const usb::Speed other = speed == usb::Speed::High ? usb::Speed::Full : usb::Speed::High;
+    Bytes expected = read(other, kConfigurationType);
+    expected[1] = kOtherSpeedType;
+    CHECK(read(speed, kOtherSpeedType) == expected);
+  }
+}
+
+TEST_CASE("a computer that wants another configuration than the only one is refused") {
+  Bench bench;
+  constexpr std::uint8_t kToDevice = 0x00;
+  constexpr std::uint8_t kSetConfiguration = 9;
+  bench.probe.model.expect_library_refusal();
+  CHECK_FALSE(bench
+                  .control({.type = kFromDevice,
+                            .request = kGetDescriptor,
+                            .value = 0x0201,
+                            .index = 0,
+                            .length = 9})
+                  .accepted);
+  CHECK_FALSE(bench
+                  .control({.type = kToDevice,
+                            .request = kSetConfiguration,
+                            .value = 5,
+                            .index = 0,
+                            .length = 0})
+                  .accepted);
+  bench.host.reset();
+  bench.run_until([&] { return !bench.host.configured(); });
+  bench.run_until([&] { return bench.host.configured(); });
+  CHECK(bench.dap({0x03}) == Bytes{0x03, 0x00});
+}
+
 TEST_CASE("the names that programs look for") {
   Bench bench;
   Reader reader{bench};
@@ -310,7 +350,7 @@ TEST_CASE("dfu-util sends the probe into its bootloader") {
   CHECK(chip::BackupMemory::read(chip::BackupMemory::Slot::BootRequest) == 0xB007'DF00);
 }
 
-TEST_CASE("the serial port keeps the rate and the format that it was given") {
+TEST_CASE("the serial port keeps the format that it was given, unless it can't do it") {
   Bench bench;
   constexpr std::uint8_t kClassToInterface = 0x21;
   constexpr std::uint8_t kClassFromInterface = 0xA1;
@@ -318,6 +358,16 @@ TEST_CASE("the serial port keeps the rate and the format that it was given") {
   constexpr std::uint8_t kGetLineCoding = 0x21;
   constexpr std::uint8_t kSetControlLines = 0x22;
   constexpr std::uint16_t kSerialInterface = 2;
+  const auto set = [&](const Bytes& coding) {
+    return bench
+        .control({.type = kClassToInterface,
+                  .request = kSetLineCoding,
+                  .value = 0,
+                  .index = kSerialInterface,
+                  .length = static_cast<std::uint16_t>(coding.size())},
+                 coding)
+        .accepted;
+  };
   const auto get = [&] {
     return bench.control({.type = kClassFromInterface,
                           .request = kGetLineCoding,
@@ -328,16 +378,30 @@ TEST_CASE("the serial port keeps the rate and the format that it was given") {
   // 115,200 bit/s, one stop bit, no parity, 8 data bits.
   CHECK(get().data == Bytes{0x00, 0xC2, 0x01, 0x00, 0, 0, 8});
 
-  const Bytes coding{0x00, 0x10, 0x0E, 0x00, 0, 0, 8};
-  CHECK(bench
-            .control({.type = kClassToInterface,
-                      .request = kSetLineCoding,
-                      .value = 0,
-                      .index = kSerialInterface,
-                      .length = 7},
-                     coding)
-            .accepted);
-  CHECK(get().data == coding);
+  const std::vector<Bytes> possible{
+      {0x00, 0x10, 0x0E, 0x00, 0, 0, 8},  // 921,600 bit/s
+      {0x26, 0x02, 0x00, 0x00, 0, 1, 8},  // 550 bit/s and odd parity
+      {0x10, 0x55, 0x22, 0x00, 2, 2, 8},  // 2.25 Mbit/s, even parity and two stop bits
+  };
+  for (const Bytes& coding : possible) {
+    CAPTURE(coding);
+    CHECK(set(coding));
+    CHECK(get().data == coding);
+  }
+  const std::vector<Bytes> impossible{
+      {0x00, 0x00, 0x00, 0x00, 0, 0, 8},  // no rate
+      {0x25, 0x02, 0x00, 0x00, 0, 0, 8},  // 549 bit/s
+      {0x11, 0x55, 0x22, 0x00, 0, 0, 8},  // just over 2.25 Mbit/s
+      {0x00, 0xC2, 0x01, 0x00, 1, 0, 8},  // one and a half stop bits
+      {0x00, 0xC2, 0x01, 0x00, 0, 3, 8},  // a parity bit that is always 1
+      {0x00, 0xC2, 0x01, 0x00, 0, 0, 7}, {0x00, 0xC2, 0x01, 0x00, 0, 0, 16},
+      {0x00, 0xC2, 0x01, 0x00, 0, 0},
+  };
+  for (const Bytes& coding : impossible) {
+    CAPTURE(coding);
+    CHECK_FALSE(set(coding));
+    CHECK(get().data == possible.back());
+  }
   // Terminals raise DTR and RTS, which the cable does not have, and give up if that fails.
   CHECK(bench
             .control({.type = kClassToInterface,

@@ -16,8 +16,8 @@ using chip::Watchdog;
 
 Application::Application(const chip::UniqueId& unique_id, const chip::StartReport& start_report)
     : unique_id_{unique_id},
-      dap_{session_, trace_, target_supply_, unique_id_.text(), start_report},
-      native_{session_, target_supply_},
+      dap_{dap_session_, trace_, target_supply_, unique_id_.text(), start_report},
+      native_{native_session_, target_supply_},
       usb_{unique_id_.text()} {}
 
 void Application::run() {
@@ -44,7 +44,7 @@ void Application::step() {
   if (!usb_.in_use()) {
     // Nobody is left to end the session, so let go of the target. Its power stays as it is: a
     // target that runs from the probe should not restart because the host did.
-    session_.disconnect();
+    release_target();
     trace_.reset();
     board::StatusLed::turn_off();
   }
@@ -55,6 +55,11 @@ void Application::step() {
   if (bootloader_requested_ || usb_.detach_requested()) {
     enter_bootloader();
   }
+}
+
+void Application::release_target() {
+  dap_session_.disconnect();
+  native_session_.disconnect();
 }
 
 void Application::serve_dap() {
@@ -88,13 +93,13 @@ void Application::bridge_serial_port() {
   if (board::SerialPort::sending()) {
     return;
   }
-  if (const auto rate = interface.take_rate(); rate && *rate > 0) {
-    board::SerialPort::set_rate(*rate);
+  if (const auto format = interface.take_format()) {
+    board::SerialPort::set_format(*format);
   }
   if (const auto data = interface.received(); !data.empty()) {
     // Outside an SWD session the line to the target is not the port's to drive, so what the host
     // sends then is lost.
-    if (session_.wire() == debug::Wire::Swd) {
+    if (cable_.wire() == debug::Wire::Swd) {
       serial_port_.send(data);
     }
     interface.take_next();
@@ -107,7 +112,7 @@ void Application::enter_bootloader() {
   while (!sent.expired()) {
     usb_.poll();
   }
-  session_.disconnect();
+  release_target();
   chip::Handoff::enter_bootloader();
 }
 

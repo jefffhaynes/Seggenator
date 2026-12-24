@@ -10,9 +10,20 @@ namespace dseg::debug {
 using chip::Deadline;
 using chip::Watchdog;
 
+Wire Cable::wire() const { return user_ == nullptr ? Wire::None : user_->wire(); }
+
+Session::~Session() {
+  if (set_reset(false)) {
+    cable_.user_ = nullptr;
+  }
+}
+
 void Session::connect(Wire wire) {
   // The old session has to be over before the new one takes the same lines.
-  wire_.emplace<std::monostate>();
+  if (cable_.user_ != nullptr) {
+    cable_.user_->wire_.emplace<std::monostate>();
+  }
+  cable_.user_ = wire == Wire::None ? nullptr : this;
   switch (wire) {
     case Wire::None:
       break;
@@ -26,8 +37,18 @@ void Session::connect(Wire wire) {
 }
 
 void Session::disconnect() {
-  connect(Wire::None);
-  set_reset(false);
+  if (!cable_.used_by_other_than(*this)) {
+    connect(Wire::None);
+    cable_.reset_.set_asserted(false);
+  }
+}
+
+bool Session::set_reset(bool asserted) {
+  if (cable_.used_by_other_than(*this)) {
+    return false;
+  }
+  cable_.reset_.set_asserted(asserted);
+  return true;
 }
 
 Wire Session::wire() const {
@@ -86,8 +107,11 @@ bool Session::select(std::size_t device) {
 
 PinSet Session::set_pins(PinSet levels, PinSet chosen) {
   constexpr PinSet kReset{PinSet::kReset};
+  if (cable_.used_by_other_than(*this)) {
+    return PinSet{0};
+  }
   if (chosen.has(PinSet::kReset)) {
-    set_reset(!levels.has(PinSet::kReset));
+    cable_.reset_.set_asserted(!levels.has(PinSet::kReset));
   }
   switch (wire()) {
     case Wire::Swd:

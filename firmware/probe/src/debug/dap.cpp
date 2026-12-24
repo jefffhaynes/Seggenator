@@ -373,11 +373,13 @@ void Dap::delay(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::reset_target(ByteWriter& response) {
-  session_.set_reset(true);
-  Watchdog::wait(milliseconds{20});
-  session_.set_reset(false);
-  Watchdog::wait(milliseconds{10});
-  put(response, Status::Ok);
+  const bool ours = session_.set_reset(true);
+  if (ours) {
+    Watchdog::wait(milliseconds{20});
+    static_cast<void>(session_.set_reset(false));
+    Watchdog::wait(milliseconds{10});
+  }
+  put(response, ours ? Status::Ok : Status::Error);
   response.u8(0);  // No sequence of its own for any device.
 }
 

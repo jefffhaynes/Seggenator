@@ -20,6 +20,7 @@ enum class Type : std::uint8_t {
   Interface = 4,
   Endpoint = 5,
   DeviceQualifier = 6,
+  OtherSpeedConfiguration = 7,
   InterfaceAssociation = 11,
   BinaryObjectStore = 15,
   DeviceCapability = 16,
@@ -75,17 +76,19 @@ class StandardWriter : public ByteWriter {
   }
 
   static constexpr std::uint8_t kConfigurationLength = 9;
-  constexpr void configuration(std::uint16_t total_length) {
+  constexpr void configuration(Type kind, std::uint16_t total_length) {
     constexpr std::uint8_t kBusPowered = 0x80;
     constexpr std::uint8_t kMilliampsPerUnit = 2;
+    // The probe takes up to 200 mA, and a target that it powers another 300 mA.
+    constexpr std::uint16_t kMilliamps = 500;
     u8(kConfigurationLength);
-    type(Type::Configuration);
+    type(kind);
     u16(total_length);
     u8(std::to_underlying(Interface::Count));
     u8(1);  // This configuration's number.
     u8(0);  // Name.
     u8(kBusPowered);
-    u8(200 / kMilliampsPerUnit);
+    u8(kMilliamps / kMilliampsPerUnit);
   }
 
   static constexpr std::uint8_t kInterfaceLength = 9;
@@ -364,10 +367,11 @@ constexpr std::uint16_t kTotalLength = Standard::kConfigurationLength + Standard
                                        Standard::kSerialLength + Standard::kDfuRuntimeLength;
 
 struct ConfigurationAt {
-  Speed speed;
+  Speed speed = Speed::High;
+  Type kind = Type::Configuration;
 
   constexpr void operator()(Standard& out) const {
-    out.configuration(kTotalLength);
+    out.configuration(kind, kTotalLength);
     out.cmsis_dap(speed);
     out.native(speed);
     out.serial_association();
@@ -376,8 +380,12 @@ struct ConfigurationAt {
   }
 };
 
-constexpr Descriptor<Standard, kTotalLength> kFullSpeed{ConfigurationAt{Speed::Full}};
-constexpr Descriptor<Standard, kTotalLength> kHighSpeed{ConfigurationAt{Speed::High}};
+constexpr Descriptor<Standard, kTotalLength> kFullSpeed{ConfigurationAt{.speed = Speed::Full}};
+constexpr Descriptor<Standard, kTotalLength> kHighSpeed{ConfigurationAt{.speed = Speed::High}};
+constexpr Descriptor<Standard, kTotalLength> kFullSpeedOnRequest{
+    ConfigurationAt{.speed = Speed::Full, .kind = Type::OtherSpeedConfiguration}};
+constexpr Descriptor<Standard, kTotalLength> kHighSpeedOnRequest{
+    ConfigurationAt{.speed = Speed::High, .kind = Type::OtherSpeedConfiguration}};
 
 constexpr std::uint16_t kMicrosoftConfigurationLength =
     Microsoft::kConfigurationLength + (3 * Microsoft::kWinUsbLength);
@@ -411,6 +419,10 @@ std::span<const std::uint8_t> Descriptors::device_qualifier() { return kDeviceQu
 
 std::span<const std::uint8_t> Descriptors::configuration(Speed speed) {
   return (speed == Speed::High ? kHighSpeed : kFullSpeed).bytes();
+}
+
+std::span<const std::uint8_t> Descriptors::other_configuration(Speed speed) {
+  return (speed == Speed::High ? kFullSpeedOnRequest : kHighSpeedOnRequest).bytes();
 }
 
 std::uint16_t Descriptors::function_length(Interface first) {

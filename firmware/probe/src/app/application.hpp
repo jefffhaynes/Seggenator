@@ -32,6 +32,8 @@ class Application {
   void step();
 
  private:
+  /// Ends the debug session, whoever's it is, and lets go of the target.
+  void release_target();
   void serve_dap();
   void serve_native();
   void forward_trace();
@@ -41,7 +43,9 @@ class Application {
   chip::UniqueId unique_id_;
   board::TargetSupply target_supply_;
   board::SerialPort serial_port_;
-  debug::Session session_;
+  debug::Cable cable_;
+  debug::Session dap_session_{cable_};
+  debug::Session native_session_{cable_};
   debug::Trace trace_;
   debug::Dap dap_;
   debug::NativeProtocol native_;

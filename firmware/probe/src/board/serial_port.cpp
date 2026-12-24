@@ -13,7 +13,7 @@ using chip::kUart4SendDma;
 using chip::Uart;
 
 SerialPort::SerialPort() {
-  constexpr Uart::Rate kUsualRate = kUart4Port.closest_rate(115'200);
+  constexpr Uart::Rate kUsualRate = kUart4Port.closest_rate(Format{}.hz);
   ring_.start(kUart4Port.data_address());
   kUart4Port.start(kUsualRate, Uart::Direction::Both);
 }
@@ -25,7 +25,10 @@ SerialPort::~SerialPort() {
   kUart4Port.stop();
 }
 
-void SerialPort::set_rate(std::uint32_t hz) { kUart4Port.set_rate(kUart4Port.closest_rate(hz)); }
+void SerialPort::set_format(const Format& format) {
+  kUart4Port.set_rate(kUart4Port.closest_rate(format.hz));
+  kUart4Port.set_frame(format.frame, Uart::Direction::Both);
+}
 
 bool SerialPort::sending() { return kUart4SendDma.remaining() > 0 || !kUart4Port.idle(); }
 

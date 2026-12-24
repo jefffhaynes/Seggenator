@@ -14,20 +14,20 @@ std::span<std::uint8_t> StreamSender::room(std::size_t waiting) {
   if (busy_ || waiting == 0 || max_packet_size_ == 0) {
     return {};
   }
-  if (waiting < data_.size() && CycleClock::now() - sent_at_ < kPause) {
+  if (waiting < storage_.size() && CycleClock::now() - sent_at_ < kPause) {
     return {};
   }
-  std::size_t length = std::min(waiting, data_.size());
+  std::size_t length = std::min(waiting, storage_.size());
   if (length % max_packet_size_ == 0) {
     --length;
   }
-  return std::span{data_}.first(length);
+  return storage_.first(length);
 }
 
 void StreamSender::send(std::size_t length) {
   if (length > 0) {
     sent_at_ = CycleClock::now();
-    busy_ = Stack::transfer(endpoint_, std::span{data_}.first(length));
+    busy_ = Stack::transfer(endpoint_, storage_.first(length));
   }
 }
 

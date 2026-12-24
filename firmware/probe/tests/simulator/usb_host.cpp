@@ -19,16 +19,25 @@ using Reply = UsbController::Reply;
 
 constexpr std::uint8_t kReadDevice = 0x80;
 constexpr std::uint8_t kWriteDevice = 0x00;
+constexpr std::uint8_t kWriteInterface = 0x01;
+constexpr std::uint8_t kWriteEndpoint = 0x02;
 constexpr std::uint8_t kWriteClass = 0x21;
 
+constexpr std::uint8_t kClearFeature = 1;
+constexpr std::uint8_t kSetFeature = 3;
 constexpr std::uint8_t kSetAddress = 5;
 constexpr std::uint8_t kGetDescriptor = 6;
 constexpr std::uint8_t kSetConfiguration = 9;
+constexpr std::uint8_t kSetInterface = 11;
 constexpr std::uint8_t kSetLineCoding = 0x20;
 
 constexpr std::uint16_t kDevice = 0x0100;
 constexpr std::uint16_t kConfiguration = 0x0200;
+constexpr std::uint8_t kInterfaceType = 4;
 constexpr std::uint8_t kEndpointType = 5;
+
+/// The feature that halts an endpoint.
+constexpr std::uint16_t kHalt = 0;
 
 /// How long the host resets the bus, in seconds.
 constexpr double kReset = 10e-3;
@@ -115,6 +124,31 @@ void UsbHost::set_serial_rate(std::uint32_t hz) {
            .index = std::to_underlying(Interface::SerialControl),
            .length = static_cast<std::uint16_t>(coding.size())},
           coding);
+}
+
+void UsbHost::clear_halt(Endpoint endpoint) {
+  restart_pipes({.type = kWriteEndpoint,
+                 .request = kClearFeature,
+                 .value = kHalt,
+                 .index = std::to_underlying(endpoint),
+                 .length = 0},
+                [endpoint](Endpoint other, const Pipe&) { return other == endpoint; });
+}
+
+void UsbHost::select(Interface interface) {
+  const std::uint8_t number = std::to_underlying(interface);
+  restart_pipes(
+      {.type = kWriteInterface, .request = kSetInterface, .value = 0, .index = number, .length = 0},
+      [number](Endpoint, const Pipe& pipe) { return pipe.interface == number; });
+}
+
+void UsbHost::halt(Endpoint endpoint) {
+  require({.type = kWriteEndpoint,
+           .request = kSetFeature,
+           .value = kHalt,
+           .index = std::to_underlying(endpoint),
+           .length = 0},
+          {});
 }
 
 void UsbHost::unplug() {
@@ -268,19 +302,43 @@ void UsbHost::read_configuration(const Answer& header) {
 }
 
 void UsbHost::open_pipes(std::span<const std::uint8_t> configuration) {
+  std::uint8_t interface = 0;
   while (!configuration.empty()) {
     ByteReader descriptor{configuration};
     const std::uint8_t length = descriptor.u8();
     if (length < 2 || length > configuration.size()) {
       throw Failure{"the probe's configuration ends in the middle of a descriptor"};
     }
-    if (descriptor.u8() == kEndpointType) {
+    const std::uint8_t type = descriptor.u8();
+    if (type == kInterfaceType) {
+      interface = descriptor.u8();
+    } else if (type == kEndpointType) {
       const Endpoint endpoint{descriptor.u8()};
       descriptor.u8();
-      pipes_[endpoint].packet_size = descriptor.u16();
+      Pipe& pipe = pipes_[endpoint];
+      pipe.packet_size = descriptor.u16();
+      pipe.interface = interface;
     }
     configuration = configuration.subspan(length);
   }
+}
+
+void UsbHost::restart_pipes(const Request& request,
+                            const std::function<bool(Endpoint, const Pipe&)>& chosen) {
+  for (auto& [endpoint, pipe] : pipes_) {
+    if (chosen(endpoint, pipe)) {
+      pipe.packets.clear();
+      pipe.restarting = true;
+    }
+  }
+  require(request, [this, chosen](const Answer& /*done*/) {
+    for (auto& [endpoint, pipe] : pipes_) {
+      if (chosen(endpoint, pipe)) {
+        pipe.second = false;
+        pipe.restarting = false;
+      }
+    }
+  });
 }
 
 void UsbHost::require(const Request& request, std::function<void(const Answer&)> done) {
@@ -333,7 +391,7 @@ std::optional<std::size_t> UsbHost::next_control_packet() const {
 
 std::optional<std::size_t> UsbHost::next_packet(Endpoint endpoint, const Pipe& pipe) const {
   const std::uint8_t address = std::to_underlying(endpoint);
-  if (controller_.readiness(address) != Reply::Ack) {
+  if (pipe.restarting || controller_.readiness(address) != Reply::Ack) {
     return std::nullopt;
   }
   if (to_host(address)) {

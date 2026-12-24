@@ -25,9 +25,9 @@ void DapInterface::answer(std::size_t length) {
 }
 
 bool DapInterface::opened(std::uint16_t max_packet_size) {
-  reset();
   packet_size_ = std::min<std::size_t>(max_packet_size, answer_.size());
-  listen();
+  answers_restarted();
+  requests_restarted();
   return listening_;
 }
 
@@ -41,6 +41,13 @@ void DapInterface::request_arrived(std::size_t length) {
 }
 
 void DapInterface::answer_sent() { answering_ = false; }
+
+void DapInterface::requests_restarted() {
+  first_ = 0;
+  waiting_ = 0;
+  listening_ = false;
+  listen();
+}
 
 void DapInterface::reset() {
   first_ = 0;

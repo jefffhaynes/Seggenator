@@ -1,7 +1,8 @@
-/// The debug session: which wire is active, and register transfers on it.
+/// Debug sessions: which wire is active, and register transfers on it.
 ///
-/// Every host protocol drives the target through one `Session`, so they agree on what state it
-/// is in.
+/// Each host protocol has a `Session` of its own, because different programs may use them, and what
+/// one of them sets up should not surprise the other. They share the `Cable`, which one of them
+/// uses at a time.
 
 #pragma once
 
@@ -34,23 +35,56 @@ struct RetryOptions {
   std::uint32_t match_mask = 0;
 };
 
+class Session;
+
+/// The cable to the target, and who uses it.
+///
+/// The session that connected last does. The one before is over then, and its host's next access
+/// fails, instead of going on with registers that somebody else has changed since. Refusing the
+/// newcomer would be the other way, but a program that has crashed would keep the probe to itself.
+class Cable {
+ public:
+  Cable() = default;
+
+  /// The wire of the session that uses the cable.
+  [[nodiscard]] Wire wire() const;
+
+ private:
+  friend class Session;
+
+  [[nodiscard]] bool used_by_other_than(const Session& session) const {
+    return user_ != nullptr && user_ != &session;
+  }
+
+  Session* user_ = nullptr;
+  board::TargetReset reset_;
+};
+
 class Session {
  public:
   /// Retrying stops after this long, however many tries the host allows: the probe answers no
   /// one else meanwhile, and hosts give up on a probe that is silent for a second.
   static constexpr std::chrono::milliseconds kLongestRetry{500};
 
-  Session() = default;
+  /// `cable` has to outlive this object.
+  explicit Session(Cable& cable) : cable_{cable} {}
+  /// Ends the session.
+  ~Session();
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
 
-  /// Starts a session on `wire`, ending any other first.
+  /// Starts a session on `wire`, ending any other on the cable first.
   void connect(Wire wire);
-  /// Ends the session and lets go of the target, its reset included.
+  /// Ends the session and lets go of the target, its reset included. Does nothing if another one
+  /// uses the cable.
   void disconnect();
+  /// `None` also after another session has taken the cable.
   [[nodiscard]] Wire wire() const;
 
   /// Pulls the target's nRESET low, or lets go of it. That works before a session, too, and
-  /// `connect` leaves the line as it is: a host may want to connect to a target in reset.
-  void set_reset(bool asserted) { reset_.set_asserted(asserted); }
+  /// `connect` leaves the line as it is: a host may want to connect to a target in reset. False if
+  /// another session uses the cable.
+  [[nodiscard]] bool set_reset(bool asserted);
 
   /// Sets the clock of this session and the ones after it. Returns what it comes to, which without
   /// a session is what it would be in SWD.
@@ -74,7 +108,7 @@ class Session {
   [[nodiscard]] bool select(std::size_t device);
 
   /// Puts the lines in `chosen` at the levels in `levels`, and returns those that are the probe's
-  /// to set: without a session, only nRESET.
+  /// to set: without a session only nRESET, and none if another one uses the cable.
   PinSet set_pins(PinSet levels, PinSet chosen);
   /// Sends raw bits on SWDIO or TMS, lowest first. False if there is no session.
   [[nodiscard]] bool send(std::span<const std::uint8_t> bits, std::size_t count);
@@ -97,12 +131,12 @@ class Session {
  private:
   [[nodiscard]] Answer access_once(Request request, std::uint32_t data);
 
+  Cable& cable_;
   std::uint32_t hz_ = 4'000'000;
   SwdOptions swd_options_;
   RetryOptions retries_;
   JtagChain chain_;
   std::variant<std::monostate, Swd, Jtag> wire_;
-  board::TargetReset reset_;
 };
 
 /// Runs operations in order, and hides from the host that reads are posted: every read returns

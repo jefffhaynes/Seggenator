@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -53,6 +54,10 @@ class Device {
   [[nodiscard]] bool opened(Interface first, Speed speed);
   /// A transfer has ended, after `length` bytes.
   void transfer_done(Endpoint endpoint, std::size_t length);
+  /// The host wants an endpoint to start over, or every one of an interface, as a program may when
+  /// it takes over from another. This drops what the last one has left behind.
+  void restart(Endpoint endpoint);
+  void restart(Interface interface);
   /// The bus was reset, or the host has turned the configuration off. Whatever was under way is
   /// gone.
   void reset();
@@ -64,7 +69,9 @@ class Device {
  private:
   std::string_view serial_number_;
   DapInterface dap_;
-  StreamSender trace_{Endpoint::DapTrace};
+  /// Enough for 2.7 Mbit/s while a debugger sends the longest requests at the default clock.
+  alignas(4) std::array<std::uint8_t, 3'072> trace_data_{};
+  StreamSender trace_{Endpoint::DapTrace, trace_data_};
   NativeInterface native_;
   SerialInterface serial_;
   bool detach_requested_ = false;

@@ -62,6 +62,8 @@ class Descriptors {
   /// What would change at the other speed.
   [[nodiscard]] static std::span<const std::uint8_t> device_qualifier();
   [[nodiscard]] static std::span<const std::uint8_t> configuration(Speed speed);
+  /// What the configuration would be at the other speed than `speed`.
+  [[nodiscard]] static std::span<const std::uint8_t> other_configuration(Speed speed);
   /// How many bytes of the configuration describe the function that `first` belongs to, from the
   /// descriptor of `first` on. 0 if `first` is not a function's first interface.
   [[nodiscard]] static std::uint16_t function_length(Interface first);

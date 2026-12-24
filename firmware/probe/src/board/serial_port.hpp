@@ -6,10 +6,11 @@
 #include <span>
 
 #include "chip/receive_ring.hpp"
+#include "chip/uart.hpp"
 
 namespace dseg::board {
 
-/// The serial port to the target, UART4: 8 data bits, no parity, one stop bit.
+/// The serial port to the target, UART4.
 ///
 /// It receives at any time. Its output shares the target's TDI pin, so it can send only while the
 /// probe drives the target's debug lines and does not use JTAG.
@@ -18,15 +19,27 @@ class SerialPort {
   /// The most bytes that `send` takes at once.
   static constexpr std::size_t kLongestSend = 512;
 
-  /// Starts receiving, at 115,200 bit/s.
+  /// How the bytes go over the line, always with 8 data bits.
+  struct Format {
+    std::uint32_t hz = 115'200;
+    chip::Uart::Frame frame;
+    bool operator==(const Format&) const = default;
+  };
+
+  /// Whether UART4 can run at about this rate: from 550 bit/s to 2.25 Mbit/s.
+  [[nodiscard]] static constexpr bool can_run_at(std::uint32_t hz) {
+    return hz >= chip::kUart4Port.min_hz() && hz <= chip::kUart4Port.max_hz();
+  }
+
+  /// Starts receiving, in the format that `Format{}` is.
   SerialPort();
   ~SerialPort();
   SerialPort(const SerialPort&) = delete;
   SerialPort& operator=(const SerialPort&) = delete;
 
-  /// Changes the rate to the closest one that UART4 can make, 550 bit/s to 2.25 Mbit/s. Garbles a
-  /// byte on its way, so wait until nothing is being sent.
-  static void set_rate(std::uint32_t hz);
+  /// Changes the format, with the rate closest to the one asked for. Garbles a byte on its way, so
+  /// wait until nothing is being sent.
+  static void set_format(const Format& format);
 
   /// Whether bytes from the last `send` are still leaving.
   [[nodiscard]] static bool sending();
@@ -44,8 +57,9 @@ class SerialPort {
   }
 
  private:
-  /// At the fastest rate this takes 4.5 ms to fill.
-  std::array<std::uint8_t, 1024> received_{};
+  /// At the fastest rate this takes 18 ms to fill, and nothing empties it while the main loop is
+  /// busy with a debugger's request. The longest takes 10 ms at the default clock.
+  std::array<std::uint8_t, 4'096> received_{};
   std::array<std::uint8_t, kLongestSend> outgoing_{};
   chip::ReceiveRing ring_{chip::kUart4ReceiveDma, received_};
 };

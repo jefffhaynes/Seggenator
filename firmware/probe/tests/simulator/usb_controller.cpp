@@ -134,6 +134,10 @@ void UsbController::start_transfer(std::uint8_t address, std::span<std::uint8_t>
   if (end.packet_size == 0) {
     throw Failure{std::format("endpoint {:#04x} was given a transfer while closed", address)};
   }
+  if (end.stalled) {
+    throw Failure{
+        std::format("endpoint {:#04x} was given a transfer, which ends its halt", address)};
+  }
   if (end.transfer) {
     throw Failure{std::format("endpoint {:#04x} was given a second transfer", address)};
   }

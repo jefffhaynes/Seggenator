@@ -9,10 +9,20 @@
 
 namespace dseg::chip {
 
-/// An asynchronous serial port: 8 data bits, no parity, one stop bit, lowest bit first. DMA moves
-/// the bytes.
+/// An asynchronous serial port: 8 data bits, lowest bit first. DMA moves the bytes.
 class Uart {
  public:
+  enum class Parity : std::uint8_t { None, Odd, Even };
+  enum class StopBits : std::uint8_t { One, Two };
+
+  /// What follows the 8 data bits of each byte. A byte that arrives with the wrong parity is taken
+  /// all the same.
+  struct Frame {
+    Parity parity = Parity::None;
+    StopBits stop_bits = StopBits::One;
+    bool operator==(const Frame&) const = default;
+  };
+
   /// A bit rate that the peripheral can make.
   class Rate {
    public:
@@ -36,6 +46,7 @@ class Uart {
         data_address_{base + 0x04},
         rate_{base + 0x08},
         control_{base + 0x0C},
+        control2_{base + 0x10},
         control3_{base + 0x14} {}
 
   /// The rate has to be the clock divided by a number of 16 bits, 16 or more.
@@ -49,10 +60,12 @@ class Uart {
     return Rate{clock_hz_, (clock_hz_ + (within / 2)) / within};
   }
 
-  /// Turns the port on. From now on it asks its DMA channels to take and bring bytes.
+  /// Turns the port on, with no parity and one stop bit. From now on it asks its DMA channels to
+  /// take and bring bytes.
   void start(Rate rate, Direction direction) const;
-  /// Changes the rate of a running port. A byte on its way is garbled.
+  /// Change a running port. A byte on its way is garbled.
   void set_rate(Rate rate) const { rate_.write(rate.divider_); }
+  void set_frame(const Frame& frame, Direction direction) const;
   void stop() const;
 
   /// Announces bytes to send. Without this, `idle` could still be true from the last ones when DMA
@@ -91,6 +104,7 @@ class Uart {
   std::uint32_t data_address_;
   RawRegister rate_;
   RawRegister control_;
+  RawRegister control2_;
   RawRegister control3_;
 };
 

@@ -40,6 +40,15 @@ class Driver {
   /// What the bus came up with. `Descriptors` has a configuration for each.
   static Speed speed() { return tud_speed_get() == TUSB_SPEED_HIGH ? Speed::High : Speed::Full; }
 
+  /// Answers a control request that reads.
+  static bool answer(std::uint8_t port, const tusb_control_request_t* request,
+                     std::span<const std::uint8_t> data) {
+    // The library takes a pointer to non-const, but only reads from it in this direction.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    return tud_control_xfer(port, request, const_cast<std::uint8_t*>(data.data()),
+                            static_cast<std::uint16_t>(data.size()));
+  }
+
  private:
   /// Returns how much of the configuration descriptor belongs to this driver: 0 if the
   /// interface is another's.
@@ -70,34 +79,47 @@ class Driver {
     return true;
   }
 
-  /// Handles the control requests of the serial port's class. False stalls the request, which
-  /// tells the host that the probe does not have it.
+  /// Handles the control requests to an interface or an endpoint. False stalls a request of the
+  /// serial port's class, which tells the host that the probe does not have it or can't do it.
   static bool control(std::uint8_t port, std::uint8_t stage,
                       const tusb_control_request_t* request) {
     // The library has the request's type as a byte and, in a union with it, as bit fields.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-    const auto type = request->bmRequestType_bit.type;
-    if (type != TUSB_REQ_TYPE_CLASS ||
-        request->wIndex != std::to_underlying(Interface::SerialControl)) {
+    const auto type = request->bmRequestType_bit;
+    if (type.type == TUSB_REQ_TYPE_STANDARD) {
+      restart(type.recipient, *request);
       return false;
     }
+    return type.type == TUSB_REQ_TYPE_CLASS &&
+           request->wIndex == std::to_underlying(Interface::SerialControl) &&
+           control_serial(port, stage, request);
+  }
+
+  /// Starts endpoints over if that is what the host asks for. The library answers these requests
+  /// itself, but leaves the endpoints and what waits in them to their owner.
+  static void restart(unsigned recipient, const tusb_control_request_t& request) {
+    const auto target = static_cast<std::uint8_t>(request.wIndex);
+    if (recipient == TUSB_REQ_RCPT_INTERFACE && request.bRequest == TUSB_REQ_SET_INTERFACE &&
+        request.wValue == 0) {
+      active_device->restart(Interface{target});
+    } else if (recipient == TUSB_REQ_RCPT_ENDPOINT && request.bRequest == TUSB_REQ_CLEAR_FEATURE) {
+      active_device->restart(Endpoint{target});
+    }
+  }
+
+  static bool control_serial(std::uint8_t port, std::uint8_t stage,
+                             const tusb_control_request_t* request) {
     SerialInterface& serial = active_device->serial();
-    const auto exchange_line_coding = [&] {
-      const auto coding = serial.line_coding();
-      return tud_control_xfer(port, request, coding.data(),
-                              static_cast<std::uint16_t>(coding.size()));
-    };
     switch (request->bRequest) {
       case CDC_REQUEST_SET_LINE_CODING:
         if (stage == CONTROL_STAGE_SETUP) {
-          return exchange_line_coding();
+          const auto offered = serial.room_for_line_coding();
+          return request->wLength == offered.size() &&
+                 tud_control_xfer(port, request, offered.data(), request->wLength);
         }
-        if (stage == CONTROL_STAGE_ACK) {
-          serial.line_coding_written();
-        }
-        return true;
+        return stage != CONTROL_STAGE_DATA || serial.accept_line_coding();
       case CDC_REQUEST_GET_LINE_CODING:
-        return stage != CONTROL_STAGE_SETUP || exchange_line_coding();
+        return stage != CONTROL_STAGE_SETUP || answer(port, request, serial.line_coding());
       case CDC_REQUEST_SET_CONTROL_LINE_STATE:
         // The cable has no lines for DTR and RTS. Refusing them would upset hosts, though.
         return stage != CONTROL_STAGE_SETUP || tud_control_status(port, request);
@@ -183,8 +205,16 @@ void Device::poll() {
 
 bool Stack::transfer(Endpoint endpoint, std::span<std::uint8_t> data) {
   constexpr bool kNotInInterrupt = false;
-  return usbd_edpt_xfer(kPort, std::to_underlying(endpoint), data.data(),
-                        static_cast<std::uint16_t>(data.size()), kNotInInterrupt);
+  const std::uint8_t address = std::to_underlying(endpoint);
+  return !usbd_edpt_stalled(kPort, address) &&
+         usbd_edpt_xfer(kPort, address, data.data(), static_cast<std::uint16_t>(data.size()),
+                        kNotInInterrupt);
+}
+
+void Stack::restart(Endpoint endpoint) {
+  const std::uint8_t address = std::to_underlying(endpoint);
+  usbd_edpt_stall(kPort, address);
+  usbd_edpt_clear_stall(kPort, address);
 }
 
 }  // namespace dseg::usb
@@ -205,8 +235,13 @@ const std::uint8_t* tud_descriptor_device_qualifier_cb() {
   return Descriptors::device_qualifier().data();
 }
 
-const std::uint8_t* tud_descriptor_configuration_cb(std::uint8_t /*index*/) {
-  return Descriptors::configuration(dseg::usb::Driver::speed()).data();
+const std::uint8_t* tud_descriptor_configuration_cb(std::uint8_t index) {
+  // There is one. The library refuses a request for another if it gets nothing here.
+  return index == 0 ? Descriptors::configuration(dseg::usb::Driver::speed()).data() : nullptr;
+}
+
+const std::uint8_t* tud_descriptor_other_speed_configuration_cb(std::uint8_t index) {
+  return index == 0 ? Descriptors::other_configuration(dseg::usb::Driver::speed()).data() : nullptr;
 }
 
 const std::uint8_t* tud_descriptor_bos_cb() { return Descriptors::binary_object_store().data(); }
@@ -224,11 +259,7 @@ bool tud_vendor_control_xfer_cb(std::uint8_t port, std::uint8_t stage,
   if (request->bRequest != Descriptors::kMicrosoftRequest || request->wIndex != kDescriptorIndex) {
     return false;
   }
-  const auto descriptors = Descriptors::microsoft_os();
-  // The library takes a pointer to non-const, but only reads from it in this direction.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-  auto* const data = const_cast<std::uint8_t*>(descriptors.data());
-  return tud_control_xfer(port, request, data, static_cast<std::uint16_t>(descriptors.size()));
+  return dseg::usb::Driver::answer(port, request, Descriptors::microsoft_os());
 }
 
 void tud_suspend_cb(bool /*may_wake_host*/) { dseg::usb::active_device->suspend(); }

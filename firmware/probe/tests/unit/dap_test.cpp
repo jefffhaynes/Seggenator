@@ -46,7 +46,8 @@ class Bench {
 
   std::size_t packet_size = Dap::kPacketSize;
   RunningProbe probe;
-  debug::Session session;
+  debug::Cable cable;
+  debug::Session session{cable};
   debug::Trace trace;
   board::TargetSupply supply;
   Dap dap{session,
@@ -94,7 +95,7 @@ TEST_CASE("the probe introduces itself") {
   CHECK(bench.send({0x00, 0x04}) == Packet::text_answer("2.1.1"));
   CHECK(bench.send({0x00, 0x09}) == Packet::text_answer(board::Identity::kVersion));
   CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x57});
-  CHECK(bench.send({0x00, 0xFD}) == Bytes{0x00, 0x04, 0x00, 0x10, 0x00, 0x00});
+  CHECK(bench.send({0x00, 0xFD}) == Bytes{0x00, 0x04, 0x00, 0x20, 0x00, 0x00});
   CHECK(bench.send({0x00, 0xFE}) == Bytes{0x00, 0x01, 0x04});
   CHECK(bench.send({0x00, 0xFF}) == Bytes{0x00, 0x02, 0x00, 0x02});
   CHECK(bench.send({0x00, 0x77}) == Bytes{0x00, 0x00});

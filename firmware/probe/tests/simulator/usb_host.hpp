@@ -73,8 +73,16 @@ class UsbHost final : public UsbPort {
   void control(const Request& request, Bytes data = {},
                std::function<void(const Answer&)> done = {});
 
-  /// Asks the probe for another serial port rate.
+  /// Asks the probe for another serial port rate, with one stop bit, no parity and 8 data bits.
   void set_serial_rate(std::uint32_t hz);
+
+  /// What a program does to get an endpoint, or all of an interface's, into a known state: clears
+  /// the halt, or chooses the interface's only setting. Nothing moves on the endpoint meanwhile,
+  /// and what the program has not read is dropped.
+  void clear_halt(usb::Endpoint endpoint);
+  void select(usb::Interface interface);
+  /// Halts an endpoint, as test programs do.
+  void halt(usb::Endpoint endpoint);
 
   /// Takes the probe off the bus, which keeps its power, as it does when the target feeds it. All
   /// that a device can tell is that the bus has gone quiet.
@@ -98,6 +106,9 @@ class UsbHost final : public UsbPort {
     std::deque<Bytes> packets;
     /// The next packet is the second of the two that take turns.
     bool second = false;
+    std::uint8_t interface = 0;
+    /// The host is making it start over.
+    bool restarting = false;
   };
 
   struct ControlTransfer {
@@ -133,6 +144,10 @@ class UsbHost final : public UsbPort {
   void enumerate();
   void read_configuration(const Answer& header);
   void open_pipes(std::span<const std::uint8_t> configuration);
+  /// Sends `request`, which makes the pipes that `chosen` picks start over on the probe's side, and
+  /// does the same on the host's.
+  void restart_pipes(const Request& request,
+                     const std::function<bool(usb::Endpoint, const Pipe&)>& chosen);
   /// The same as `control`, for what a device may not refuse.
   void require(const Request& request, std::function<void(const Answer&)> done);
 

@@ -72,6 +72,10 @@ class ProbeModel final : public platform::Machine {
   /// How fast everything runs.
   [[nodiscard]] const ClockModel& clocks() const { return clocks_; }
 
+  /// The host is about to ask for something that the USB stack refuses by failing one of its
+  /// checks. Everywhere else that is the firmware's mistake.
+  void expect_library_refusal() { library_may_refuse_ = true; }
+
   /// Plugs something into the USB port, which has to outlive this object or be unplugged again
   /// with null.
   void connect_usb(UsbPort* port) { usb_ = port; }
@@ -98,17 +102,23 @@ class ProbeModel final : public platform::Machine {
 
   /// The target starts to send trace data on SWO, after what it is still sending.
   void send_trace(std::span<const std::uint8_t> bytes, std::uint32_t hz) {
-    serial_.trace().target_sends(bytes, hz, now_);
+    serial_.trace().target_sends(bytes, {.hz = hz}, now_);
   }
   [[nodiscard]] bool trace_is_arriving() { return serial_.trace().target_is_sending(); }
   /// The same for its serial port.
+  void send_serial(std::span<const std::uint8_t> bytes, const UartModel::Format& format) {
+    serial_.port().target_sends(bytes, format, now_);
+  }
   void send_serial(std::span<const std::uint8_t> bytes, std::uint32_t hz) {
-    serial_.port().target_sends(bytes, hz, now_);
+    send_serial(bytes, UartModel::Format{.hz = hz});
   }
   [[nodiscard]] bool serial_is_arriving() { return serial_.port().target_is_sending(); }
-  /// What the target's serial port, set to `hz`, has received since the last call.
+  /// What the target's serial port, set to `format`, has received since the last call.
+  [[nodiscard]] std::vector<std::uint8_t> take_serial(const UartModel::Format& format) {
+    return serial_.port().take_sent(format);
+  }
   [[nodiscard]] std::vector<std::uint8_t> take_serial(std::uint32_t hz) {
-    return serial_.port().take_sent(hz);
+    return take_serial(UartModel::Format{.hz = hz});
   }
 
   /// Gives the target a supply of its own, or takes it away with 0.
@@ -240,6 +250,7 @@ class ProbeModel final : public platform::Machine {
   TimerModel timer_{clocks_, Bus::Apb1};
   InterruptController interrupts_{serial_.dma1(), serial_.dma2(), timer_};
   UsbPort* usb_ = nullptr;
+  bool library_may_refuse_ = false;
   std::array<Peripheral, 7> peripherals_{list_peripherals()};
   /// Inside an interrupt handler, which no other interrupt can interrupt.
   bool handling_interrupts_ = false;

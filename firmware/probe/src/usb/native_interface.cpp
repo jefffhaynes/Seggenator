@@ -29,9 +29,9 @@ void NativeInterface::answer(std::size_t length) {
 }
 
 bool NativeInterface::opened(std::uint16_t max_packet_size) {
-  reset();
   max_packet_size_ = max_packet_size;
-  listen();
+  answers_restarted();
+  requests_restarted();
   return listening_;
 }
 
@@ -55,12 +55,23 @@ void NativeInterface::answer_sent() {
   }
 }
 
+void NativeInterface::requests_restarted() {
+  arrived_ = 0;
+  request_length_.reset();
+  listening_ = false;
+  listen();
+}
+
+void NativeInterface::answers_restarted() {
+  answering_ = false;
+  needs_empty_packet_ = false;
+}
+
 void NativeInterface::reset() {
   arrived_ = 0;
   request_length_.reset();
   listening_ = false;
-  answering_ = false;
-  needs_empty_packet_ = false;
+  answers_restarted();
 }
 
 void NativeInterface::listen() {

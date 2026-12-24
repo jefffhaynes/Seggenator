@@ -20,7 +20,6 @@ using namespace std::chrono_literals;
 using board::Identity;
 using debug::NativeProtocol;
 using simulator::DebugPortTap;
-using simulator::PlainTap;
 using simulator::RunningProbe;
 using simulator::TapChain;
 
@@ -44,6 +43,7 @@ constexpr std::uint8_t kOk = 0;
 constexpr std::uint8_t kUnknownCommand = 1;
 constexpr std::uint8_t kMalformed = 2;
 constexpr std::uint8_t kNotConnected = 4;
+constexpr std::uint8_t kInternal = 5;
 
 /// A probe with nothing or a scan chain on its cable, and its side of the protocol.
 class Bench {
@@ -90,7 +90,8 @@ class Bench {
   }
 
   RunningProbe probe;
-  debug::Session session;
+  debug::Cable cable;
+  debug::Session session{cable};
   board::TargetSupply supply;
   NativeProtocol protocol{session, supply};
   std::uint8_t tag = 0;
@@ -158,18 +159,18 @@ TEST_CASE("native transfers reach the target") {
                       .payload = {3, 0, 1, 2, 0, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22}});
 }
 
-TEST_CASE("native transfers go to the first device of a chain, whichever was in use") {
+TEST_CASE("a native transfer reaches a target that has reset its TAPs since the last one") {
   DebugPortTap arm;
-  arm.memory = {{0, 0x1111'1111}};
-  PlainTap other{5, 0x1234'5677};
-  TapChain chain{arm, other};
+  TapChain chain{arm};
   Bench bench{&chain};
-  REQUIRE(bench.session.set_jtag_chain(Bytes{4, 5}));
   bench.send(kConnect, {2});
   bench.send(kSequence, {6, 0, 0b01'1111});
-  REQUIRE(bench.session.select(1));
-  CHECK(bench.send(kTransfer, {2, 0, 0x05, 0, 0, 0, 0, 0x0F}) ==
-        Bench::Answer{.status = kOk, .payload = {2, 0, 1, 1, 0, 0x11, 0x11, 0x11, 0x11}});
+  const Bytes read_control{1, 0, 0x06};
+  const auto before = bench.send(kTransfer, read_control);
+  CHECK(before.payload.size() == 9);
+  // Now the TAP has forgotten the instruction that this very access needs.
+  chain.reset();
+  CHECK(bench.send(kTransfer, read_control) == before);
 }
 
 TEST_CASE("a native transfer without a target says so in its result") {
@@ -243,6 +244,10 @@ TEST_CASE("the native protocol pulls the reset line and measures the supply") {
   const int millivolts = answer.payload[0] | (answer.payload[1] << 8);
   CHECK(millivolts > 1'780);
   CHECK(millivolts < 1'820);
+
+  // Not 0 V, which would be a target without power.
+  bench.probe.model.break_adc();
+  CHECK(bench.send(kReadVoltage) == Bench::Answer{.status = kInternal, .payload = {}});
 }
 
 TEST_CASE("a native frame that is not whole is refused by name, or ignored if it has none") {

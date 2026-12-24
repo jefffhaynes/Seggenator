@@ -72,15 +72,51 @@ TEST_CASE("the serial port receives without a debug session") {
 TEST_CASE("the serial port works both ways at any rate it can make") {
   for (const std::uint32_t hz : {600U, 9'600U, 115'200U, 921'600U, 2'000'000U, 2'250'000U}) {
     CAPTURE(hz);
+    REQUIRE(SerialPort::can_run_at(hz));
     Bench bench;
     const board::TargetDrive drive;
-    SerialPort::set_rate(hz);
+    SerialPort::set_format({.hz = hz, .frame = {}});
     const Bytes data = Bench::counting(300);
     bench.port.send(data);
     bench.receive(data, hz);
     Bench::finish_sending();
     CHECK(bench.probe.model.take_serial(hz) == data);
     CHECK(bench.read(400) == data);
+  }
+}
+
+TEST_CASE("the serial port sends and checks parity, and leaves time for two stop bits") {
+  using chip::Uart;
+  using Format = simulator::UartModel::Format;
+  constexpr std::uint32_t kHz = 115'200;
+  struct Case {
+    Uart::Frame frame;
+    Format line;
+  };
+  for (const Case& each : {
+           Case{.frame = {.parity = Uart::Parity::Even},
+                .line = {.hz = kHz, .parity = Format::Parity::Even}},
+           Case{.frame = {.parity = Uart::Parity::Odd},
+                .line = {.hz = kHz, .parity = Format::Parity::Odd}},
+           Case{.frame = {.stop_bits = Uart::StopBits::Two}, .line = {.hz = kHz, .stop_bits = 2}},
+           Case{.frame = {.parity = Uart::Parity::Even, .stop_bits = Uart::StopBits::Two},
+                .line = {.hz = kHz, .parity = Format::Parity::Even, .stop_bits = 2}},
+           Case{.frame = {}, .line = {.hz = kHz}},
+       }) {
+    CAPTURE(static_cast<int>(each.line.parity));
+    CAPTURE(each.line.stop_bits);
+    Bench bench;
+    const board::TargetDrive drive;
+    SerialPort::set_format({.hz = kHz, .frame = each.frame});
+    const Bytes data = Bench::counting(256);
+    bench.port.send(data);
+    bench.probe.model.send_serial(data, each.line);
+    Bench::finish_sending();
+    while (bench.probe.model.serial_is_arriving()) {
+      chip::Watchdog::wait(100us);
+    }
+    CHECK(bench.probe.model.take_serial(each.line) == data);
+    CHECK(bench.read(300) == data);
   }
 }
 
@@ -94,7 +130,7 @@ TEST_CASE("the serial port knows when the last byte has left") {
     Bench::finish_sending();
   }
   // Had one still been on its way, it would be garbled by the next line, or lost in the one after.
-  SerialPort::set_rate(9'600);
+  SerialPort::set_format({.hz = 9'600, .frame = {}});
   drive.reset();
   chip::Watchdog::wait(10ms);
   CHECK(bench.probe.model.take_serial(115'200) == Bytes{1, 2, 3, 1, 2, 3, 1, 2, 3});
@@ -122,8 +158,8 @@ TEST_CASE("the serial port keeps a copy of what it sends") {
 
 TEST_CASE("the serial port drops what nobody reads, and recovers") {
   Bench bench;
-  SerialPort::set_rate(1'000'000);
-  bench.receive(Bench::counting(1'500), 1'000'000);
+  SerialPort::set_format({.hz = 1'000'000, .frame = {}});
+  bench.receive(Bench::counting(5'000), 1'000'000);
   CHECK(bench.port.unread() == 0);
   bench.receive({1, 2, 3}, 1'000'000);
   CHECK(bench.read(10) == Bytes{1, 2, 3});
