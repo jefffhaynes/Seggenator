@@ -1,0 +1,45 @@
+#include "board/serial_port.hpp"
+
+#include <algorithm>
+
+#include "board/pins.hpp"
+#include "chip/dma.hpp"
+#include "chip/uart.hpp"
+
+namespace dseg::board {
+
+using chip::kUart4Port;
+using chip::kUart4SendDma;
+using chip::Uart;
+
+SerialPort::SerialPort() {
+  constexpr Uart::Rate kUsualRate = kUart4Port.closest_rate(115'200);
+  ring_.start(kUart4Port.data_address());
+  kUart4Port.start(kUsualRate, Uart::Direction::Both);
+}
+
+SerialPort::~SerialPort() {
+  kSerialOut.configure(chip::PinMode::PullUp);
+  ring_.stop();
+  kUart4SendDma.stop();
+  kUart4Port.stop();
+}
+
+void SerialPort::set_rate(std::uint32_t hz) { kUart4Port.set_rate(kUart4Port.closest_rate(hz)); }
+
+bool SerialPort::sending() { return kUart4SendDma.remaining() > 0 || !kUart4Port.idle(); }
+
+void SerialPort::send(std::span<const std::uint8_t> data) {
+  if (data.empty()) {
+    return;
+  }
+  // The end of the last debug session took the pin away from UART4. The latch is high so that the
+  // pin's pull holds the line's idle level whenever UART4 does not drive it.
+  kSerialOut.set_high();
+  kSerialOut.configure(chip::PinMode::Alternate);
+  std::ranges::copy(data, outgoing_.begin());
+  kUart4Port.expect_bytes();
+  kUart4SendDma.send(std::span{outgoing_}.first(data.size()), kUart4Port.data_address());
+}
+
+}  // namespace dseg::board

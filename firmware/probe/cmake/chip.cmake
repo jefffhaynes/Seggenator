@@ -29,7 +29,6 @@ add_library(tinyusb STATIC
 target_include_directories(tinyusb SYSTEM PUBLIC ${tinyusb_SOURCE_DIR}/src src/usb/tinyusb)
 
 add_executable(probe-hs
-  src/app/application.cpp
   src/app/main.cpp
   src/chip/startup.cpp
   src/usb/tinyusb.cpp

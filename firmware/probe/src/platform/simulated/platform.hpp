@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <utility>
 
 namespace dseg::platform {
@@ -22,6 +23,10 @@ class Machine {
   virtual void write(std::uint32_t address, std::uint32_t value) = 0;
   virtual void spin(std::uint32_t iterations) = 0;
   virtual void set_interrupts_masked(bool masked) = 0;
+  /// Gives memory an address on the simulated chip, for the peripherals that reach it by
+  /// themselves.
+  virtual std::uint32_t address_of(std::span<const std::uint8_t> memory) = 0;
+  virtual std::uint32_t writable_address_of(std::span<std::uint8_t> memory) = 0;
   /// The firmware has asked for a reset and stopped. Must not return.
   [[noreturn]] virtual void halt() = 0;
 };
@@ -43,6 +48,13 @@ class InstalledMachine {
   Machine* previous_ = current_;
 };
 
+/// A static object of which each chip has its own. Each thread runs one simulated chip.
+template <typename Object>
+class PerChip {
+ public:
+  static inline constinit thread_local Object object{};
+};
+
 class Bus {
  public:
   [[nodiscard]] static std::uint32_t read(std::uint32_t address) {
@@ -50,6 +62,12 @@ class Bus {
   }
   static void write(std::uint32_t address, std::uint32_t value) {
     InstalledMachine::current().write(address, value);
+  }
+  [[nodiscard]] static std::uint32_t address_of(std::span<const std::uint8_t> memory) {
+    return InstalledMachine::current().address_of(memory);
+  }
+  [[nodiscard]] static std::uint32_t writable_address_of(std::span<std::uint8_t> memory) {
+    return InstalledMachine::current().writable_address_of(memory);
   }
 };
 
@@ -70,6 +88,8 @@ class Cpu {
       InstalledMachine::current().set_interrupts_masked(false);
     }
   }
+
+  static void synchronize_memory() {}
 
   [[noreturn]] static void halt() {
     InstalledMachine::current().halt();

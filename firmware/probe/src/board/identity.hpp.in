@@ -18,6 +18,9 @@ struct Identity {
   /// Debuggers recognise a CMSIS-DAP probe by this name, whatever its IDs.
   static constexpr std::string_view kProduct = "probe-hs CMSIS-DAP";
   static constexpr std::string_view kVersion = "@PROJECT_VERSION@";
+  static constexpr std::uint8_t kVersionMajor = @PROJECT_VERSION_MAJOR@;
+  static constexpr std::uint8_t kVersionMinor = @PROJECT_VERSION_MINOR@;
+  static constexpr std::uint8_t kVersionPatch = @PROJECT_VERSION_PATCH@;
 };
 
 }  // namespace dseg::board

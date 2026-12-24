@@ -30,13 +30,15 @@ Wire Session::wire() const {
   return std::holds_alternative<Jtag>(wire_) ? Wire::Jtag : Wire::None;
 }
 
-void Session::set_clock(std::uint32_t hz) {
+std::uint32_t Session::set_clock(std::uint32_t hz) {
   hz_ = hz;
   if (auto* const swd = std::get_if<Swd>(&wire_)) {
-    swd->set_clock(hz);
-  } else if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
-    jtag->set_clock(hz);
+    return swd->set_clock(hz);
   }
+  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    return jtag->set_clock(hz);
+  }
+  return WireClock{Swd::kSource, hz}.hz();
 }
 
 void Session::set_swd_options(const SwdOptions& options) {

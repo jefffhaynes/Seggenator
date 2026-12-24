@@ -13,10 +13,16 @@ target_sources(firmware PRIVATE src/platform/simulated/platform.cpp)
 target_include_directories(firmware PUBLIC src/platform/simulated)
 
 add_library(simulator STATIC
+  tests/simulator/analog_model.cpp
+  tests/simulator/dma_model.cpp
   tests/simulator/gpio_model.cpp
+  tests/simulator/memory_map.cpp
   tests/simulator/probe_model.cpp
+  tests/simulator/serial_model.cpp
   tests/simulator/spi_model.cpp
   tests/simulator/tap_chain.cpp
+  tests/simulator/uart_model.cpp
+  tests/simulator/usb_host.cpp
 )
 target_include_directories(simulator PUBLIC tests)
 target_link_libraries(simulator PUBLIC firmware PRIVATE strict_warnings)
@@ -25,6 +31,7 @@ lint(simulator)
 FetchContent_MakeAvailable(doctest)
 
 add_executable(unit-tests
+  tests/unit/application_test.cpp
   tests/unit/board_test.cpp
   tests/unit/byte_io_test.cpp
   tests/unit/chip_test.cpp
@@ -33,7 +40,11 @@ add_executable(unit-tests
   tests/unit/descriptors_test.cpp
   tests/unit/jtag_test.cpp
   tests/unit/main.cpp
+  tests/unit/native_protocol_test.cpp
+  tests/unit/serial_port_test.cpp
   tests/unit/swd_test.cpp
+  tests/unit/target_supply_test.cpp
+  tests/unit/trace_test.cpp
 )
 target_include_directories(unit-tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
 target_link_libraries(unit-tests PRIVATE simulator strict_warnings)

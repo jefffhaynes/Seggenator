@@ -11,11 +11,16 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
+#include <vector>
 
 #include "chip/clock_tree.hpp"
 #include "platform.hpp"
+#include "simulator/analog_model.hpp"
 #include "simulator/gpio_model.hpp"
 #include "simulator/jtag_target.hpp"
+#include "simulator/register_block.hpp"
+#include "simulator/serial_model.hpp"
 #include "simulator/spi_model.hpp"
 #include "simulator/swd_target.hpp"
 
@@ -23,15 +28,18 @@ namespace dseg::simulator {
 
 class ProbeModel final : public platform::Machine {
  public:
-  /// A probe that has just been powered up, with `target` on its cable, or nothing.
-  explicit ProbeModel(SwdTarget* target = nullptr) : target_{target}, swd_{target} {}
-  explicit ProbeModel(JtagTarget* target) : target_{target}, jtag_{target} {}
+  /// A probe that has just been powered up, with `target` on its cable, or nothing. A target
+  /// comes with a supply of 3.3 V of its own.
+  explicit ProbeModel(SwdTarget* target = nullptr) : ProbeModel{target, target, nullptr} {}
+  explicit ProbeModel(JtagTarget* target) : ProbeModel{target, nullptr, target} {}
 
   // platform::Machine
   std::uint32_t read(std::uint32_t address) override;
   void write(std::uint32_t address, std::uint32_t value) override;
   void spin(std::uint32_t iterations) override;
   void set_interrupts_masked(bool masked) override;
+  std::uint32_t address_of(std::span<const std::uint8_t> memory) override;
+  std::uint32_t writable_address_of(std::span<std::uint8_t> memory) override;
   [[noreturn]] void halt() override;
 
   /// How long the target's data takes from the clock edge that calls for it to the probe's
@@ -52,6 +60,32 @@ class ProbeModel final : public platform::Machine {
 
   /// Whether an SPI is on.
   [[nodiscard]] bool spi_enabled() const { return spi1_.enabled() || spi2_.enabled(); }
+
+  // The target's other lines. Times are in bits per second, voltages in millivolts.
+
+  /// The target starts to send trace data on SWO, after what it is still sending.
+  void send_trace(std::span<const std::uint8_t> bytes, std::uint32_t hz) {
+    serial_.trace().target_sends(bytes, hz, now_);
+  }
+  [[nodiscard]] bool trace_is_arriving() { return serial_.trace().target_is_sending(); }
+  /// The same for its serial port.
+  void send_serial(std::span<const std::uint8_t> bytes, std::uint32_t hz) {
+    serial_.port().target_sends(bytes, hz, now_);
+  }
+  [[nodiscard]] bool serial_is_arriving() { return serial_.port().target_is_sending(); }
+  /// What the target's serial port, set to `hz`, has received since the last call.
+  [[nodiscard]] std::vector<std::uint8_t> take_serial(std::uint32_t hz) {
+    return serial_.port().take_sent(hz);
+  }
+
+  /// Gives the target a supply of its own, or takes it away with 0.
+  void set_target_supply(double millivolts) { analog_.set_target_supply(millivolts, now_); }
+  /// Shorts the target's supply line to ground, or no longer does.
+  void set_shorted(bool shorted) { analog_.set_shorted(shorted, now_); }
+  [[nodiscard]] double supply_millivolts() { return analog_.supply_millivolts(now_); }
+
+  /// The ADC stops answering.
+  void break_adc() { analog_.break_down(); }
 
   /// Core clock cycles since power-up.
   [[nodiscard]] std::uint64_t now() const { return now_; }
@@ -78,8 +112,32 @@ class ProbeModel final : public platform::Machine {
  private:
   enum Port : unsigned { A, B, C, D };
 
-  /// Moves time along, and the SPIs and the watchdog with it.
+  /// The registers that turn on the clocks of a bus's peripherals and that reset them.
+  struct Bus {
+    std::uint32_t clocks;
+    std::uint32_t resets;
+  };
+  static constexpr Bus kAhb{.clocks = 0x14, .resets = 0x28};
+  static constexpr Bus kApb1{.clocks = 0x1C, .resets = 0x10};
+  static constexpr Bus kApb2{.clocks = 0x18, .resets = 0x0C};
+
+  /// A peripheral with a model of its own, and its bit in its bus's registers.
+  struct Peripheral {
+    std::uint32_t block;
+    Bus bus;
+    unsigned bit;
+    const char* name;
+    RegisterBlock& registers;
+  };
+
+  ProbeModel(Target* target, SwdTarget* swd, JtagTarget* jtag);
+
+  /// The registers of the peripheral at `block`, or null if the class handles them itself.
+  [[nodiscard]] RegisterBlock* find_peripheral(std::uint32_t block) const;
+
+  /// Moves time along, and the SPIs, the serial ports and the watchdog with it.
   void advance(std::uint64_t cycles);
+  void advance_serial_ports();
   void feed_watchdog();
 
   /// Throws if two outputs are on one net, or a sense pin is driven.
@@ -125,6 +183,11 @@ class ProbeModel final : public platform::Machine {
   std::array<GpioModel, 4> ports_;
   SpiModel spi1_{kPclk2Cycles};
   SpiModel spi2_{kPclk1Cycles};
+  SerialModel serial_;
+  AnalogModel analog_;
+  std::array<Peripheral, 6> peripherals_;
+  /// Inside an interrupt handler, which no other interrupt can interrupt.
+  bool handling_interrupts_ = false;
   /// The clock controller, one word per register.
   std::array<std::uint32_t, 16> clock_controller_{};
   std::uint32_t reset_flags_ = 0;
