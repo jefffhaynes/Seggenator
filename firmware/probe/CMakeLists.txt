@@ -24,26 +24,42 @@ configure_file(src/board/identity.hpp.in generated/board/identity.hpp @ONLY)
 # Everything that runs in both builds. The chip and the board are in here: their drivers reach
 # the registers through platform.hpp, which each build takes from its own directory.
 add_library(firmware STATIC
+  src/app/application.cpp
   src/board/board.cpp
+  src/board/serial_port.cpp
+  src/board/target_supply.cpp
+  src/chip/adc.cpp
   src/chip/backup_memory.cpp
   src/chip/clock_tree.cpp
+  src/chip/dma.cpp
   src/chip/failed_starts.cpp
   src/chip/fault_log.cpp
   src/chip/flash.cpp
   src/chip/flash_controller.cpp
   src/chip/gpio.cpp
   src/chip/peripheral.cpp
+  src/chip/pin_remap.cpp
+  src/chip/receive_ring.cpp
   src/chip/reset.cpp
   src/chip/spi.cpp
   src/chip/time.cpp
+  src/chip/uart.cpp
   src/chip/watchdog.cpp
   src/chip/write_protection.cpp
   src/debug/dap.cpp
   src/debug/jtag.cpp
+  src/debug/native_protocol.cpp
   src/debug/session.cpp
+  src/debug/supply_commands.cpp
   src/debug/swd.cpp
+  src/debug/trace.cpp
+  src/debug/trace_commands.cpp
   src/usb/dap_interface.cpp
   src/usb/descriptors.cpp
+  src/usb/device.cpp
+  src/usb/native_interface.cpp
+  src/usb/serial_interface.cpp
+  src/usb/stream_sender.cpp
 )
 target_include_directories(firmware PUBLIC src ${PROJECT_BINARY_DIR}/generated)
 target_link_libraries(firmware PRIVATE strict_warnings)

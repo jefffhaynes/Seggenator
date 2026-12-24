@@ -15,30 +15,45 @@ using chip::FaultLog;
 using chip::Watchdog;
 
 Application::Application(const chip::StartReport& start_report)
-    : dap_{session_, unique_id_.text(), start_report}, usb_{unique_id_.text()} {}
+    : dap_{session_, trace_, target_supply_, unique_id_.text(), start_report},
+      native_{session_, target_supply_},
+      usb_{unique_id_.text()} {}
 
 void Application::run() {
+  start();
+  while (true) {
+    step();
+  }
+}
+
+void Application::start() {
   if (!usb_.start()) {
     FaultLog::record_and_restart({.kind = FaultKind::Usb, .address = 0, .detail = 0});
   }
-  const chip::Deadline probation{chip::FailedStarts::kProbation};
-  bool on_probation = true;
-  while (true) {
-    Watchdog::feed();
-    if (on_probation && probation.expired()) {
-      on_probation = false;
-      chip::FailedStarts::clear();
-    }
-    usb_.poll();
-    if (!usb_.configured()) {
-      // Nobody is left to end the session, so let go of the target.
-      session_.disconnect();
-      board::TargetReset::set_asserted(false);
-    }
-    serve_dap();
-    if (bootloader_requested_ || usb_.detach_requested()) {
-      enter_bootloader();
-    }
+  probation_.emplace(chip::FailedStarts::kProbation);
+}
+
+void Application::step() {
+  Watchdog::feed();
+  if (probation_ && probation_->expired()) {
+    probation_.reset();
+    chip::FailedStarts::clear();
+  }
+  usb_.poll();
+  if (!usb_.configured()) {
+    // Nobody is left to end the session, so let go of the target. Its power stays as it is: a
+    // target that runs from the probe should not restart because the host did.
+    session_.disconnect();
+    board::TargetReset::set_asserted(false);
+    trace_.stop();
+  }
+  serve_dap();
+  serve_native();
+  forward_trace();
+  bridge_serial_port();
+  target_supply_.watch();
+  if (bootloader_requested_ || usb_.detach_requested()) {
+    enter_bootloader();
   }
 }
 
@@ -48,6 +63,41 @@ void Application::serve_dap() {
     const auto reply = dap_.handle(*request, interface.answer_buffer());
     interface.answer(reply.length);
     bootloader_requested_ = bootloader_requested_ || reply.enter_bootloader;
+  }
+}
+
+void Application::serve_native() {
+  usb::NativeInterface& interface = usb_.native();
+  if (const auto request = interface.request()) {
+    interface.answer(native_.handle(*request, interface.answer_buffer()));
+  }
+}
+
+void Application::forward_trace() {
+  if (trace_.transport() == debug::Trace::Transport::Endpoint) {
+    usb::StreamSender& sender = usb_.trace();
+    sender.send(trace_.read(sender.room(trace_.unread())).size());
+  }
+}
+
+void Application::bridge_serial_port() {
+  usb::SerialInterface& interface = usb_.serial();
+  usb::StreamSender& sender = interface.sender();
+  sender.send(serial_port_.read(sender.room(serial_port_.unread())).size());
+
+  if (board::SerialPort::sending()) {
+    return;
+  }
+  if (const auto rate = interface.take_rate(); rate && *rate > 0) {
+    board::SerialPort::set_rate(*rate);
+  }
+  if (const auto data = interface.received(); !data.empty()) {
+    // Outside an SWD session the line to the target is not the port's to drive, so what the host
+    // sends then is lost.
+    if (session_.wire() == debug::Wire::Swd) {
+      serial_port_.send(data);
+    }
+    interface.take_next();
   }
 }
 

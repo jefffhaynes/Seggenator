@@ -8,11 +8,20 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 namespace dseg::platform {
 
+/// A static object of which each chip has its own. Here that is any static object; on a PC,
+/// several simulated chips run at the same time.
+template <typename Object>
+class PerChip {
+ public:
+  static inline constinit Object object{};
+};
+
 /// Register and flash accesses: words, except where the hardware takes nothing but half-words.
-/// This is the only place that makes a pointer from a number.
+/// This is the only place that makes a pointer from a number, or a number from a pointer.
 class Bus {
  public:
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
@@ -26,6 +35,15 @@ class Bus {
 
   [[gnu::always_inline]] static void write_half(std::uint32_t address, std::uint16_t value) {
     *reinterpret_cast<volatile std::uint16_t*>(address) = value;
+  }
+
+  /// Where a peripheral that reaches memory by itself finds `memory`.
+  [[nodiscard]] static std::uint32_t address_of(std::span<const std::uint8_t> memory) {
+    return reinterpret_cast<std::uint32_t>(memory.data());
+  }
+  /// The same for memory that the peripheral writes to.
+  [[nodiscard]] static std::uint32_t writable_address_of(std::span<std::uint8_t> memory) {
+    return reinterpret_cast<std::uint32_t>(memory.data());
   }
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 };
@@ -61,6 +79,10 @@ class Cpu {
   [[gnu::always_inline]] static void restore_interrupts(std::uint32_t previous) {
     asm volatile("csrs 0x800, %0" : : "r"(previous) : "memory");
   }
+
+  /// Makes memory that a peripheral reads or writes by itself agree with what the program has
+  /// written, and the program read again what it may have kept in registers.
+  [[gnu::always_inline]] static void synchronize_memory() { asm volatile("fence" : : : "memory"); }
 
   /// Leaves this program for the one that starts at `address`. The barrier drops instructions
   /// that the core has fetched ahead.

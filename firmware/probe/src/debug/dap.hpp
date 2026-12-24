@@ -10,6 +10,8 @@
 #include "chip/fault_log.hpp"
 #include "core/byte_io.hpp"
 #include "debug/session.hpp"
+#include "debug/supply_commands.hpp"
+#include "debug/trace_commands.hpp"
 
 namespace dseg::debug {
 
@@ -27,9 +29,15 @@ class Dap {
     bool enter_bootloader;
   };
 
-  /// `serial_number` and `session` have to outlive this object.
-  Dap(Session& session, std::string_view serial_number, const chip::StartReport& start_report)
-      : session_{session}, serial_number_{serial_number}, start_report_{start_report} {}
+  /// Everything but `start_report` has to outlive this object.
+  Dap(Session& session, Trace& trace, board::TargetSupply& supply, std::string_view serial_number,
+      const chip::StartReport& start_report)
+      : session_{session},
+        supply_{supply},
+        trace_commands_{trace},
+        supply_commands_{supply},
+        serial_number_{serial_number},
+        start_report_{start_report} {}
 
   /// Runs the commands in `request` and writes the answer to `response`. The size of `response`
   /// is what the probe tells the host about how large a packet may be, either way.
@@ -99,6 +107,9 @@ class Dap {
   static void put(core::ByteWriter& response, Status status);
 
   Session& session_;
+  const board::TargetSupply& supply_;
+  TraceCommands trace_commands_;
+  SupplyCommands supply_commands_;
   std::string_view serial_number_;
   chip::StartReport start_report_;
   std::size_t packet_size_ = kPacketSize;

@@ -1,11 +1,11 @@
-//! The probe firmware, compiled for this computer, as something our CMSIS-DAP client can talk
-//! to.
+//! The probe firmware, compiled for this computer, as something our CMSIS-DAP client and our
+//! client for dseg's own protocol can talk to.
 //!
-//! [`Firmware`] is the C++ firmware's debug side, from the CMSIS-DAP commands down to the chip's
-//! registers, on a simulated probe (`tests/simulator`). The pins of that probe are wired to
-//! [`SwdWire`], a debug port that follows the SWD protocol clock by clock, with a simulated chip
-//! behind it, or to a [`SimChain`] of JTAG devices. So a test sees what a user would: our
-//! debugger, the packets, the firmware, its timing at the pins, and a target.
+//! [`Firmware`] is the whole C++ firmware, from the USB packets down to the chip's registers, on
+//! a simulated probe (`tests/simulator`). The pins of that probe are wired to [`SwdWire`], a
+//! debug port that follows the SWD protocol clock by clock, with a simulated chip behind it, or
+//! to a [`SimChain`] of JTAG devices. So a test sees what a user would: our debugger, the
+//! packets, the firmware, its timing at the pins, and a target.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -15,7 +15,7 @@ use dseg_core::cmsis_dap::DapTransport;
 use dseg_core::sim::SharedSim;
 use dseg_core::sim::jtag::SimChain;
 use dseg_core::swd::sim::SwdWire;
-use dseg_core::{Error, Probe, Result};
+use dseg_core::{Error, Probe, Result, Transport};
 
 /// The target's debug port, with a simulated chip behind it.
 pub type Wire = SwdWire<SharedSim>;
@@ -58,10 +58,21 @@ unsafe extern "C" {
         response: *mut u8,
         response_size: usize,
     ) -> isize;
+    fn probe_exchange_native(
+        probe: *mut SimulatedProbe,
+        request: *const u8,
+        request_length: usize,
+        response: *mut u8,
+        response_size: usize,
+    ) -> isize;
     fn probe_error(probe: *const SimulatedProbe) -> *const c_char;
     fn probe_set_round_trip(probe: *mut SimulatedProbe, cycles: u64);
     fn probe_now(probe: *const SimulatedProbe) -> u64;
 }
+
+/// `probe_exchange` or `probe_exchange_native`.
+type Exchange =
+    unsafe extern "C" fn(*mut SimulatedProbe, *const u8, usize, *mut u8, usize) -> isize;
 
 /// # Safety
 ///
@@ -124,9 +135,7 @@ unsafe extern "C" fn chain_reset_changed(context: *mut c_void, asserted: c_int) 
 #[derive(Debug)]
 pub struct Firmware<T = Wire> {
     probe: NonNull<SimulatedProbe>,
-    /// Owned by this object, and lent to the C++ side while [`write_packet`] runs.
-    ///
-    /// [`write_packet`]: DapTransport::write_packet
+    /// Owned by this object, and lent to the C++ side while [`run`](Self::run) runs.
     target: NonNull<T>,
     responses: VecDeque<Vec<u8>>,
 }
@@ -177,9 +186,33 @@ impl<T> Firmware<T> {
 
     /// The target's end of the cable.
     pub fn wire(&mut self) -> &mut T {
-        // SAFETY: the C++ side only uses the target inside `write_packet`, which borrows `self`
-        // as this does.
+        // SAFETY: the C++ side only uses the target inside `run`, which borrows `self` as this
+        // does.
         unsafe { self.target.as_mut() }
+    }
+
+    /// Sends the firmware a request with `exchange`, copies its answer to `response` and returns
+    /// the answer's length, or 0 if there is none.
+    fn run(&mut self, exchange: Exchange, request: &[u8], response: &mut [u8]) -> usize {
+        // SAFETY: the pointers and lengths describe live buffers, and no reference to the
+        // target is alive, because one would borrow `self`.
+        let length = unsafe {
+            exchange(
+                self.probe.as_ptr(),
+                request.as_ptr(),
+                request.len(),
+                response.as_mut_ptr(),
+                response.len(),
+            )
+        };
+        usize::try_from(length).unwrap_or_else(|_| {
+            // SAFETY: the probe keeps the message, which ends in a zero, until the next call.
+            let message = unsafe { CStr::from_ptr(probe_error(self.probe.as_ptr())) };
+            panic!(
+                "the firmware misused the probe: {}",
+                message.to_string_lossy()
+            );
+        })
     }
 
     /// How long the target's data takes to reach the probe's input after a clock edge, in
@@ -211,25 +244,7 @@ impl<T> Drop for Firmware<T> {
 impl<T> DapTransport for Firmware<T> {
     fn write_packet(&mut self, packet: &[u8]) -> Result<()> {
         let mut response = vec![0; 512];
-        // SAFETY: the pointers and lengths describe live buffers, and no reference to the
-        // target is alive, because one would borrow `self`.
-        let length = unsafe {
-            probe_exchange(
-                self.probe.as_ptr(),
-                packet.as_ptr(),
-                packet.len(),
-                response.as_mut_ptr(),
-                response.len(),
-            )
-        };
-        let Ok(length) = usize::try_from(length) else {
-            // SAFETY: the probe keeps the message, which ends in a zero, until the next call.
-            let message = unsafe { CStr::from_ptr(probe_error(self.probe.as_ptr())) };
-            panic!(
-                "the firmware misused the probe: {}",
-                message.to_string_lossy()
-            );
-        };
+        let length = self.run(probe_exchange, packet, &mut response);
         response.truncate(length);
         if length > 0 {
             self.responses.push_back(response);
@@ -244,5 +259,15 @@ impl<T> DapTransport for Firmware<T> {
             .ok_or_else(|| Error::Transport("the probe did not answer".into()))?;
         buf[..response.len()].copy_from_slice(&response);
         Ok(response.len())
+    }
+}
+
+/// Frames of dseg's own protocol, over its USB interface.
+impl<T> Transport for Firmware<T> {
+    fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize> {
+        match self.run(probe_exchange_native, request, response) {
+            0 => Err(Error::Transport("the probe did not answer".into())),
+            length => Ok(length),
+        }
     }
 }
