@@ -14,11 +14,11 @@ target_include_directories(tinyusb-boot SYSTEM PUBLIC
 add_library(boot STATIC
   src/boot/bootloader.cpp
   src/boot/descriptors.cpp
-  src/boot/device.cpp
   src/boot/image.cpp
   src/boot/launcher.cpp
   src/boot/tinyusb.cpp
   src/boot/updater.cpp
+  src/usb/stack.cpp
 )
 target_link_libraries(boot PUBLIC firmware tinyusb-boot PRIVATE strict_warnings)
 lint(boot)

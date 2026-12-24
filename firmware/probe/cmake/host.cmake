@@ -37,6 +37,7 @@ lint(simulator)
 # simulator because the bootloader has a USB side of its own, and a program can hold only one.
 include(cmake/tinyusb.cmake)
 add_library(usb-host STATIC
+  src/usb/stack.cpp
   src/usb/tinyusb.cpp
   tests/simulator/usb_controller.cpp
   tests/simulator/usb_host.cpp

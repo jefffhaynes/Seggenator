@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include "usb/stack.hpp"
+#include "usb/endpoints.hpp"
 
 namespace dseg::usb {
 
@@ -27,7 +27,7 @@ std::span<std::uint8_t> StreamSender::room(std::size_t waiting) {
 void StreamSender::send(std::size_t length) {
   if (length > 0) {
     sent_at_ = CycleClock::now();
-    busy_ = Stack::transfer(endpoint_, storage_.first(length));
+    busy_ = Endpoints::transfer(endpoint_, storage_.first(length));
   }
 }
 

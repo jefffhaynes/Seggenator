@@ -1,6 +1,6 @@
 #include "usb/device.hpp"
 
-#include "usb/stack.hpp"
+#include "usb/endpoints.hpp"
 
 namespace dseg::usb {
 
@@ -52,7 +52,7 @@ void Device::transfer_done(Endpoint endpoint, std::size_t length) {
 }
 
 void Device::restart(Endpoint endpoint) {
-  Stack::restart(endpoint);
+  Endpoints::restart(endpoint);
   switch (endpoint) {
     case Endpoint::DapRequest:
       dap_.requests_restarted();

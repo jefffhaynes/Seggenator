@@ -1,24 +1,30 @@
 #pragma once
 
-#include <cstdint>
 #include <span>
+#include <string_view>
 
-#include "usb/descriptors.hpp"
+#include "usb/device_description.hpp"
 
 namespace dseg::usb {
 
-/// The parts of the USB stack that the interfaces use. The rest of the firmware does not see the
-/// stack itself, which is a C library.
+/// The USB stack, a C library, as far as both images use it in the same way: it runs the port and
+/// tells the host what the device is. What the device does is up to each image, in its own
+/// `tinyusb.cpp`.
 class Stack {
  public:
-  /// Starts a transfer: fills `data` from an OUT endpoint, or sends it to an IN endpoint. The
-  /// buffer has to stay alive until the stack reports the end. False if the endpoint is not
-  /// open, busy, or halted by the host.
-  [[nodiscard]] static bool transfer(Endpoint endpoint, std::span<std::uint8_t> data);
+  /// Connects a device to the bus. False if the stack refuses, which would be a mistake in its
+  /// configuration.
+  ///
+  /// `names` begins with the one that has the number 1. The names, the span and `description` have
+  /// to stay alive.
+  [[nodiscard]] static bool start(const DeviceDescription& description,
+                                  std::span<const std::string_view> names);
 
-  /// Drops the transfer under way on an open endpoint, without reporting its end, and makes the
-  /// next packet the first of the two that take turns. Only when the host does the same.
-  static void restart(Endpoint endpoint);
+  /// Handles what has happened on the bus since the last call.
+  static void poll();
+
+  /// What the bus came up with.
+  [[nodiscard]] static Speed speed();
 };
 
 }  // namespace dseg::usb

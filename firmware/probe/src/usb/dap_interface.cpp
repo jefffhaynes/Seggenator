@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "usb/stack.hpp"
+#include "usb/endpoints.hpp"
 
 namespace dseg::usb {
 
@@ -20,7 +20,7 @@ void DapInterface::answer(std::size_t length) {
   listen();
   if (length > 0) {
     // No empty packet has to follow a full one: the host doesn't expect more than that.
-    answering_ = Stack::transfer(Endpoint::DapAnswer, answer_buffer().first(length));
+    answering_ = Endpoints::transfer(Endpoint::DapAnswer, answer_buffer().first(length));
   }
 }
 
@@ -59,7 +59,8 @@ void DapInterface::reset() {
 void DapInterface::listen() {
   if (!listening_ && waiting_ < kSlots) {
     Slot& slot = slots_[(first_ + waiting_) % kSlots];
-    listening_ = Stack::transfer(Endpoint::DapRequest, std::span{slot.packet}.first(packet_size_));
+    listening_ =
+        Endpoints::transfer(Endpoint::DapRequest, std::span{slot.packet}.first(packet_size_));
   }
 }
 

@@ -4,7 +4,7 @@
 #include <utility>
 
 #include "core/packet.hpp"
-#include "usb/stack.hpp"
+#include "usb/endpoints.hpp"
 
 namespace dseg::usb {
 
@@ -25,7 +25,7 @@ void NativeInterface::answer(std::size_t length) {
     // The host asks for as much as the largest answer, so a shorter one that fills its last packet
     // needs an empty one after it to show where it ends.
     needs_empty_packet_ = length < kMaxFrame && length % max_packet_size_ == 0;
-    answering_ = Stack::transfer(Endpoint::NativeAnswer, std::span{answer_}.first(length));
+    answering_ = Endpoints::transfer(Endpoint::NativeAnswer, std::span{answer_}.first(length));
   }
 }
 
@@ -52,7 +52,7 @@ void NativeInterface::packet_arrived(std::size_t length) {
 void NativeInterface::answer_sent() {
   answering_ = false;
   if (std::exchange(needs_empty_packet_, false)) {
-    answering_ = Stack::transfer(Endpoint::NativeAnswer, {});
+    answering_ = Endpoints::transfer(Endpoint::NativeAnswer, {});
   }
 }
 
@@ -84,8 +84,8 @@ void NativeInterface::listen() {
   static_assert(kMaxFrame % core::kLargestPacket == 0,
                 "full packets have to fill the buffer without a gap");
   const std::size_t offset = std::min(arrived_, kMaxFrame - max_packet_size_);
-  listening_ =
-      Stack::transfer(Endpoint::NativeRequest, std::span{frame_}.subspan(offset, max_packet_size_));
+  listening_ = Endpoints::transfer(Endpoint::NativeRequest,
+                                   std::span{frame_}.subspan(offset, max_packet_size_));
 }
 
 }  // namespace dseg::usb

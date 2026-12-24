@@ -3,7 +3,7 @@
 #include <utility>
 
 #include "core/byte_io.hpp"
-#include "usb/stack.hpp"
+#include "usb/endpoints.hpp"
 
 namespace dseg::usb {
 
@@ -106,7 +106,7 @@ void SerialInterface::listen() {
   // One packet at a time: a full one is not always followed by another, and what it holds must not
   // wait for that.
   listening_ =
-      Stack::transfer(Endpoint::SerialFromHost, std::span{received_}.first(max_packet_size_));
+      Endpoints::transfer(Endpoint::SerialFromHost, std::span{received_}.first(max_packet_size_));
 }
 
 }  // namespace dseg::usb

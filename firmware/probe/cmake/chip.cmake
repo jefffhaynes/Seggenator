@@ -52,6 +52,7 @@ endfunction()
 add_executable(probe-hs
   src/app/main.cpp
   src/chip/startup.cpp
+  src/usb/stack.cpp
   src/usb/tinyusb.cpp
 )
 target_link_libraries(probe-hs PRIVATE firmware tinyusb strict_warnings)
