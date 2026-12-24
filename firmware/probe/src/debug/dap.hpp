@@ -15,7 +15,7 @@ namespace dseg::debug {
 
 class Dap {
  public:
-  /// The largest request and answer: one high-speed bulk packet.
+  /// The largest request and answer on any connection: one high-speed bulk packet.
   static constexpr std::size_t kPacketSize = 512;
   /// Requests a host may send before it reads the first answer.
   static constexpr std::uint8_t kPacketCount = 4;
@@ -31,8 +31,8 @@ class Dap {
   Dap(Session& session, std::string_view serial_number, const chip::StartReport& start_report)
       : session_{session}, serial_number_{serial_number}, start_report_{start_report} {}
 
-  /// Runs the commands in `request` and writes the answer to `response`, which has room for a
-  /// whole packet.
+  /// Runs the commands in `request` and writes the answer to `response`. The size of `response`
+  /// is what the probe tells the host about how large a packet may be, either way.
   [[nodiscard]] Reply handle(std::span<const std::uint8_t> request,
                              std::span<std::uint8_t> response);
 
@@ -95,6 +95,7 @@ class Dap {
   Session& session_;
   std::string_view serial_number_;
   chip::StartReport start_report_;
+  std::size_t packet_size_ = kPacketSize;
   bool enter_bootloader_ = false;
   /// Inside `DAP_ExecuteCommands`. It does not nest: a packet full of it would recurse deeper
   /// than the stack goes.

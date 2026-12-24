@@ -70,6 +70,7 @@ class PinSet {
 }  // namespace
 
 Dap::Reply Dap::handle(std::span<const std::uint8_t> request, std::span<std::uint8_t> response) {
+  packet_size_ = response.size();
   enter_bootloader_ = false;
   ByteReader reader{request};
   ByteWriter writer{response};
@@ -215,7 +216,7 @@ void Dap::info(ByteReader& request, ByteWriter& response) const {
       break;
     case Item::PacketSize:
       response.u8(2);
-      response.u16(kPacketSize);
+      response.u16(static_cast<std::uint16_t>(packet_size_));
       break;
     default:
       response.u8(0);
