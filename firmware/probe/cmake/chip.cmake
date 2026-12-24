@@ -55,7 +55,6 @@ function(add_image target script)
 endfunction()
 
 add_executable(probe-hs
-  src/app/application.cpp
   src/app/main.cpp
   src/chip/startup.cpp
   src/usb/tinyusb.cpp

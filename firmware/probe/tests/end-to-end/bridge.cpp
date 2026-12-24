@@ -13,10 +13,11 @@
 #include <utility>
 #include <variant>
 
-#include "debug/dap.hpp"
+#include "app/application.hpp"
 #include "simulator/jtag_target.hpp"
 #include "simulator/running_probe.hpp"
 #include "simulator/swd_target.hpp"
+#include "simulator/usb_host.hpp"
 
 namespace {
 
@@ -92,15 +93,46 @@ class CallbackChain final : public simulator::JtagTarget {
 struct SimulatedProbe {
   explicit SimulatedProbe(const CallbackTarget::Callbacks& callbacks)
       : target{std::in_place_type<CallbackTarget>, callbacks},
-        probe{&std::get<CallbackTarget>(target)} {}
+        probe{&std::get<CallbackTarget>(target)} {
+    plug_in();
+  }
   explicit SimulatedProbe(const CallbackChain::Callbacks& callbacks)
       : target{std::in_place_type<CallbackChain>, callbacks},
-        probe{&std::get<CallbackChain>(target)} {}
+        probe{&std::get<CallbackChain>(target)} {
+    plug_in();
+  }
+
+  /// Sends the firmware a request over USB and copies its answer to `response`. Returns the
+  /// answer's length: 0 if there is none, or -1 if the firmware mistreated the hardware.
+  std::ptrdiff_t exchange(usb::Endpoint to, std::span<const std::uint8_t> request,
+                          usb::Endpoint from, std::span<std::uint8_t> response) {
+    // An answer takes one pass of the main loop to make and one to send.
+    constexpr int kPasses = 3;
+    try {
+      host.send(to, request);
+      for (int pass = 0; pass < kPasses; ++pass) {
+        application.step();
+        if (const auto answer = host.receive(from, response.size())) {
+          std::ranges::copy(*answer, response.begin());
+          return static_cast<std::ptrdiff_t>(answer->size());
+        }
+      }
+      return 0;
+    } catch (const std::exception& failure) {
+      error = failure.what();
+      return -1;
+    }
+  }
+
+  void plug_in() {
+    application.start();
+    application.step();
+  }
 
   std::variant<CallbackTarget, CallbackChain> target;
   simulator::RunningProbe probe;
-  debug::Session session;
-  debug::Dap dap{session, "0123456789ABCDEF01234567", {}};
+  simulator::UsbHost host;
+  app::Application application{{}};
   std::string error;
 };
 
@@ -118,18 +150,21 @@ SimulatedProbe* probe_create_jtag(CallbackChain::Callbacks target) {
 
 void probe_destroy(SimulatedProbe* probe) { const std::unique_ptr<SimulatedProbe> owner{probe}; }
 
-/// Hands the firmware a request packet and copies its answer to `response`. Returns the answer's
-/// length, or -1 if the firmware mistreated the hardware (see `probe_error`).
+/// Hands the firmware a CMSIS-DAP request and copies its answer to `response`. Returns the answer's
+/// length, 0 if there is none, or -1 if the firmware mistreated the hardware (see `probe_error`).
 std::ptrdiff_t probe_exchange(SimulatedProbe* probe, const std::uint8_t* request,
                               std::size_t request_length, std::uint8_t* response,
                               std::size_t response_size) {
-  try {
-    const auto reply = probe->dap.handle({request, request_length}, {response, response_size});
-    return static_cast<std::ptrdiff_t>(reply.length);
-  } catch (const std::exception& failure) {
-    probe->error = failure.what();
-    return -1;
-  }
+  return probe->exchange(usb::Endpoint::DapRequest, {request, request_length},
+                         usb::Endpoint::DapAnswer, {response, response_size});
+}
+
+/// The same for a frame of dseg's own protocol.
+std::ptrdiff_t probe_exchange_native(SimulatedProbe* probe, const std::uint8_t* request,
+                                     std::size_t request_length, std::uint8_t* response,
+                                     std::size_t response_size) {
+  return probe->exchange(usb::Endpoint::NativeRequest, {request, request_length},
+                         usb::Endpoint::NativeAnswer, {response, response_size});
 }
 
 const char* probe_error(const SimulatedProbe* probe) { return probe->error.c_str(); }

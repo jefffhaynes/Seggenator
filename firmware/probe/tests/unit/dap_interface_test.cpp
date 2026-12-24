@@ -3,143 +3,117 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <optional>
 #include <span>
-#include <utility>
 #include <vector>
 
-#include "usb/stack.hpp"
+#include "simulator/usb_host.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
-using usb::DapInterface;
+using simulator::UsbHost;
 using usb::Endpoint;
 
 namespace {
 
-/// The host's end of the endpoints: remembers the transfer each one waits on.
-class Host {
+using Bytes = std::vector<std::uint8_t>;
+
+/// The interface between a host and somebody who answers the requests.
+class Bench {
  public:
-  /// Sends a request if the probe is ready to take one.
-  static bool send(DapInterface& interface, std::span<const std::uint8_t> request) {
-    if (!listening) {
-      return false;
-    }
-    const auto room = *std::exchange(listening, std::nullopt);
-    std::ranges::copy(request, room.begin());
-    interface.request_arrived(request.size());
-    return true;
+  explicit Bench(usb::Speed speed = usb::Speed::High) : host{speed} { device.poll(); }
+
+  void send(const Bytes& request) {
+    host.send(Endpoint::DapRequest, request);
+    device.poll();
   }
 
-  /// Collects the packet that the probe has put up.
-  static std::optional<std::vector<std::uint8_t>> receive(DapInterface& interface) {
-    if (!sending) {
-      return std::nullopt;
-    }
-    const auto data = *std::exchange(sending, std::nullopt);
-    std::vector<std::uint8_t> packet(data.begin(), data.end());
-    interface.answer_sent();
-    return packet;
-  }
-
-  static void unplug() {
-    listening.reset();
-    sending.reset();
-  }
-
-  static inline std::optional<std::span<std::uint8_t>> listening;
-  static inline std::optional<std::span<std::uint8_t>> sending;
-};
-
-/// What runs the commands, on the other side of the interface.
-class Probe {
- public:
   /// Answers the oldest request with its first byte repeated `length` times.
-  static void answer(DapInterface& interface, std::size_t length) {
+  void answer(std::size_t length) {
     const auto request = interface.request();
     REQUIRE(request.has_value());
     std::ranges::fill(interface.answer_buffer().first(length), request->front());
     interface.answer(length);
   }
+
+  /// What the host has after the next look at the bus.
+  std::optional<Bytes> receive() {
+    device.poll();
+    return host.receive(Endpoint::DapAnswer, interface.answer_buffer().size());
+  }
+
+  UsbHost host;
+  usb::Device device{"0123456789ABCDEF01234567"};
+  usb::DapInterface& interface = device.dap();
 };
 
 }  // namespace
 
-bool usb::Stack::transfer(Endpoint endpoint, std::span<std::uint8_t> data) {
-  auto& slot = endpoint == Endpoint::DapRequest ? Host::listening : Host::sending;
-  REQUIRE_FALSE(slot.has_value());
-  slot = data;
-  return true;
-}
-
 TEST_CASE("a host may send every request it is allowed before it reads an answer") {
-  Host::unplug();
-  DapInterface interface;
-  REQUIRE(interface.opened(512));
-  CHECK_FALSE(interface.request().has_value());
+  Bench bench;
+  CHECK_FALSE(bench.interface.request().has_value());
 
   constexpr std::uint8_t kAllowed = debug::Dap::kPacketCount;
   for (std::uint8_t number = 1; number <= kAllowed; ++number) {
-    CHECK(Host::send(interface, std::vector<std::uint8_t>(number, number)));
+    bench.send(Bytes(number, number));
+    CHECK(bench.host.unsent(Endpoint::DapRequest) == 0);
   }
-  CHECK_FALSE(Host::send(interface, std::array<std::uint8_t, 1>{0xFF}));
+  bench.send({0xFF});
+  CHECK(bench.host.unsent(Endpoint::DapRequest) == 1);
 
   for (std::uint8_t number = 1; number <= kAllowed; ++number) {
-    REQUIRE(interface.request().has_value());
-    CHECK(interface.request()->size() == number);
-    Probe::answer(interface, 4);
+    REQUIRE(bench.interface.request().has_value());
+    CHECK(bench.interface.request()->size() == number);
+    bench.answer(4);
     // The next request waits until this answer has left its buffer.
-    CHECK_FALSE(interface.request().has_value());
-    CHECK(Host::receive(interface) == std::vector<std::uint8_t>(4, number));
+    CHECK_FALSE(bench.interface.request().has_value());
+    CHECK(bench.receive() == Bytes(4, number));
   }
-  CHECK_FALSE(interface.request().has_value());
-  CHECK(Host::send(interface, std::array<std::uint8_t, 1>{7}));
+  CHECK(bench.host.unsent(Endpoint::DapRequest) == 0);
+  REQUIRE(bench.interface.request().has_value());
+  CHECK(bench.interface.request()->front() == 0xFF);
 }
 
 TEST_CASE("a request without an answer makes way for the next") {
-  Host::unplug();
-  DapInterface interface;
-  REQUIRE(interface.opened(512));
-  Host::send(interface, std::array<std::uint8_t, 1>{7});
-  interface.answer(0);
-  CHECK_FALSE(Host::sending.has_value());
-  CHECK(Host::send(interface, std::array<std::uint8_t, 1>{8}));
-  CHECK(interface.request().has_value());
+  Bench bench;
+  bench.send({7});
+  bench.interface.answer(0);
+  CHECK_FALSE(bench.receive().has_value());
+  bench.send({8});
+  CHECK(bench.interface.request().has_value());
 }
 
 TEST_CASE("requests and answers are single packets of the bus at either speed") {
-  for (const std::uint16_t packet_size : {std::uint16_t{64}, std::uint16_t{512}}) {
+  for (const usb::Speed speed : {usb::Speed::High, usb::Speed::Full}) {
+    const std::size_t packet_size = usb::Descriptors::bulk_packet_size(speed);
     CAPTURE(packet_size);
-    Host::unplug();
-    DapInterface interface;
-    REQUIRE(interface.opened(packet_size));
-    // With more room than this, a request that fills its packet would not end the transfer.
-    CHECK(Host::listening->size() == packet_size);
-    CHECK(interface.answer_buffer().size() == packet_size);
+    Bench bench{speed};
+    CHECK(bench.interface.answer_buffer().size() == packet_size);
 
-    Host::send(interface, std::vector<std::uint8_t>(packet_size, 1));
-    REQUIRE(interface.request().has_value());
-    CHECK(interface.request()->size() == packet_size);
-    Probe::answer(interface, packet_size);
-    CHECK(Host::receive(interface)->size() == packet_size);
-    CHECK_FALSE(Host::receive(interface).has_value());
+    // The host sends nothing after a request that fills its packet.
+    bench.send(Bytes(packet_size, 1));
+    REQUIRE(bench.interface.request().has_value());
+    CHECK(bench.interface.request()->size() == packet_size);
+    bench.answer(packet_size);
+    CHECK(bench.receive() == Bytes(packet_size, 1));
+    CHECK_FALSE(bench.receive().has_value());
   }
 }
 
 TEST_CASE("a bus reset forgets everything, and the next host starts afresh") {
-  Host::unplug();
-  DapInterface interface;
-  REQUIRE(interface.opened(512));
-  Host::send(interface, std::array<std::uint8_t, 1>{1});
-  Host::send(interface, std::array<std::uint8_t, 1>{2});
-  Probe::answer(interface, 4);
+  Bench bench;
+  bench.send({1});
+  bench.send({2});
+  bench.answer(4);
 
-  Host::unplug();
-  interface.reset();
-  CHECK_FALSE(interface.request().has_value());
-  REQUIRE(interface.opened(64));
-  CHECK(Host::send(interface, std::array<std::uint8_t, 1>{3}));
-  Probe::answer(interface, 1);
-  CHECK(Host::receive(interface) == std::vector<std::uint8_t>{3});
+  bench.host.unplug();
+  bench.device.poll();
+  CHECK_FALSE(bench.device.configured());
+  CHECK_FALSE(bench.interface.request().has_value());
+
+  bench.host.plug_in();
+  bench.device.poll();
+  bench.send({3});
+  bench.answer(1);
+  CHECK(bench.receive() == Bytes{3});
 }

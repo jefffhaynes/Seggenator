@@ -10,9 +10,11 @@ first boards haven't arrived. [STYLE.md](STYLE.md) is how the code is written.
 | SWD and JTAG, 1 kHz to 36 MHz | done |
 | CMSIS-DAP v2 over high-speed USB | done |
 | Restart into the bootloader through DFU | done |
+| Trace (SWO) up to 4.5 Mbit/s, through commands and on an endpoint of its own | done; UART encoding only, as in Rust |
+| Serial port to the target, up to 9 Mbit/s | done |
+| dseg's own protocol | done |
+| Target power and voltage readings | done |
 | Bootloader: updates over USB, image check, a way out when the application keeps failing | done |
-| Trace (SWO), serial port, native protocol | to do |
-| Target power and voltage readings | to do |
 
 ## Build and test
 
@@ -59,15 +61,19 @@ Each directory may use the ones above it in this table, and none below.
 | `core/` | Small tools that know nothing of the hardware: packet readers and writers |
 | `chip/` | Drivers for the CH32V305, its start-up code and linker scripts |
 | `board/` | The pin map, what the probe drives when, and its USB identity |
-| `debug/` | SWD, JTAG, the debug session, and the CMSIS-DAP commands |
-| `usb/` | Descriptors, the CMSIS-DAP interface, and the boundary with TinyUSB |
+| `debug/` | SWD, JTAG, the debug session, trace capture, and the commands of CMSIS-DAP and of dseg's own protocol |
+| `usb/` | Descriptors, one class for each interface, and the boundary with TinyUSB |
 | `app/` | `main` and the loop that ties it together |
 | `boot/` | The bootloader, a program of its own. It uses `platform/`, `core/`, `chip/` and `board/` |
 
 ## How it stays up
 
-- **One loop, no threads.** `Application::run` does one thing after another, so nothing needs a lock. Only the USB
-  controller's interrupt runs in between, and it only queues events for the loop.
+- **One loop, no threads.** `Application::run` does one thing after another, so nothing needs a lock. Only two kinds of
+  interrupt run in between: the USB controller's, which queues events for the loop, and those of the DMA channels that
+  receive trace and serial data, which count how often they have filled their ring. That count is how a lost byte is
+  noticed.
+- **Nothing waits for the host or the target.** Trace and serial data that nobody reads is dropped, and the trace
+  status says so. Data to the target leaves by DMA.
 - **A watchdog** that nothing can turn off resets a stuck probe after about two seconds. Code that may take longer than
   a pass of the loop feeds it at each step of real progress, such as one SWD access, and never from inside a wait
   for hardware.
@@ -75,6 +81,9 @@ Each directory may use the ones above it in this table, and none below.
 - **A fault is remembered.** An exception, a failed bounds check or an unexpected interrupt is written to the backup
   registers, and the probe restarts. The host reads what happened with the vendor command `0x84`.
 - **The target is let go** when a session ends, however it ends, and when USB is unplugged.
+- **The target's power is watched.** The probe's 3.3 V only goes on while the target's supply pin is dead, and goes off
+  within about 10 ms if the voltage leaves its range. It stays on when USB is reset, so that a target doesn't restart
+  with the host.
 
 ## The bootloader
 
@@ -108,12 +117,14 @@ Two things to know when you write flash through the test pads:
 ## The simulator
 
 The tests don't replace the drivers with fakes. They run the real ones on `ProbeModel` (`tests/simulator`), a model
-of the chip's registers and the board's nets, down to the levels on the debug cable. It fails a test when the firmware
-does something the hardware would not forgive:
+of the chip's registers and the board's nets, down to the levels on the debug cable, each bit on the serial lines and
+the voltages at the ADC. On the other side, `UsbHost` stands in for TinyUSB and the computer, packet by packet. The
+model fails a test when the firmware does something the hardware would not forgive:
 
 - uses a peripheral whose clock is off, or a register the model doesn't know
 - drives a net that a translator or another pin is driving
 - runs an SPI with interrupts on or faster than its pins allow, or lets its receive buffer overrun
+- changes a DMA channel while it runs, gives a USB endpoint two transfers at once, or reads the ADC before it is ready
 - leaves the watchdog hungry
 - changes flash out of order, without erasing it first, at too high a clock, or while reading from it
 
@@ -122,9 +133,9 @@ mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-brin
 
 | Tests | What they do |
 |---|---|
-| `tests/unit` | One class at a time, and 20,000 random packets, with the address and undefined-behaviour sanitizers on |
+| `tests/unit` | One class at a time, the whole firmware from its USB side, and 20,000 random packets, with the address and undefined-behaviour sanitizers on |
 | `tests/boot` | The bootloader through resets, updates from a simulated USB host, and a power cut at every flash operation of an update |
-| `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash. Over JTAG it scans chains and debugs a RISC-V chip |
+| `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash, with CMSIS-DAP and with dseg's own protocol. Over JTAG it scans chains and debugs a RISC-V chip |
 
 ## Adding a part
 
@@ -154,8 +165,19 @@ On purpose, and nearly all in how it copes with trouble:
   instead of 32.
 - Single bits of JTAG wait at least 62 ns for TDO at any clock, so a long cable costs time and not data.
 - An instruction register over 64 bits long is refused in `DAP_JTAG_Configure`.
-- `DAP_SWJ_Pins` reports nRESET as the probe drives it. Reading the real level needs the ADC, which comes with the
-  voltage readings.
+- `DAP_SWO_ExtendedStatus` answers with the parts that the host asks for, as Arm's firmware does. The Rust version
+  always sends 14 bytes.
+- `DAP_SWO_Mode` stops a running capture unless it asks for the encoding in use.
+- Trace that has been captured when the host stops the capture still goes out on the endpoint. The Rust version keeps
+  it back.
+- A trace rate below 1,099 bit/s is refused, and the serial port goes no lower than 2,198 bit/s: the dividers have 16
+  bits. The Rust version accepts lower ones and runs at some other rate.
+- The serial port sends by DMA, and it notices when more has arrived than its buffer holds. It then drops what is there,
+  and what follows is whole. In the Rust version old and new bytes mix.
+- The serial port's rate changes only after the last byte has left.
+- A frame of dseg's own protocol that is too long or ends early is answered with an error. The Rust version drops the
+  one and waits for the rest of the other.
+- Voltage readings are corrected by the ADC's calibration, which the chip measures but doesn't apply.
 - The bootloader checks the whole application before each start, not only its first words, and gives up on one that
   keeps failing.
 - The bootloader restarts the probe after an update. The Rust one waits to be replugged.
