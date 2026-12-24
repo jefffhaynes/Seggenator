@@ -238,9 +238,25 @@ impl SimChain {
         }
     }
 
+    /// The level TDO takes on a falling TCK edge in the current state: what a probe that is
+    /// simulated down to its pins samples on the rising edge after it.
+    pub fn tdo(&self) -> bool {
+        let level = match self.state {
+            _ if self.stuck_tdo.is_some() => self.stuck_tdo,
+            _ if self.taps.iter().any(|tap| tap.unpowered().is_some()) => {
+                self.taps.iter().find_map(|tap| tap.unpowered())
+            }
+            TapState::ShiftIr | TapState::ShiftDr => {
+                self.shift.iter().find_map(|shift| shift.first().copied())
+            }
+            _ => None,
+        };
+        level.unwrap_or(true)
+    }
+
     /// One rising TCK edge with TMS and TDI at the given levels; returns TDO as the probe
     /// samples it on that edge.
-    fn clock(&mut self, tms: bool, tdi: bool) -> bool {
+    pub fn clock_cycle(&mut self, tms: bool, tdi: bool) -> bool {
         self.cycles += 1;
         if let Some(level) = self.taps.iter().find_map(|tap| tap.unpowered()) {
             self.state = TapState::TestLogicReset;
@@ -361,7 +377,7 @@ impl Probe for SimChain {
             return Err(Error::ProbeStatus(Status::NotConnected));
         }
         for i in 0..usize::from(bit_count) {
-            self.clock(bit(bits, i), false);
+            self.clock_cycle(bit(bits, i), false);
         }
         Ok(())
     }
@@ -397,7 +413,7 @@ impl Probe for SimChain {
                     }
                 ];
                 for i in 0..run.cycles {
-                    let level = self.clock(run.tms, run.tdi_bit(i));
+                    let level = self.clock_cycle(run.tms, run.tdi_bit(i));
                     if run.capture {
                         set_bit(&mut tdo, i, level);
                     }

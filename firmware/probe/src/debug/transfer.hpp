@@ -31,8 +31,6 @@ class Request {
 
   [[nodiscard]] constexpr bool access_port() const { return (bits_ & kAccessPort) != 0; }
   [[nodiscard]] constexpr bool read() const { return (bits_ & kRead) != 0; }
-  /// A read whose value only comes with the next access.
-  [[nodiscard]] constexpr bool posted() const { return read() && access_port(); }
   /// Repeat the read until the masked value equals the operation's data.
   [[nodiscard]] constexpr bool waits_for_value() const {
     return read() && (bits_ & kMatchValue) != 0;

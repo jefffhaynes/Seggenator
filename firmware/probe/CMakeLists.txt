@@ -39,6 +39,7 @@ add_library(firmware STATIC
   src/chip/watchdog.cpp
   src/chip/write_protection.cpp
   src/debug/dap.cpp
+  src/debug/jtag.cpp
   src/debug/session.cpp
   src/debug/swd.cpp
   src/usb/dap_interface.cpp

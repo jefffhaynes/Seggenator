@@ -335,3 +335,27 @@ fn bit_helpers_round_trip() {
     assert!(bit(&bits, 32));
     assert!(!bit(&bits, 100));
 }
+
+#[test]
+fn a_simulated_chain_shows_tdo_before_the_clock_that_samples_it() {
+    let mut chain = SimChain::new(vec![
+        tap(BasicTap::new(5, 0x1234_5679)),
+        tap(BasicTap::new(4, ARM_JTAG_DP)),
+    ]);
+    // Test-Logic-Reset to Shift-DR, both IDCODEs with the last bit leaving for Exit1, and
+    // the same again through the instruction registers.
+    let to_shift_dr = [false, true, false, false];
+    let to_shift_ir = [true, true, false, false];
+    let path = to_shift_dr
+        .into_iter()
+        .chain((0..64).map(|i| i == 63))
+        .chain([true])
+        .chain(to_shift_ir)
+        .chain((0..9).map(|i| i == 8))
+        .chain([true, false]);
+    for (i, tms) in path.enumerate() {
+        let shown = chain.tdo();
+        assert_eq!(chain.clock_cycle(tms, i % 3 == 0), shown, "clock {i}");
+    }
+    assert_eq!(chain.state(), TapState::RunTestIdle);
+}

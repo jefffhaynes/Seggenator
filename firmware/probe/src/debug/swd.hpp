@@ -20,13 +20,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 
 #include "board/board.hpp"
 #include "chip/clock_tree.hpp"
 #include "chip/spi.hpp"
 #include "debug/transfer.hpp"
+#include "debug/wire_clock.hpp"
 
 namespace dseg::debug {
 
@@ -45,10 +45,10 @@ struct SwdOptions {
 /// back.
 class Swd {
  public:
-  static constexpr std::uint32_t kMaxHz = chip::ClockTree::kPclk2Hz / 2;
-  static constexpr std::uint32_t kMinHz = 1'000;
-  /// The slowest clock SPI1 can make.
-  static constexpr std::uint32_t kMinSpiHz = chip::ClockTree::kPclk2Hz / 256;
+  static constexpr WireClock::Source kSource{
+      .bus_hz = chip::ClockTree::kPclk2Hz,
+      .max_hz = chip::ClockTree::kPclk2Hz / 2,
+  };
 
   Swd(const SwdOptions& options, std::uint32_t hz);
   ~Swd();
@@ -122,11 +122,8 @@ class Swd {
 
   board::TargetDrive drive_;
   SwdOptions options_;
-  /// SPI1's divider, or nothing when the clock is too slow for it.
-  std::optional<chip::Spi::Divider> divider_;
+  WireClock clock_;
   chip::Spi::Sampling sampling_ = chip::Spi::Sampling::Normal;
-  /// Busy-wait passes in half a clock of a bit-banged phase.
-  std::uint32_t half_clock_ = 0;
 };
 
 }  // namespace dseg::debug

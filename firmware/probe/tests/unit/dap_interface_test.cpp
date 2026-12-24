@@ -108,21 +108,23 @@ TEST_CASE("a request without an answer makes way for the next") {
   CHECK(interface.request().has_value());
 }
 
-TEST_CASE("an answer that ends with a full packet is followed by an empty one") {
-  Host::unplug();
-  DapInterface interface;
-  REQUIRE(interface.opened(64));
-  Host::send(interface, std::array<std::uint8_t, 1>{1});
-  Probe::answer(interface, 128);
-  CHECK(Host::receive(interface)->size() == 128);
-  CHECK(Host::receive(interface)->empty());
-  CHECK_FALSE(Host::receive(interface).has_value());
+TEST_CASE("requests and answers are single packets of the bus at either speed") {
+  for (const std::uint16_t packet_size : {std::uint16_t{64}, std::uint16_t{512}}) {
+    CAPTURE(packet_size);
+    Host::unplug();
+    DapInterface interface;
+    REQUIRE(interface.opened(packet_size));
+    // With more room than this, a request that fills its packet would not end the transfer.
+    CHECK(Host::listening->size() == packet_size);
+    CHECK(interface.answer_buffer().size() == packet_size);
 
-  // The largest answer needs none: the host asked for no more than that.
-  Host::send(interface, std::array<std::uint8_t, 1>{1});
-  Probe::answer(interface, 512);
-  CHECK(Host::receive(interface)->size() == 512);
-  CHECK_FALSE(Host::receive(interface).has_value());
+    Host::send(interface, std::vector<std::uint8_t>(packet_size, 1));
+    REQUIRE(interface.request().has_value());
+    CHECK(interface.request()->size() == packet_size);
+    Probe::answer(interface, packet_size);
+    CHECK(Host::receive(interface)->size() == packet_size);
+    CHECK_FALSE(Host::receive(interface).has_value());
+  }
 }
 
 TEST_CASE("a bus reset forgets everything, and the next host starts afresh") {

@@ -10,8 +10,11 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
+#include <variant>
 
 #include "debug/dap.hpp"
+#include "simulator/jtag_target.hpp"
 #include "simulator/running_probe.hpp"
 #include "simulator/swd_target.hpp"
 
@@ -22,7 +25,7 @@ using namespace dseg;
 /// "Nobody drives the line", next to 0 and 1.
 constexpr int kReleased = -1;
 
-/// The target, on the other side of the interface.
+/// A target that speaks SWD, on the other side of the interface.
 class CallbackTarget final : public simulator::SwdTarget {
  public:
   struct Callbacks {
@@ -54,11 +57,48 @@ class CallbackTarget final : public simulator::SwdTarget {
   Callbacks callbacks_;
 };
 
-struct SimulatedProbe {
-  explicit SimulatedProbe(const CallbackTarget::Callbacks& callbacks) : target{callbacks} {}
+/// A target that speaks JTAG, on the other side of the interface.
+class CallbackChain final : public simulator::JtagTarget {
+ public:
+  struct Callbacks {
+    void* context;
+    /// TCK rose with TMS and TDI at these levels.
+    void (*clock_rose)(void* context, int mode_select, int data);
+    /// The level that TDO takes if TCK falls now.
+    int (*data_out)(void* context);
+    /// The probe pulled the target's nRESET low (1) or let go of it (0).
+    void (*reset_changed)(void* context, int asserted);
+  };
 
-  CallbackTarget target;
-  simulator::RunningProbe probe{&target};
+  explicit CallbackChain(const Callbacks& callbacks) : callbacks_{callbacks} {}
+
+  void clock_rose(bool mode_select, bool data) override {
+    callbacks_.clock_rose(callbacks_.context, static_cast<int>(mode_select),
+                          static_cast<int>(data));
+  }
+
+  [[nodiscard]] bool data_out() const override {
+    return callbacks_.data_out(callbacks_.context) != 0;
+  }
+
+  void reset_changed(bool asserted) override {
+    callbacks_.reset_changed(callbacks_.context, static_cast<int>(asserted));
+  }
+
+ private:
+  Callbacks callbacks_;
+};
+
+struct SimulatedProbe {
+  explicit SimulatedProbe(const CallbackTarget::Callbacks& callbacks)
+      : target{std::in_place_type<CallbackTarget>, callbacks},
+        probe{&std::get<CallbackTarget>(target)} {}
+  explicit SimulatedProbe(const CallbackChain::Callbacks& callbacks)
+      : target{std::in_place_type<CallbackChain>, callbacks},
+        probe{&std::get<CallbackChain>(target)} {}
+
+  std::variant<CallbackTarget, CallbackChain> target;
+  simulator::RunningProbe probe;
   debug::Session session;
   debug::Dap dap{session, "0123456789ABCDEF01234567", {}};
   std::string error;
@@ -69,6 +109,10 @@ struct SimulatedProbe {
 extern "C" {
 
 SimulatedProbe* probe_create(CallbackTarget::Callbacks target) {
+  return std::make_unique<SimulatedProbe>(target).release();
+}
+
+SimulatedProbe* probe_create_jtag(CallbackChain::Callbacks target) {
   return std::make_unique<SimulatedProbe>(target).release();
 }
 

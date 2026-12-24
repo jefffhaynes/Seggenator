@@ -17,6 +17,7 @@ using chip::PinMode;
 constexpr std::uint32_t kBlockMask = ~0x3FFU;
 
 constexpr std::uint32_t kWatchdog = 0x4000'3000;
+constexpr std::uint32_t kSpi2 = 0x4000'3800;
 constexpr std::uint32_t kBackup = 0x4000'6C00;
 constexpr std::uint32_t kPower = 0x4000'7000;
 constexpr std::uint32_t kFirstPort = 0x4001'0800;
@@ -37,6 +38,7 @@ constexpr std::uint32_t kUniqueId = 0x1FFF'F7E8;
 constexpr std::uint32_t kControl = 0x00;
 constexpr std::uint32_t kConfiguration = 0x04;
 constexpr std::uint32_t kApb2Resets = 0x0C;
+constexpr std::uint32_t kApb1Resets = 0x10;
 constexpr std::uint32_t kAhbClocks = 0x14;
 constexpr std::uint32_t kApb2Clocks = 0x18;
 constexpr std::uint32_t kApb1Clocks = 0x1C;
@@ -52,6 +54,8 @@ constexpr std::uint64_t kLongestUnfed =
 
 ProbeModel::ProbeModel(const ProbeModel& before, ResetKind kind)
     : target_{before.target_},
+      swd_{before.swd_},
+      jtag_{before.jtag_},
       now_{before.now_},
       flash_{before.flash_},
       crystal_works_{before.crystal_works_},
@@ -117,7 +121,10 @@ std::uint32_t ProbeModel::read(std::uint32_t address) {
   switch (block) {
     case kSpi1:
       require_clock(kApb2Clocks, 12, "SPI1");
-      return spi_.read(offset);
+      return spi1_.read(offset);
+    case kSpi2:
+      require_clock(kApb1Clocks, 14, "SPI2");
+      return spi2_.read(offset);
     case kClockController:
       return read_clock_controller(offset);
     case kFlashController:
@@ -166,11 +173,16 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
   }
   switch (block) {
     case kSpi1:
-      require_clock(kApb2Clocks, 12, "SPI1");
+    case kSpi2:
+      if (block == kSpi1) {
+        require_clock(kApb2Clocks, 12, "SPI1");
+      } else {
+        require_clock(kApb1Clocks, 14, "SPI2");
+      }
       if (offset == 0x0C && !masked_at_) {
         throw Failure{"the SPI was used with interrupts on, so its receive buffer could overrun"};
       }
-      spi_.write(offset, value, now_);
+      (block == kSpi1 ? spi1_ : spi2_).write(offset, value, now_);
       return;
     case kClockController:
       write_clock_controller(offset, value);
@@ -310,9 +322,18 @@ void ProbeModel::halt() {
 
 void ProbeModel::advance(std::uint64_t cycles) {
   const std::uint64_t end = now_ + cycles;
-  for (auto event = spi_.next_event(); event && *event <= end; event = spi_.next_event()) {
-    now_ = std::max(now_, *event);
-    spi_.step(data_net());
+  while (true) {
+    const std::uint64_t due1 = spi1_.next_event().value_or(end + 1);
+    const std::uint64_t due2 = spi2_.next_event().value_or(end + 1);
+    if (std::min(due1, due2) > end) {
+      break;
+    }
+    now_ = std::max(now_, std::min(due1, due2));
+    if (due1 <= due2) {
+      spi1_.step(data_net());
+    } else {
+      spi2_.step(jtag_out_net());
+    }
     update_clock();
   }
   now_ = end;
@@ -372,20 +393,30 @@ void ProbeModel::check_nets() const {
   forbid(true, C, 3, "the BOOT button grounds it");
 }
 
+bool ProbeModel::output_level(Port port, unsigned pin, bool spi_level) const {
+  return ports_.at(port).mode(pin) == PinMode::Alternate ? spi_level : ports_.at(port).latch(pin);
+}
+
 bool ProbeModel::clock_net() const {
-  switch (ports_[A].mode(5)) {
-    case PinMode::Output:
-      return ports_[A].latch(5);
-    case PinMode::Alternate:
-      if (!spi_.enabled()) {
-        throw Failure{"SWCLK was handed to an SPI that is off"};
-      }
-      return spi_.clock_level();
-    case PinMode::PullDown:
-      return false;
-    default:
-      return true;
+  if ((ports_[A].mode(5) == PinMode::Alternate && !spi1_.enabled()) ||
+      (ports_[B].mode(13) == PinMode::Alternate && !spi2_.enabled())) {
+    throw Failure{"the clock line was handed to an SPI that is off"};
   }
+  if (outputs(B, 13)) {
+    return output_level(B, 13, spi2_.clock_level());
+  }
+  if (outputs(A, 5)) {
+    return output_level(A, 5, spi1_.clock_level());
+  }
+  return ports_[A].mode(5) != PinMode::PullDown;
+}
+
+bool ProbeModel::jtag_in_net() const {
+  return !outputs(B, 15) || output_level(B, 15, spi2_.output_level());
+}
+
+bool ProbeModel::jtag_out_net() const {
+  return now_ < data_changes_at_ ? previous_jtag_out_ : jtag_out_;
 }
 
 std::optional<bool> ProbeModel::probe_drives_data() const {
@@ -400,34 +431,37 @@ bool ProbeModel::data_net() const {
   if (!towards_target) {
     // U5 drives the net and wins against the output pin, which has a resistor in series.
     // SWDIO has a pull-up, so it is high when nobody drives it.
-    if (target_ == nullptr) {
+    if (swd_ == nullptr) {
       return true;
     }
-    return (now_ < data_changes_at_ ? previous_data_ : target_->driving()).value_or(true);
+    return (now_ < data_changes_at_ ? previous_data_ : swd_->driving()).value_or(true);
   }
-  switch (ports_[A].mode(7)) {
-    case PinMode::Output:
-      return ports_[A].latch(7);
-    case PinMode::Alternate:
-      return spi_.output_level();
-    default:
-      return true;
-  }
+  return !outputs(A, 7) || output_level(A, 7, spi1_.output_level());
 }
 
 void ProbeModel::update_clock() {
   const bool towards_target = outputs(B, 10) && ports_[B].latch(10);
   // The cable's own pull-up holds the line when the probe does not drive it.
   const bool level = !towards_target || clock_net();
-  const bool rose = level && !target_clock_;
-  target_clock_ = level;
-  if (!rose) {
+  if (level == target_clock_) {
     return;
   }
-  ++target_clocks_;
-  if (target_ != nullptr) {
-    previous_data_ = target_->driving();
-    target_->clock_rose(probe_drives_data());
+  target_clock_ = level;
+  if (level) {
+    ++target_clocks_;
+  }
+  // A target changes SWDIO on the rising edge, but TDO on the falling one.
+  if (level && swd_ != nullptr) {
+    previous_data_ = swd_->driving();
+    swd_->clock_rose(probe_drives_data());
+    data_changes_at_ = now_ + round_trip_;
+  }
+  if (level && jtag_ != nullptr) {
+    jtag_->clock_rose(probe_drives_data().value_or(true), !towards_target || jtag_in_net());
+  }
+  if (!level && jtag_ != nullptr) {
+    previous_jtag_out_ = jtag_out_;
+    jtag_out_ = jtag_->data_out();
     data_changes_at_ = now_ + round_trip_;
   }
 }
@@ -452,7 +486,7 @@ std::uint32_t ProbeModel::input_levels(Port port) const {
 }
 
 bool ProbeModel::pin_level(unsigned port, unsigned pin) const {
-  if (port == A && pin == 5) {
+  if ((port == A && pin == 5) || (port == B && pin == 13)) {
     return clock_net();
   }
   if (port == A && (pin == 6 || pin == 7)) {
@@ -460,6 +494,12 @@ bool ProbeModel::pin_level(unsigned port, unsigned pin) const {
   }
   if (port == C && pin == 3 && boot_button_held_) {
     return false;
+  }
+  if (port == B && pin == 14) {
+    return jtag_out_net();
+  }
+  if (port == B && pin == 15) {
+    return jtag_in_net();
   }
   switch (pin_mode(port, pin)) {
     case PinMode::Analog:
@@ -523,8 +563,12 @@ void ProbeModel::write_clock_controller(std::uint32_t offset, std::uint32_t valu
     return;
   }
   constexpr std::uint32_t kSpi1Bit = 1U << 12;
+  constexpr std::uint32_t kSpi2Bit = 1U << 14;
   if (offset == kApb2Resets && (value & kSpi1Bit) != 0) {
-    spi_.reset();
+    spi1_.reset();
+  }
+  if (offset == kApb1Resets && (value & kSpi2Bit) != 0) {
+    spi2_.reset();
   }
   for (unsigned port = 0; offset == kApb2Resets && port < ports_.size(); ++port) {
     if (((value >> (2 + port)) & 1) != 0) {
