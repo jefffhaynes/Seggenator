@@ -1,6 +1,7 @@
 #include "debug/native_protocol.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <random>
@@ -8,12 +9,14 @@
 #include <vector>
 
 #include "board/identity.hpp"
+#include "chip/watchdog.hpp"
 #include "simulator/running_probe.hpp"
 #include "simulator/tap_chain.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
+using namespace std::chrono_literals;
 using board::Identity;
 using debug::NativeProtocol;
 using simulator::DebugPortTap;
@@ -205,12 +208,19 @@ TEST_CASE("a native transfer is refused whole") {
 TEST_CASE("the native protocol pulls the reset line and measures the supply") {
   Bench bench;
   CHECK(bench.send(kSetReset, {1}) == kDone);
-  CHECK(board::TargetReset::asserted());
+  CHECK(bench.probe.model.holds_target_reset());
   CHECK(bench.send(kSetReset, {2}) == kRefused);
   CHECK(bench.send(kSetReset, {0}) == kDone);
-  CHECK_FALSE(board::TargetReset::asserted());
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
+
+  CHECK(bench.send(kSetReset, {1}) == kDone);
+  CHECK(bench.send(kConnect, {1}) == kDone);
+  CHECK(bench.probe.model.holds_target_reset());
+  CHECK(bench.send(kDisconnect) == kDone);
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
 
   bench.probe.model.set_target_supply(1'800);
+  chip::Watchdog::wait(50ms);
   const auto answer = bench.send(kReadVoltage);
   REQUIRE(answer.payload.size() == 2);
   const int millivolts = answer.payload[0] | (answer.payload[1] << 8);

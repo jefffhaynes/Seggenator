@@ -11,6 +11,7 @@
 #include "board/identity.hpp"
 #include "chip/peripheral.hpp"
 #include "chip/time.hpp"
+#include "platform.hpp"
 #include "usb/descriptors.hpp"
 #include "usb/device.hpp"
 #include "usb/stack.hpp"
@@ -180,8 +181,6 @@ void Device::poll() {
   tud_task_ext(kDoNotWait, kNotInInterrupt);
 }
 
-bool Device::configured() const { return tud_mounted(); }
-
 bool Stack::transfer(Endpoint endpoint, std::span<std::uint8_t> data) {
   constexpr bool kNotInInterrupt = false;
   return usbd_edpt_xfer(kPort, std::to_underlying(endpoint), data.data(),
@@ -232,7 +231,13 @@ bool tud_vendor_control_xfer_cb(std::uint8_t port, std::uint8_t stage,
   return tud_control_xfer(port, request, data, static_cast<std::uint16_t>(descriptors.size()));
 }
 
+void tud_suspend_cb(bool /*may_wake_host*/) { dseg::usb::active_device->suspend(); }
+
+void tud_resume_cb() { dseg::usb::active_device->resume(); }
+
 void tud_dfu_runtime_reboot_to_dfu_cb() { dseg::usb::active_device->request_detach(); }
+
+void tusb_check_failed_cb() { dseg::platform::Cpu::library_check_failed(); }
 
 void tusb_time_delay_ms_api(std::uint32_t ms) {
   dseg::chip::CycleClock::wait(std::chrono::milliseconds{ms});

@@ -91,8 +91,8 @@ class Dap {
   void transfer_block(core::ByteReader& request, core::ByteWriter& response);
   void write_abort(core::ByteReader& request, core::ByteWriter& response);
   static void delay(core::ByteReader& request, core::ByteWriter& response);
-  static void reset_target(core::ByteWriter& response);
-  void pins(core::ByteReader& request, core::ByteWriter& response) const;
+  void reset_target(core::ByteWriter& response);
+  void pins(core::ByteReader& request, core::ByteWriter& response);
   void set_clock(core::ByteReader& request, core::ByteWriter& response);
   void sequence(core::ByteReader& request, core::ByteWriter& response);
   void configure_swd(core::ByteReader& request, core::ByteWriter& response);

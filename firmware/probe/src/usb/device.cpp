@@ -3,6 +3,8 @@
 namespace dseg::usb {
 
 bool Device::opened(Interface first, Speed speed) {
+  configured_ = true;
+  suspended_ = false;
   const std::uint16_t packet_size = Descriptors::bulk_packet_size(speed);
   switch (first) {
     case Interface::CmsisDap:
@@ -18,6 +20,8 @@ bool Device::opened(Interface first, Speed speed) {
 }
 
 void Device::transfer_done(Endpoint endpoint, std::size_t length) {
+  // Data moves only while the host is awake. This makes up for a wake-up that went unnoticed.
+  suspended_ = false;
   switch (endpoint) {
     case Endpoint::DapRequest:
       dap_.request_arrived(length);
@@ -46,6 +50,8 @@ void Device::transfer_done(Endpoint endpoint, std::size_t length) {
 }
 
 void Device::reset() {
+  configured_ = false;
+  suspended_ = false;
   dap_.reset();
   trace_.reset();
   native_.reset();

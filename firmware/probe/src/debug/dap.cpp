@@ -7,6 +7,7 @@
 #include "board/board.hpp"
 #include "board/identity.hpp"
 #include "board/pins.hpp"
+#include "chip/time.hpp"
 #include "chip/unique_id.hpp"
 #include "chip/watchdog.hpp"
 
@@ -44,28 +45,37 @@ class SequenceEntry {
   std::uint8_t info_;
 };
 
-/// The pin bits of `DAP_SWJ_Pins`.
+/// The pins of `DAP_SWJ_Pins`, a bit for each: their levels, or a choice of them.
 class PinSet {
  public:
   explicit constexpr PinSet(std::uint8_t bits) : bits_{bits} {}
 
-  [[nodiscard]] constexpr bool clock() const { return (bits_ & 1U << 0) != 0; }
-  [[nodiscard]] constexpr bool data() const { return (bits_ & 1U << 1) != 0; }
-  [[nodiscard]] constexpr bool jtag_data() const { return (bits_ & 1U << 2) != 0; }
-  [[nodiscard]] constexpr bool jtag_reset() const { return (bits_ & 1U << 5) != 0; }
-  [[nodiscard]] constexpr bool reset() const { return (bits_ & 1U << 7) != 0; }
+  static constexpr std::uint8_t kClock = 1U << 0;
+  static constexpr std::uint8_t kData = 1U << 1;
+  static constexpr std::uint8_t kJtagDataOut = 1U << 2;
+  static constexpr std::uint8_t kJtagDataIn = 1U << 3;
+  static constexpr std::uint8_t kJtagReset = 1U << 5;
+  static constexpr std::uint8_t kReset = 1U << 7;
+
+  [[nodiscard]] constexpr bool has(std::uint8_t pin) const { return (bits_ & pin) != 0; }
+  [[nodiscard]] constexpr std::uint8_t bits() const { return bits_; }
+
+  /// Whether the pins in `chosen` have the same levels in both.
+  [[nodiscard]] constexpr bool matches(PinSet other, PinSet chosen) const {
+    return ((bits_ ^ other.bits_) & chosen.bits_) == 0;
+  }
 
   /// The levels on the probe's side of the translators, and nRESET's as the ADC sees it: it
   /// follows the line within a few milliseconds.
-  [[nodiscard]] static std::uint8_t read(const board::TargetSupply& supply) {
+  [[nodiscard]] static PinSet read(const board::TargetSupply& supply) {
     unsigned bits = 0;
-    bits |= board::kSwdClock.is_high() ? 1U << 0 : 0;
-    bits |= board::kSwdDataIn.is_high() ? 1U << 1 : 0;
-    bits |= board::kJtagDataOut.is_high() ? 1U << 2 : 0;
-    bits |= board::kJtagDataIn.is_high() ? 1U << 3 : 0;
-    bits |= board::kJtagReset.is_high() ? 1U << 5 : 0;
-    bits |= supply.reset_is_high() ? 1U << 7 : 0;
-    return static_cast<std::uint8_t>(bits);
+    bits |= board::kSwdClock.is_high() ? kClock : 0U;
+    bits |= board::kSwdDataIn.is_high() ? kData : 0U;
+    bits |= board::kJtagDataOut.is_high() ? kJtagDataOut : 0U;
+    bits |= board::kJtagDataIn.is_high() ? kJtagDataIn : 0U;
+    bits |= board::kJtagReset.is_high() ? kJtagReset : 0U;
+    bits |= supply.reset_is_high() ? kReset : 0U;
+    return PinSet{static_cast<std::uint8_t>(bits)};
   }
 
  private:
@@ -255,7 +265,11 @@ void Dap::host_status(ByteReader& request, ByteWriter& response) {
     return;
   }
   if (type == kConnected) {
-    board::kStatusLed.set(on != 0);
+    if (on != 0) {
+      board::StatusLed::turn_on();
+    } else {
+      board::StatusLed::turn_off();
+    }
   }
   put(response, Status::Ok);
 }
@@ -395,42 +409,57 @@ void Dap::delay(ByteReader& request, ByteWriter& response) {
 }
 
 void Dap::reset_target(ByteWriter& response) {
-  board::TargetReset::set_asserted(true);
+  session_.set_reset(true);
   Watchdog::wait(milliseconds{20});
-  board::TargetReset::set_asserted(false);
+  session_.set_reset(false);
   Watchdog::wait(milliseconds{10});
   put(response, Status::Ok);
   response.u8(0);  // No sequence of its own for any device.
 }
 
-void Dap::pins(ByteReader& request, ByteWriter& response) const {
+void Dap::pins(ByteReader& request, ByteWriter& response) {
   constexpr microseconds kLongestWait = std::chrono::seconds{3};
   const PinSet levels{request.u8()};
-  const PinSet selected{request.u8()};
+  const PinSet chosen{request.u8()};
   const microseconds wait{request.u32()};
   if (!request.ok()) {
     return;
   }
-  if (selected.reset()) {
-    board::TargetReset::set_asserted(!levels.reset());
+  if (chosen.has(PinSet::kReset)) {
+    session_.set_reset(!levels.has(PinSet::kReset));
   }
+  std::uint8_t set = PinSet::kReset;
   if (const Wire wire = session_.wire(); wire != Wire::None) {
     const bool jtag = wire == Wire::Jtag;
-    if (selected.clock()) {
-      (jtag ? board::kJtagClock : board::kSwdClock).set(levels.clock());
+    set |= PinSet::kClock | PinSet::kData | PinSet::kJtagReset;
+    if (chosen.has(PinSet::kClock)) {
+      (jtag ? board::kJtagClock : board::kSwdClock).set(levels.has(PinSet::kClock));
     }
-    if (selected.data()) {
-      board::kSwdDataOut.set(levels.data());
+    if (chosen.has(PinSet::kData)) {
+      board::kSwdDataOut.set(levels.has(PinSet::kData));
     }
-    if (selected.jtag_data() && jtag) {
-      board::kJtagDataOut.set(levels.jtag_data());
+    if (jtag) {
+      set |= PinSet::kJtagDataOut;
+      if (chosen.has(PinSet::kJtagDataOut)) {
+        board::kJtagDataOut.set(levels.has(PinSet::kJtagDataOut));
+      }
     }
-    if (selected.jtag_reset()) {
-      board::kJtagReset.set(levels.jtag_reset());
+    if (chosen.has(PinSet::kJtagReset)) {
+      board::kJtagReset.set(levels.has(PinSet::kJtagReset));
     }
   }
-  Watchdog::wait(std::min(wait, kLongestWait));
-  response.u8(PinSet::read(supply_));
+
+  // The host gives the pins some time to get where it has set them, and no more than they need. The
+  // slowest is nRESET, behind its filter.
+  constexpr milliseconds kStep{1};
+  const PinSet awaited{static_cast<std::uint8_t>(chosen.bits() & set)};
+  const chip::Deadline patience{std::min(wait, kLongestWait)};
+  PinSet now = PinSet::read(supply_);
+  while (!now.matches(levels, awaited) && !patience.expired()) {
+    Watchdog::wait(kStep);
+    now = PinSet::read(supply_);
+  }
+  response.u8(now.bits());
 }
 
 void Dap::set_clock(ByteReader& request, ByteWriter& response) {

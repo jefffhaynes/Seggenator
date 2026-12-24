@@ -67,8 +67,6 @@ TargetDrive::~TargetDrive() {
 
 void TargetReset::set_asserted(bool asserted) { kTargetResetDrive.set(asserted); }
 
-bool TargetReset::asserted() { return kTargetResetDrive.is_high(); }
-
 bool BootButton::held() {
   chip::kPortC.enable();
   kBootButton.configure(PinMode::PullUp);

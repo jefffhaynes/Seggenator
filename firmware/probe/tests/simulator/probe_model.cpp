@@ -16,6 +16,7 @@ using chip::PinMode;
 /// A peripheral's registers: 1 KiB from its base address.
 constexpr std::uint32_t kBlockMask = ~0x3FFU;
 
+constexpr std::uint32_t kTimer6 = 0x4000'1000;
 constexpr std::uint32_t kWatchdog = 0x4000'3000;
 constexpr std::uint32_t kSpi2 = 0x4000'3800;
 constexpr std::uint32_t kBackup = 0x4000'6C00;
@@ -57,7 +58,7 @@ constexpr std::uint64_t kLongestUnfed =
 ProbeModel::ProbeModel(Target* target, SwdTarget* swd, JtagTarget* jtag)
     : target_{target}, swd_{swd}, jtag_{jtag} {
   constexpr double kUsualMillivolts = 3'300;
-  analog_.set_target_supply(target == nullptr ? 0 : kUsualMillivolts, now_);
+  analog_.start_with_target_supply(target == nullptr ? 0 : kUsualMillivolts);
 }
 
 ProbeModel::ProbeModel(const ProbeModel& before, ResetKind kind)
@@ -93,10 +94,11 @@ ProbeModel::ProbeModel(const ProbeModel& before, ResetKind kind)
   }
 }
 
-auto ProbeModel::list_peripherals() -> std::array<Peripheral, 6> {
+auto ProbeModel::list_peripherals() -> std::array<Peripheral, 7> {
   return {{
       {.block = kDma1, .bus = kAhb, .bit = 0, .name = "DMA1", .registers = serial_.dma1()},
       {.block = kDma2, .bus = kAhb, .bit = 1, .name = "DMA2", .registers = serial_.dma2()},
+      {.block = kTimer6, .bus = kApb1, .bit = 4, .name = "TIM6", .registers = timer_},
       {.block = kUart4, .bus = kApb1, .bit = 19, .name = "UART4", .registers = serial_.port()},
       {.block = kPinRemap,
        .bus = kApb2,
@@ -210,7 +212,7 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
     return;
   }
   if (address >= kInterruptEnables && address < kInterruptEnables + 16) {
-    serial_.enable_interrupts((address - kInterruptEnables) / 4, value);
+    interrupts_.enable((address - kInterruptEnables) / 4, value);
     return;
   }
   if (address >= kFlash && address < kFlash + FlashModel::kSize) {
@@ -340,7 +342,7 @@ void ProbeModel::jump(std::uint32_t address) {
 
 bool ProbeModel::as_after_reset() const {
   return clock_controller_ == kClockControllerReset && power_control_ == 0 && !fed_at_ &&
-         !cycle_counter_running_ && !serial_.interrupts_enabled() &&
+         !cycle_counter_running_ && !interrupts_.any_enabled() &&
          std::ranges::all_of(
              peripherals_,
              [](const Peripheral& peripheral) { return peripheral.registers.as_after_reset(); }) &&
@@ -368,6 +370,10 @@ std::uint32_t ProbeModel::address_of(std::span<const std::uint8_t> memory) {
 
 std::uint32_t ProbeModel::writable_address_of(std::span<std::uint8_t> memory) {
   return serial_.memory().writable_address_of(memory);
+}
+
+void ProbeModel::library_check_failed() {
+  throw Failure{"a check of the USB stack failed: the firmware used it in a way it does not allow"};
 }
 
 void ProbeModel::halt() {
@@ -403,6 +409,25 @@ void ProbeModel::advance(std::uint64_t cycles) {
     throw Failure{"PA7 kept driving SWDIO against U5"};
   }
   advance_serial_ports();
+  timer_.advance(now_);
+  handle_interrupts();
+}
+
+void ProbeModel::handle_interrupts() {
+  // None of them can interrupt another's handler.
+  if (masked_at_ || handling_interrupts_) {
+    return;
+  }
+  if (interrupts_.waiting()) {
+    handling_interrupts_ = true;
+    interrupts_.handle();
+    handling_interrupts_ = false;
+  }
+  if (usb_ != nullptr && usb_->due(now_)) {
+    handling_interrupts_ = true;
+    usb_->advance(now_);
+    handling_interrupts_ = false;
+  }
 }
 
 void ProbeModel::advance_serial_ports() {
@@ -421,11 +446,6 @@ void ProbeModel::advance_serial_ports() {
                            .receives = listens(C, 11),
                            .sends = towards_target && ports_[C].mode(10) == PinMode::Alternate,
                        });
-  }
-  if (!masked_at_ && !handling_interrupts_ && serial_.interrupt_pending()) {
-    handling_interrupts_ = true;
-    serial_.handle_interrupts();
-    handling_interrupts_ = false;
   }
 }
 
@@ -670,6 +690,7 @@ void ProbeModel::write_clock_controller(std::uint32_t offset, std::uint32_t valu
   }
   if (offset == kConfiguration) {
     analog_.set_clock_configuration(value);
+    timer_.set_clock_configuration(value);
   }
   clock_controller_.at(offset / 4) = value;
 }

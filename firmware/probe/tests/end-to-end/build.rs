@@ -27,7 +27,7 @@ fn main() {
     ]));
 
     println!("cargo::rustc-link-search=native={}", out.display());
-    for library in ["probe-bridge", "simulator", "firmware"] {
+    for library in ["probe-bridge", "usb-host", "simulator", "firmware", "tinyusb"] {
         println!("cargo::rustc-link-lib=static={library}");
     }
     let runtime = if cfg!(target_os = "macos") {

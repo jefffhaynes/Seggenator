@@ -42,12 +42,16 @@ TEST_CASE("driving the target ends when the object that stands for it goes") {
   CHECK(probe.model.target_clocks() == 0);
 }
 
-TEST_CASE("the target's reset can be pulled and released") {
+TEST_CASE("the target's reset is pulled until it is released, or until its object goes") {
   const RunningProbe probe;
-  CHECK_FALSE(board::TargetReset::asserted());
-  board::TargetReset::set_asserted(true);
-  CHECK(board::TargetReset::asserted());
-  CHECK(probe.model.drives_target());
-  board::TargetReset::set_asserted(false);
-  CHECK_FALSE(probe.model.drives_target());
+  {
+    board::TargetReset reset;
+    CHECK_FALSE(probe.model.holds_target_reset());
+    reset.set_asserted(true);
+    CHECK(probe.model.holds_target_reset());
+    reset.set_asserted(false);
+    CHECK_FALSE(probe.model.holds_target_reset());
+    reset.set_asserted(true);
+  }
+  CHECK_FALSE(probe.model.holds_target_reset());
 }

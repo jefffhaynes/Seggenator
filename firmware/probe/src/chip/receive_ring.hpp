@@ -23,6 +23,8 @@ class ReceiveRing {
   void start(std::uint32_t source);
   /// Stops storing. What is there stays readable.
   void stop() { channel_.stop(); }
+  /// Forgets it. Only after `stop`.
+  void clear() { started_ = false; }
 
   /// How many bytes wait to be read.
   [[nodiscard]] std::size_t unread();

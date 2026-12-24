@@ -19,11 +19,14 @@
 #include "simulator/analog_model.hpp"
 #include "simulator/flash_model.hpp"
 #include "simulator/gpio_model.hpp"
+#include "simulator/interrupt_controller.hpp"
 #include "simulator/jtag_target.hpp"
 #include "simulator/register_block.hpp"
 #include "simulator/serial_model.hpp"
 #include "simulator/spi_model.hpp"
 #include "simulator/swd_target.hpp"
+#include "simulator/timer_model.hpp"
+#include "simulator/usb_port.hpp"
 
 namespace dseg::simulator {
 
@@ -47,6 +50,7 @@ class ProbeModel final : public platform::Machine {
   void set_interrupts_masked(bool masked) override;
   std::uint32_t address_of(std::span<const std::uint8_t> memory) override;
   std::uint32_t writable_address_of(std::span<std::uint8_t> memory) override;
+  void library_check_failed() override;
   [[noreturn]] void jump(std::uint32_t address) override;
   [[noreturn]] void halt() override;
 
@@ -59,6 +63,10 @@ class ProbeModel final : public platform::Machine {
 
   /// The crystal does not start.
   void break_crystal() { crystal_works_ = false; }
+
+  /// Plugs something into the USB port, which has to outlive this object or be unplugged again
+  /// with null.
+  void connect_usb(UsbPort* port) { usb_ = port; }
 
   /// Somebody holds the BOOT button down.
   void hold_boot_button() { boot_button_held_ = true; }
@@ -123,6 +131,9 @@ class ProbeModel final : public platform::Machine {
   [[nodiscard]] bool pin_level(unsigned port, unsigned pin) const;
   [[nodiscard]] chip::PinMode pin_mode(unsigned port, unsigned pin) const;
 
+  /// Whether the probe pulls the target's nRESET low.
+  [[nodiscard]] bool holds_target_reset() const { return target_reset_; }
+
   /// Whether the probe drives any of the target's lines, power and reset included.
   [[nodiscard]] bool drives_target() const;
 
@@ -149,13 +160,15 @@ class ProbeModel final : public platform::Machine {
 
   ProbeModel(Target* target, SwdTarget* swd, JtagTarget* jtag);
 
-  [[nodiscard]] std::array<Peripheral, 6> list_peripherals();
+  [[nodiscard]] std::array<Peripheral, 7> list_peripherals();
   /// The registers of the peripheral at `block`, or null if the class handles them itself.
   [[nodiscard]] RegisterBlock* find_peripheral(std::uint32_t block) const;
 
-  /// Moves time along, and the SPIs, the serial ports and the watchdog with it.
+  /// Moves time along, and the SPIs, the serial ports, the timer, the watchdog and USB with it.
   void advance(std::uint64_t cycles);
   void advance_serial_ports();
+  /// Interrupts the program if something asks for it.
+  void handle_interrupts();
   /// Tells the target's supply and reset lines what the pins do to them.
   void update_voltages();
   /// Moves time along for a program that polls and does nothing else.
@@ -212,7 +225,10 @@ class ProbeModel final : public platform::Machine {
   SpiModel spi2_{kPclk1Cycles};
   SerialModel serial_;
   AnalogModel analog_;
-  std::array<Peripheral, 6> peripherals_{list_peripherals()};
+  TimerModel timer_;
+  InterruptController interrupts_{serial_.dma1(), serial_.dma2(), timer_};
+  UsbPort* usb_ = nullptr;
+  std::array<Peripheral, 7> peripherals_{list_peripherals()};
   /// Inside an interrupt handler, which no other interrupt can interrupt.
   bool handling_interrupts_ = false;
   FlashModel flash_;

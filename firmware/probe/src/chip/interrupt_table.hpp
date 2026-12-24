@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "chip/dma.hpp"
+#include "chip/interval_timer.hpp"
 
 namespace dseg::chip {
 
@@ -21,6 +22,7 @@ class InterruptTable {
             .handle = [] { kUsart1ReceiveDma.handle_interrupt(); }},
       Entry{.interrupt = kUart4ReceiveDma.interrupt(),
             .handle = [] { kUart4ReceiveDma.handle_interrupt(); }},
+      Entry{.interrupt = IntervalTimer::kInterrupt, .handle = IntervalTimer::handle_interrupt},
   };
 };
 

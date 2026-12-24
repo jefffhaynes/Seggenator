@@ -51,12 +51,16 @@ class TargetDrive {
   TargetDrive& operator=(const TargetDrive&) = delete;
 };
 
-/// The target's nRESET line.
+/// The target's nRESET line. The probe lets go of it when this goes.
 class TargetReset {
  public:
-  static void set_asserted(bool asserted);
-  /// Whether the probe is pulling the line low.
-  [[nodiscard]] static bool asserted();
+  TargetReset() = default;
+  ~TargetReset() { set_asserted(false); }
+  TargetReset(const TargetReset&) = delete;
+  TargetReset& operator=(const TargetReset&) = delete;
+
+  /// Pulls the line low, or lets go of it.
+  void set_asserted(bool asserted);
 };
 
 /// The BOOT button.
@@ -70,8 +74,9 @@ class BootButton {
 /// The blue status LED.
 class StatusLed {
  public:
-  /// Needs `Board::start`.
+  // Both need `Board::start`.
   static void turn_on() { kStatusLed.set_high(); }
+  static void turn_off() { kStatusLed.set_low(); }
 };
 
 }  // namespace dseg::board

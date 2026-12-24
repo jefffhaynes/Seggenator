@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 
 #include "simulator/dma_model.hpp"
@@ -25,7 +24,7 @@ class PinRemapModel final : public RegisterBlock {
   std::uint32_t remap2_ = 0;
 };
 
-/// The chip's two serial ports, and what moves their bytes: DMA, and its interrupts.
+/// The chip's two serial ports, and what moves their bytes: DMA.
 class SerialModel {
  public:
   [[nodiscard]] MemoryMap& memory() { return memory_; }
@@ -43,22 +42,7 @@ class SerialModel {
     port_.keep_target_side(before.port_);
   }
 
-  /// Turns interrupts on, 32 to a word.
-  void enable_interrupts(std::uint32_t word, std::uint32_t mask) { enabled_.at(word) |= mask; }
-  /// Whether any interrupt is on.
-  [[nodiscard]] bool interrupts_enabled() const {
-    return enabled_ != std::array<std::uint32_t, 4>{};
-  }
-
-  /// Whether an interrupt waits to be handled.
-  [[nodiscard]] bool interrupt_pending() const;
-  /// Handles the ones that wait as the chip would: by calling the firmware's handlers.
-  void handle_interrupts() const;
-
  private:
-  /// Whether the peripheral behind interrupt `number` asks for it, and the program has it on.
-  [[nodiscard]] bool pending(std::uint8_t number) const;
-
   MemoryMap memory_;
   DmaModel dma1_{memory_};
   DmaModel dma2_{memory_};
@@ -69,7 +53,6 @@ class SerialModel {
   UartModel port_{
       dma2_,
       {.data_address = 0x4000'4C04, .bus_cycles = 4, .receive_channel = 3, .send_channel = 5}};
-  std::array<std::uint32_t, 4> enabled_{};
 };
 
 }  // namespace dseg::simulator

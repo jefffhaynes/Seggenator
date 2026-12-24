@@ -23,6 +23,11 @@ void Session::connect(Wire wire) {
   }
 }
 
+void Session::disconnect() {
+  connect(Wire::None);
+  set_reset(false);
+}
+
 Wire Session::wire() const {
   if (std::holds_alternative<Swd>(wire_)) {
     return Wire::Swd;

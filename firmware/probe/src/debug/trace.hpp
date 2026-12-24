@@ -41,6 +41,9 @@ class Trace {
   /// Stops capturing. What has been captured stays readable.
   void stop();
   [[nodiscard]] bool running() const { return running_; }
+  /// Stops, and forgets what was captured and where it was to go, so that none of it gets to the
+  /// next host.
+  void reset();
 
   [[nodiscard]] Transport transport() const { return transport_; }
   void set_transport(Transport transport) { transport_ = transport; }

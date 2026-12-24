@@ -29,10 +29,9 @@ using Bytes = std::vector<std::uint8_t>;
 /// The whole firmware on a simulated probe, plugged into a simulated host.
 class Bench {
  public:
-  explicit Bench(usb::Speed speed = usb::Speed::High) : host{speed} {
+  explicit Bench(usb::Speed speed = usb::Speed::High) : host{probe.model, speed} {
     application.start();
-    application.step();
-    REQUIRE(host.configured());
+    run_until([&] { return host.configured(); });
   }
 
   /// Runs the main loop until `done`, but not for ever.
@@ -354,23 +353,88 @@ TEST_CASE("a native frame that ends early is refused, and the next one is not") 
   CHECK(bench.native(Frame::sequence(20)) == kSequenceDone);
 }
 
-TEST_CASE("unplugging ends the session and the trace, and leaves the target its power") {
+TEST_CASE("the bus may be reset while trace and serial data stream") {
+  constexpr std::uint32_t kHz = 2'000'000;
+  for (const usb::Speed speed : {usb::Speed::High, usb::Speed::Full}) {
+    Bench bench{speed};
+    bench.host.set_serial_rate(kHz);
+    bench.dap(kStreamTrace);
+    bench.run(1ms);
+    // Enough to keep both busy through the reset, which takes 10 ms, and a while longer.
+    bench.probe.model.send_trace(Bench::pattern(6'000), kTraceHz);
+    bench.probe.model.send_serial(Bench::pattern(6'000), kHz);
+    bench.run(2ms);
+    bench.host.reset();
+    bench.run_until([&] { return !bench.host.configured(); });
+    bench.run_until([&] { return bench.host.configured(); });
+    bench.run_until([&] { return !bench.probe.model.serial_is_arriving(); });
+    bench.run(2ms);
+    bench.take_stream(Endpoint::SerialToHost);
+
+    // The trace has stopped with its session, and the port has not.
+    CHECK(bench.take_stream(Endpoint::DapTrace).empty());
+    const Bytes text = Bench::pattern(1'000);
+    bench.dap(kStreamTrace);
+    bench.probe.model.send_trace(text, kTraceHz);
+    bench.probe.model.send_serial(text, kHz);
+    bench.run(10ms);
+    CHECK(bench.take_stream(Endpoint::DapTrace) == text);
+    CHECK(bench.take_stream(Endpoint::SerialToHost) == text);
+  }
+}
+
+TEST_CASE("a target whose computer has gone is let go, but keeps its power") {
   Bench bench;
   REQUIRE(bench.dap({0x80, 0x01})[1] == 0x00);
   bench.dap(kConnectSwd);
   bench.dap(kStreamTrace);
+  bench.dap({0x01, 0x00, 0x01});
   bench.dap({0x10, 0x00, 0x80, 0, 0, 0, 0});
-  REQUIRE(board::TargetReset::asserted());
+  constexpr unsigned kPortB = 1;
+  constexpr unsigned kPortC = 2;
+  const auto power = [&] { return bench.probe.model.pin_level(kPortB, 12); };
+  const auto drives_lines = [&] { return bench.probe.model.pin_level(kPortB, 10); };
+  const auto led = [&] { return bench.probe.model.pin_level(kPortC, 12); };
+  REQUIRE(power());
+  REQUIRE(drives_lines());
+  REQUIRE(led());
+  REQUIRE(bench.probe.model.holds_target_reset());
 
-  bench.host.unplug();
-  bench.run(20ms);
-  CHECK_FALSE(board::TargetReset::asserted());
-  CHECK(bench.probe.model.pin_level(1, 12));
-  CHECK_FALSE(bench.probe.model.pin_level(1, 10));
+  SUBCASE("unplugged") {
+    bench.host.unplug();
+    bench.run(1ms);
+    CHECK_FALSE(drives_lines());
+    CHECK_FALSE(bench.probe.model.holds_target_reset());
+    CHECK_FALSE(led());
+    CHECK(power());
+    bench.host.plug_in();
+    bench.run_until([&] { return bench.host.configured(); });
+  }
+  SUBCASE("asleep") {
+    bench.host.suspend();
+    bench.run(1ms);
+    CHECK_FALSE(drives_lines());
+    CHECK_FALSE(bench.probe.model.holds_target_reset());
+    CHECK_FALSE(led());
+    CHECK(power());
+    bench.host.resume();
+  }
+  SUBCASE("restarted") {
+    bench.host.reset();
+    bench.run_until([&] { return !bench.host.configured(); });
+    bench.run(1ms);
+    CHECK_FALSE(drives_lines());
+    CHECK_FALSE(bench.probe.model.holds_target_reset());
+    CHECK_FALSE(led());
+    CHECK(power());
+    bench.run_until([&] { return bench.host.configured(); });
+  }
 
-  bench.host.plug_in();
-  bench.run(1ms);
   CHECK(bench.dap({0x1B}) == Bytes{0x1B, 0x00, 0, 0, 0, 0});
+  CHECK(bench.dap(kConnectSwd) == Bytes{0x02, 0x01});
+  bench.run(1ms);
+  CHECK(drives_lines());
+  bench.dap({0x03});
   CHECK(bench.dap({0x80, 0x00})[1] == 0x00);
   CHECK_FALSE(bench.probe.model.drives_target());
 }

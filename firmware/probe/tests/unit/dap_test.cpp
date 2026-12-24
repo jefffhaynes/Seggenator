@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <random>
@@ -10,12 +11,14 @@
 #include <utility>
 #include <vector>
 
+#include "chip/watchdog.hpp"
 #include "simulator/running_probe.hpp"
 #include "simulator/tap_chain.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
+using namespace std::chrono_literals;
 using debug::Dap;
 using simulator::DebugPortTap;
 using simulator::PlainTap;
@@ -201,6 +204,64 @@ TEST_CASE("the pins follow the host, and reset is open-drain with 0 meaning pull
   CHECK((bench.send({0x10, 0x01, 0x03, 0, 0, 0, 0})[1] & 0x03) == 0x01);
 }
 
+TEST_CASE("a wait for the pins ends as soon as they are where the host wants them") {
+  Bench bench;
+  bench.probe.model.set_target_supply(1'800);
+  bench.send(kConnectSwd);
+  chip::Watchdog::wait(50ms);
+  constexpr std::uint8_t kReset = 0x80;
+  // Each of these allows a second.
+  const auto milliseconds = [&](std::uint8_t levels, std::uint8_t chosen) {
+    const auto start = bench.probe.model.now();
+    const std::uint8_t pins = bench.send({0x10, levels, chosen, 0x40, 0x42, 0x0F, 0})[1];
+    CHECK((pins & chosen & 0x83) == (levels & chosen & 0x83));
+    return (bench.probe.model.now() - start) / (chip::ClockTree::kHclkHz / 1'000);
+  };
+  // The filter in front of the reset line's converter takes a few milliseconds.
+  CHECK(milliseconds(0x00, kReset) < 10);
+  CHECK(milliseconds(kReset, kReset) < 10);
+  CHECK(milliseconds(0x00, 0x03) == 0);
+  CHECK(milliseconds(0x03, 0x03) == 0);
+  // Nor does it wait for TDI, which is not the session's to set in SWD, or for no pin at all.
+  CHECK(milliseconds(0x00, 0x04) == 0);
+  CHECK(milliseconds(0x00, 0x00) == 0);
+}
+
+TEST_CASE("the end of a session lets go of the target's reset, and its start does not") {
+  Bench bench;
+  const Bytes pull{0x10, 0x00, 0x80, 0, 0, 0, 0};
+  for (const Bytes& connect : {kConnectSwd, kConnectJtag}) {
+    // Connecting under reset: pull first, then connect.
+    bench.send(pull);
+    CHECK(bench.probe.model.holds_target_reset());
+    bench.send(connect);
+    CHECK(bench.probe.model.holds_target_reset());
+    bench.send({0x03});
+    CHECK_FALSE(bench.probe.model.holds_target_reset());
+    CHECK_FALSE(bench.probe.model.drives_target());
+  }
+}
+
+TEST_CASE("the target's power goes off in the middle of a command") {
+  Bench bench;
+  REQUIRE(bench.send({0x80, 0x01})[1] == 0x00);
+  bench.probe.model.set_shorted(true);
+  // A delay of 20 ms, which is 0x4E20 us.
+  bench.send({0x09, 0x20, 0x4E});
+  CHECK_FALSE(bench.supply.is_on());
+}
+
+TEST_CASE("only 0 and 1 switch the target's power") {
+  Bench bench;
+  CHECK(bench.send({0x80, 0x02})[1] == 0xFF);
+  CHECK_FALSE(bench.supply.is_on());
+  REQUIRE(bench.send({0x80, 0x01})[1] == 0x00);
+  CHECK(bench.send({0x80, 0xFF})[1] == 0xFF);
+  CHECK(bench.supply.is_on());
+  CHECK(bench.send({0x80, 0x00})[1] == 0x00);
+  CHECK_FALSE(bench.supply.is_on());
+}
+
 TEST_CASE("the pins are JTAG's in a JTAG session") {
   Bench bench;
   CHECK(bench.send(kConnectJtag) == Bytes{0x02, 0x02});
@@ -361,7 +422,8 @@ TEST_CASE("a JTAG sequence is refused whole if it is cut short, does not fit or 
 TEST_CASE("the longest wait a host can ask for does not trip the watchdog") {
   Bench bench;
   const auto start = bench.probe.model.now();
-  bench.send({0x10, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF});
+  // Without a supply, the target's reset line stays low when the probe lets go of it.
+  bench.send({0x10, 0x80, 0x80, 0xFF, 0xFF, 0xFF, 0xFF});
   const auto seconds = (bench.probe.model.now() - start) / chip::ClockTree::kHclkHz;
   CHECK(seconds == 3);
 }

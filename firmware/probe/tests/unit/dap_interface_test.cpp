@@ -6,7 +6,9 @@
 #include <span>
 #include <vector>
 
+#include "simulator/running_probe.hpp"
 #include "simulator/usb_host.hpp"
+#include "usb/device.hpp"
 
 #include <doctest/doctest.h>
 
@@ -21,11 +23,26 @@ using Bytes = std::vector<std::uint8_t>;
 /// The interface between a host and somebody who answers the requests.
 class Bench {
  public:
-  explicit Bench(usb::Speed speed = usb::Speed::High) : host{speed} { device.poll(); }
+  explicit Bench(usb::Speed speed = usb::Speed::High) : host{probe.model, speed} {
+    REQUIRE(device.start());
+    settle();
+  }
+
+  /// Runs the device until nothing moves on the bus any more, and it has seen what has.
+  void settle() {
+    constexpr int kMostPasses = 1'000'000;
+    int pass = 0;
+    for (int quiet = 0; quiet < 2; ++pass) {
+      REQUIRE(pass < kMostPasses);
+      device.poll();
+      probe.model.spin(10);
+      quiet = host.idle() ? quiet + 1 : 0;
+    }
+  }
 
   void send(const Bytes& request) {
     host.send(Endpoint::DapRequest, request);
-    device.poll();
+    settle();
   }
 
   /// Answers the oldest request with its first byte repeated `length` times.
@@ -36,12 +53,13 @@ class Bench {
     interface.answer(length);
   }
 
-  /// What the host has after the next look at the bus.
+  /// What the host has once everything has moved.
   std::optional<Bytes> receive() {
-    device.poll();
+    settle();
     return host.receive(Endpoint::DapAnswer, interface.answer_buffer().size());
   }
 
+  simulator::RunningProbe probe;
   UsbHost host;
   usb::Device device{"0123456789ABCDEF01234567"};
   usb::DapInterface& interface = device.dap();
@@ -106,13 +124,9 @@ TEST_CASE("a bus reset forgets everything, and the next host starts afresh") {
   bench.send({2});
   bench.answer(4);
 
-  bench.host.unplug();
-  bench.device.poll();
-  CHECK_FALSE(bench.device.configured());
+  bench.host.reset();
+  bench.settle();
   CHECK_FALSE(bench.interface.request().has_value());
-
-  bench.host.plug_in();
-  bench.device.poll();
   bench.send({3});
   bench.answer(1);
   CHECK(bench.receive() == Bytes{3});

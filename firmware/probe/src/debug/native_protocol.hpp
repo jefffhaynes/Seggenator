@@ -66,7 +66,7 @@ class NativeProtocol {
   [[nodiscard]] Status connect(core::ByteReader& request);
   [[nodiscard]] Status sequence(core::ByteReader& request);
   [[nodiscard]] Status transfer(core::ByteReader& request, core::ByteWriter& response);
-  [[nodiscard]] static Status set_reset(core::ByteReader& request);
+  [[nodiscard]] Status set_reset(core::ByteReader& request);
 
   /// Whether the request had all of its fields and nothing after them.
   [[nodiscard]] static bool complete(const core::ByteReader& request) {

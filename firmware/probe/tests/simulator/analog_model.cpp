@@ -26,8 +26,10 @@ constexpr std::uint32_t kEnable = 1U << 0;
 constexpr std::uint32_t kCalibrate = 1U << 2;
 constexpr std::uint32_t kResetCalibration = 1U << 3;
 constexpr std::uint32_t kStart = 1U << 22;
-/// Started by the program, one conversion at a time, with the internal channels on.
-constexpr std::uint32_t kExpectedMode = kEnable | (0b111U << 17) | (1U << 20) | (1U << 23);
+/// With the internal channels, an input buffer goes on that must be off for a calibration.
+constexpr std::uint32_t kInternalChannels = 1U << 23;
+/// Started by the program, one conversion at a time.
+constexpr std::uint32_t kExpectedMode = kEnable | (0b111U << 17) | (1U << 20);
 
 constexpr double kFullScale = 4'095;
 constexpr std::uint32_t kReferenceChannel = 17;
@@ -39,12 +41,12 @@ constexpr std::int32_t kOffset = 23;
 
 constexpr double kProbeMillivolts = 3'300;
 
-/// How fast the target's capacitors charge from the probe's switch, and discharge without a
-/// supply, in core clock cycles.
-constexpr double kCharging = 1e-3 * ClockTree::kHclkHz;
+/// How fast the target's capacitors charge from the probe's switch, which opens slowly, and
+/// discharge without a supply, in core clock cycles.
+constexpr double kCharging = 4e-3 * ClockTree::kHclkHz;
 constexpr double kDischarging = 5e-3 * ClockTree::kHclkHz;
-/// 1 MOhm twice and 10 nF.
-constexpr double kResetFilter = 5e-3 * ClockTree::kHclkHz;
+/// 1 MOhm twice and 10 nF for the reset line, 100 kOhm twice and 100 nF for the supply.
+constexpr double kFilter = 5e-3 * ClockTree::kHclkHz;
 
 }  // namespace
 
@@ -81,7 +83,8 @@ void AnalogModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t
       converted_ = converted_ && (value & kConverted) != 0;
       break;
     case kControl2: {
-      if ((value & ~(kStart | kCalibrate | kResetCalibration)) != kExpectedMode) {
+      constexpr std::uint32_t kSteps = kStart | kCalibrate | kResetCalibration;
+      if ((value & ~(kSteps | kInternalChannels)) != kExpectedMode) {
         throw Failure{std::format("the ADC was set up with control bits {:#x}", value)};
       }
       const std::uint32_t before = control2_;
@@ -139,6 +142,7 @@ void AnalogModel::keep_target_side(const AnalogModel& before, std::uint64_t now)
   shorted_ = before.shorted_;
   target_supply_ = before.target_supply_;
   supply_ = before.supply_;
+  filtered_supply_ = before.filtered_supply_;
   filtered_reset_ = before.filtered_reset_;
   settled_at_ = before.settled_at_;
   set_outputs(false, false, now);
@@ -150,6 +154,13 @@ void AnalogModel::set_outputs(bool powers, bool resets, std::uint64_t now) {
     powers_ = powers;
     resets_ = resets;
   }
+}
+
+void AnalogModel::start_with_target_supply(double millivolts) {
+  target_supply_ = millivolts;
+  supply_ = millivolts;
+  filtered_supply_ = millivolts;
+  filtered_reset_ = millivolts;
 }
 
 void AnalogModel::set_target_supply(double millivolts, std::uint64_t now) {
@@ -171,6 +182,17 @@ double AnalogModel::supply_millivolts(std::uint64_t now) {
 }
 
 void AnalogModel::settle(std::uint64_t now) {
+  // The filters follow lines that are moving themselves, so this goes in small steps for as long as
+  // anything can still move.
+  constexpr std::uint64_t kStep = ClockTree::kHclkHz / 10'000;
+  constexpr unsigned kMostSteps = 1'000;
+  for (unsigned step = 0; step < kMostSteps && now - settled_at_ > kStep; ++step) {
+    settle_step(settled_at_ + kStep);
+  }
+  settle_step(now);
+}
+
+void AnalogModel::settle_step(std::uint64_t now) {
   const auto elapsed = static_cast<double>(now - settled_at_);
   settled_at_ = now;
   const auto approach = [elapsed](double value, double end, double time) {
@@ -182,15 +204,16 @@ void AnalogModel::settle(std::uint64_t now) {
     const double end = std::max(target_supply_, powers_ ? kProbeMillivolts : 0);
     supply_ = approach(supply_, end, end > supply_ ? kCharging : kDischarging);
   }
+  filtered_supply_ = approach(filtered_supply_, supply_, kFilter);
   // The target's own pull-up holds its reset line at its supply.
-  filtered_reset_ = approach(filtered_reset_, resets_ ? 0 : supply_, kResetFilter);
+  filtered_reset_ = approach(filtered_reset_, resets_ ? 0 : supply_, kFilter);
 }
 
 std::uint32_t AnalogModel::convert(std::uint32_t channel) const {
   const double millivolts = [&] {
     switch (channel) {
       case 4:
-        return supply_ / 2;
+        return filtered_supply_ / 2;
       case 12:
         return filtered_reset_ / 2;
       case kReferenceChannel:
@@ -207,6 +230,9 @@ void AnalogModel::start(std::uint64_t now) {
   if (calibrations_ == 0 || calibrating_until_) {
     throw Failure{"the ADC was used before it was calibrated"};
   }
+  if (sequence_ == kReferenceChannel && (control2_ & kInternalChannels) == 0) {
+    throw Failure{"the ADC was asked for its reference with the internal channels off"};
+  }
   // Behind dividers of up to 1 MOhm, only the longest time will do.
   constexpr std::uint32_t kLongest = 0b111;
   if (sample_time(sequence_) != kLongest) {
@@ -220,6 +246,9 @@ void AnalogModel::calibrate(std::uint64_t now) {
   constexpr std::uint64_t kPowerUp = ClockTree::kHclkHz / 1'000'000;
   if (!on_since_ || now - *on_since_ < kPowerUp) {
     throw Failure{"the ADC was calibrated before it had powered up"};
+  }
+  if ((control2_ & kInternalChannels) != 0) {
+    throw Failure{"the ADC was calibrated with its input buffer on"};
   }
   constexpr std::uint64_t kCalibration = 83;
   constexpr std::int32_t kHalfScale = 2'048;
