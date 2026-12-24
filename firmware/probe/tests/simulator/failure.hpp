@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <stdexcept>
 
 namespace dseg::simulator {
@@ -14,6 +15,24 @@ class Failure : public std::runtime_error {
 class ChipReset : public std::runtime_error {
  public:
   ChipReset() : std::runtime_error{"the firmware reset the chip"} {}
+};
+
+/// The firmware has left for the program at `address`.
+class ProgramStarted : public std::runtime_error {
+ public:
+  explicit ProgramStarted(std::uint32_t address)
+      : std::runtime_error{"the firmware started another program"}, address_{address} {}
+
+  [[nodiscard]] std::uint32_t address() const { return address_; }
+
+ private:
+  std::uint32_t address_;
+};
+
+/// The power failed, as the test asked for.
+class PowerCut : public std::runtime_error {
+ public:
+  PowerCut() : std::runtime_error{"the power failed"} {}
 };
 
 }  // namespace dseg::simulator

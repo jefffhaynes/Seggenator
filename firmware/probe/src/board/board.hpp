@@ -1,5 +1,6 @@
 #pragma once
 
+#include "board/pins.hpp"
 #include "chip/gpio.hpp"
 
 namespace dseg::board {
@@ -56,6 +57,21 @@ class TargetReset {
   static void set_asserted(bool asserted);
   /// Whether the probe is pulling the line low.
   [[nodiscard]] static bool asserted();
+};
+
+/// The BOOT button.
+class BootButton {
+ public:
+  /// Whether somebody holds it down. For before `Board::start`: it borrows the button's port and
+  /// leaves it as a reset does.
+  [[nodiscard]] static bool held();
+};
+
+/// The blue status LED.
+class StatusLed {
+ public:
+  /// Needs `Board::start`.
+  static void turn_on() { kStatusLed.set_high(); }
 };
 
 }  // namespace dseg::board

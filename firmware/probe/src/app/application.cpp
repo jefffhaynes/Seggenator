@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include "board/board.hpp"
+#include "chip/failed_starts.hpp"
 #include "chip/handoff.hpp"
 #include "chip/time.hpp"
 #include "chip/watchdog.hpp"
@@ -20,8 +21,14 @@ void Application::run() {
   if (!usb_.start()) {
     FaultLog::record_and_restart({.kind = FaultKind::Usb, .address = 0, .detail = 0});
   }
+  const chip::Deadline probation{chip::FailedStarts::kProbation};
+  bool on_probation = true;
   while (true) {
     Watchdog::feed();
+    if (on_probation && probation.expired()) {
+      on_probation = false;
+      chip::FailedStarts::clear();
+    }
     usb_.poll();
     if (!usb_.configured()) {
       // Nobody is left to end the session, so let go of the target.

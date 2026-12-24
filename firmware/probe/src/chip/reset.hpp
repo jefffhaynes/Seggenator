@@ -21,6 +21,10 @@ class Reset {
 
   /// Reads why the chip last started, and clears the flags for the next time.
   [[nodiscard]] static ResetCause take_cause();
+
+  /// Whether software or a watchdog made one of the resets since the flags were last cleared.
+  /// Leaves the flags for `take_cause`.
+  [[nodiscard]] static bool caused_by_program();
 };
 
 }  // namespace dseg::chip

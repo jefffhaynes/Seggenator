@@ -27,13 +27,17 @@ add_library(firmware STATIC
   src/board/board.cpp
   src/chip/backup_memory.cpp
   src/chip/clock_tree.cpp
+  src/chip/failed_starts.cpp
   src/chip/fault_log.cpp
+  src/chip/flash.cpp
+  src/chip/flash_controller.cpp
   src/chip/gpio.cpp
   src/chip/peripheral.cpp
   src/chip/reset.cpp
   src/chip/spi.cpp
   src/chip/time.cpp
   src/chip/watchdog.cpp
+  src/chip/write_protection.cpp
   src/debug/dap.cpp
   src/debug/jtag.cpp
   src/debug/session.cpp
@@ -53,3 +57,4 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL riscv32)
 else()
   include(cmake/host.cmake)
 endif()
+include(cmake/boot.cmake)

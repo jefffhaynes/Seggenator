@@ -31,6 +31,12 @@ void Peripheral::enable() const {
   static_cast<void>(clocks.read());
 }
 
+void Peripheral::disable() const {
+  const InterruptLock lock;
+  const RawRegister& clocks = kBuses[std::to_underlying(bus_)].enable;
+  clocks.write(clocks.read() & ~mask_);
+}
+
 void Peripheral::reset() const {
   const InterruptLock lock;
   const RawRegister& resets = kBuses[std::to_underlying(bus_)].reset;

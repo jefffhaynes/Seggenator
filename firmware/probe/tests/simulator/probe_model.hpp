@@ -14,6 +14,7 @@
 
 #include "chip/clock_tree.hpp"
 #include "platform.hpp"
+#include "simulator/flash_model.hpp"
 #include "simulator/gpio_model.hpp"
 #include "simulator/jtag_target.hpp"
 #include "simulator/spi_model.hpp"
@@ -27,11 +28,18 @@ class ProbeModel final : public platform::Machine {
   explicit ProbeModel(SwdTarget* target = nullptr) : target_{target}, swd_{target} {}
   explicit ProbeModel(JtagTarget* target) : target_{target}, jtag_{target} {}
 
+  enum class ResetKind : std::uint8_t { PowerOn, Pin, Software, Watchdog };
+
+  /// The probe `before` after a reset, with only what outlives one.
+  ProbeModel(const ProbeModel& before, ResetKind kind);
+
   // platform::Machine
   std::uint32_t read(std::uint32_t address) override;
   void write(std::uint32_t address, std::uint32_t value) override;
+  void write_half(std::uint32_t address, std::uint16_t value) override;
   void spin(std::uint32_t iterations) override;
   void set_interrupts_masked(bool masked) override;
+  [[noreturn]] void jump(std::uint32_t address) override;
   [[noreturn]] void halt() override;
 
   /// How long the target's data takes from the clock edge that calls for it to the probe's
@@ -43,6 +51,15 @@ class ProbeModel final : public platform::Machine {
 
   /// The crystal does not start.
   void break_crystal() { crystal_works_ = false; }
+
+  /// Somebody holds the BOOT button down.
+  void hold_boot_button() { boot_button_held_ = true; }
+
+  [[nodiscard]] FlashModel& flash() { return flash_; }
+
+  /// Whether every clock and register that the model has is as a reset leaves it, apart from the
+  /// backup registers and the reset flags.
+  [[nodiscard]] bool as_after_reset() const;
 
   /// Both SPIs stop answering.
   void break_spi(SpiModel::Cure cure) {
@@ -80,6 +97,8 @@ class ProbeModel final : public platform::Machine {
 
   /// Moves time along, and the SPIs and the watchdog with it.
   void advance(std::uint64_t cycles);
+  /// Moves time along for a program that polls and does nothing else.
+  void advance_idle();
   void feed_watchdog();
 
   /// Throws if two outputs are on one net, or a sense pin is driven.
@@ -107,9 +126,14 @@ class ProbeModel final : public platform::Machine {
   void require_clock(std::uint32_t bus_register, unsigned bit, const char* name) const;
   [[nodiscard]] std::uint32_t read_clock_controller(std::uint32_t offset) const;
   void write_clock_controller(std::uint32_t offset, std::uint32_t value);
+  void write_checksum_unit(std::uint32_t offset, std::uint32_t value);
+  /// Throws unless an erasure or a programming of flash could start now.
+  void check_flash_conditions() const;
 
   static constexpr std::uint32_t kAccessCycles = 4;
   static constexpr std::uint32_t kSpinCycles = 3;
+  /// The internal oscillator runs, and so do the clocks of flash and RAM.
+  static constexpr std::array<std::uint32_t, 16> kClockControllerReset{0x83, 0, 0, 0, 0, 0x14};
 
   static constexpr std::uint64_t kPclk1Cycles =
       chip::ClockTree::kHclkHz / chip::ClockTree::kPclk1Hz;
@@ -125,12 +149,16 @@ class ProbeModel final : public platform::Machine {
   std::array<GpioModel, 4> ports_;
   SpiModel spi1_{kPclk2Cycles};
   SpiModel spi2_{kPclk1Cycles};
+  FlashModel flash_;
+  std::uint32_t checksum_ = 0xFFFF'FFFF;
   /// The clock controller, one word per register.
-  std::array<std::uint32_t, 16> clock_controller_{};
+  std::array<std::uint32_t, 16> clock_controller_ = kClockControllerReset;
   std::uint32_t reset_flags_ = 0;
   bool crystal_works_ = true;
+  bool boot_button_held_ = false;
   bool cycle_counter_running_ = false;
-  /// Reads of the cycle counter since any other access: a program doing nothing but waiting.
+  /// Reads of the cycle counter or the flash status since any other access: a program doing nothing
+  /// but waiting.
   std::uint32_t idle_polls_ = 0;
 
   std::uint32_t power_control_ = 0;
