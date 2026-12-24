@@ -15,6 +15,7 @@ target_include_directories(firmware PUBLIC src/platform/simulated)
 add_library(simulator STATIC
   tests/simulator/analog_model.cpp
   tests/simulator/dma_model.cpp
+  tests/simulator/flash_model.cpp
   tests/simulator/gpio_model.cpp
   tests/simulator/memory_map.cpp
   tests/simulator/probe_model.cpp

@@ -18,6 +18,9 @@ class DmaModel final : public RegisterBlock {
   std::uint32_t read(std::uint32_t offset, std::uint64_t now) override;
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now) override;
   void reset() override;
+  [[nodiscard]] bool as_after_reset() const override {
+    return flags_ == 0 && channels_ == std::array<Channel, kChannels>{};
+  }
 
   /// A peripheral has received `byte` in its register at `source`. False if the channel does not
   /// take it.
@@ -46,6 +49,8 @@ class DmaModel final : public RegisterBlock {
     /// Where the channel is in its memory, and how much there is.
     std::uint32_t position = 0;
     std::uint32_t length = 0;
+
+    bool operator==(const Channel&) const = default;
   };
 
   void configure(Channel& channel, std::uint32_t value);

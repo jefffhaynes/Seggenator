@@ -132,6 +132,18 @@ void AnalogModel::reset() {
   calibrations_ = 0;
 }
 
+void AnalogModel::keep_target_side(const AnalogModel& before, std::uint64_t now) {
+  broken_ = before.broken_;
+  powers_ = before.powers_;
+  resets_ = before.resets_;
+  shorted_ = before.shorted_;
+  target_supply_ = before.target_supply_;
+  supply_ = before.supply_;
+  filtered_reset_ = before.filtered_reset_;
+  settled_at_ = before.settled_at_;
+  set_outputs(false, false, now);
+}
+
 void AnalogModel::set_outputs(bool powers, bool resets, std::uint64_t now) {
   if (powers != powers_ || resets != resets_) {
     settle(now);

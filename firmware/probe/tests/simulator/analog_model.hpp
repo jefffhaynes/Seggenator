@@ -13,6 +13,13 @@ class AnalogModel final : public RegisterBlock {
   std::uint32_t read(std::uint32_t offset, std::uint64_t now) override;
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now) override;
   void reset() override;
+  [[nodiscard]] bool as_after_reset() const override {
+    return control2_ == 0 && sample_times1_ == 0 && sample_times2_ == 0 && sequence_ == 0;
+  }
+
+  /// Takes over the voltages in `before`, which a reset of the chip at `now` leaves alone. The
+  /// chip lets go of the lines, and a broken converter stays broken.
+  void keep_target_side(const AnalogModel& before, std::uint64_t now);
 
   /// The clock controller's configuration register, which has the ADC's clock dividers.
   void set_clock_configuration(std::uint32_t value) { clock_configuration_ = value; }

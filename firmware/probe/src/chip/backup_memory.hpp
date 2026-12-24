@@ -14,10 +14,13 @@ class BackupMemory {
     FaultKind,    ///< The rest hold the last fault. See `FaultLog`.
     FaultAddress,
     FaultDetail,
+    FailedStarts,  ///< How often the application failed in a row. See `FailedStarts`.
   };
 
   /// Makes the slots writable. Reading and writing need this once after each reset.
   static void open();
+  /// Protects the slots again and leaves the hardware as a reset does.
+  static void close();
 
   [[nodiscard]] static std::uint32_t read(Slot slot);
   static void write(Slot slot, std::uint32_t value);

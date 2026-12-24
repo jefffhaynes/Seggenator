@@ -1,8 +1,11 @@
 #pragma once
 
+#include <optional>
+
 #include "board/serial_port.hpp"
 #include "board/target_supply.hpp"
 #include "chip/fault_log.hpp"
+#include "chip/time.hpp"
 #include "chip/unique_id.hpp"
 #include "debug/dap.hpp"
 #include "debug/native_protocol.hpp"
@@ -44,6 +47,8 @@ class Application {
   debug::NativeProtocol native_;
   usb::Device usb_;
   bool bootloader_requested_ = false;
+  /// Until it has expired, going down counts as a failed start. See `FailedStarts`.
+  std::optional<chip::Deadline> probation_;
 };
 
 }  // namespace dseg::app

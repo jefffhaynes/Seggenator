@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include "board/board.hpp"
+#include "chip/failed_starts.hpp"
 #include "chip/handoff.hpp"
 #include "chip/time.hpp"
 #include "chip/watchdog.hpp"
@@ -29,10 +30,15 @@ void Application::start() {
   if (!usb_.start()) {
     FaultLog::record_and_restart({.kind = FaultKind::Usb, .address = 0, .detail = 0});
   }
+  probation_.emplace(chip::FailedStarts::kProbation);
 }
 
 void Application::step() {
   Watchdog::feed();
+  if (probation_ && probation_->expired()) {
+    probation_.reset();
+    chip::FailedStarts::clear();
+  }
   usb_.poll();
   if (!usb_.configured()) {
     // Nobody is left to end the session, so let go of the target. Its power stays as it is: a

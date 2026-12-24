@@ -116,3 +116,19 @@ TEST_CASE("without a converter there are no voltages and no power") {
     CHECK_FALSE(TargetSupply::is_on());
   }
 }
+
+TEST_CASE("a restart of the probe takes its own power off the target, and nobody else's") {
+  using simulator::ProbeModel;
+  constexpr std::uint32_t kFiftyMilliseconds = chip::ClockTree::kHclkHz / 20 / 3;  // Three a pass.
+  Bench bench;
+  REQUIRE(bench.supply.switch_on());
+  ProbeModel restarted{bench.probe.model, ProbeModel::ResetKind::Watchdog};
+  CHECK(restarted.supply_millivolts() > 3'000);
+  restarted.spin(kFiftyMilliseconds);
+  CHECK(restarted.supply_millivolts() < 10);
+
+  bench.probe.model.set_target_supply(1'800);
+  ProbeModel again{bench.probe.model, ProbeModel::ResetKind::Watchdog};
+  again.spin(kFiftyMilliseconds);
+  CHECK(again.supply_millivolts() == doctest::Approx(1'800));
+}

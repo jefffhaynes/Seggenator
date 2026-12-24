@@ -20,8 +20,8 @@ class PerChip {
   static inline constinit Object object{};
 };
 
-/// 32-bit register accesses. This is the only place that makes a pointer from a number, or a
-/// number from a pointer.
+/// Register and flash accesses: words, except where the hardware takes nothing but half-words.
+/// This is the only place that makes a pointer from a number, or a number from a pointer.
 class Bus {
  public:
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
@@ -31,6 +31,10 @@ class Bus {
 
   [[gnu::always_inline]] static void write(std::uint32_t address, std::uint32_t value) {
     *reinterpret_cast<volatile std::uint32_t*>(address) = value;
+  }
+
+  [[gnu::always_inline]] static void write_half(std::uint32_t address, std::uint16_t value) {
+    *reinterpret_cast<volatile std::uint16_t*>(address) = value;
   }
 
   /// Where a peripheral that reaches memory by itself finds `memory`.
@@ -79,6 +83,18 @@ class Cpu {
   /// Makes memory that a peripheral reads or writes by itself agree with what the program has
   /// written, and the program read again what it may have kept in registers.
   [[gnu::always_inline]] static void synchronize_memory() { asm volatile("fence" : : : "memory"); }
+
+  /// Leaves this program for the one that starts at `address`. The barrier drops instructions
+  /// that the core has fetched ahead.
+  [[noreturn]] static void jump(std::uint32_t address) {
+    asm volatile(
+        "fence.i\n"
+        "jr %0"
+        :
+        : "r"(address)
+        : "memory");
+    __builtin_unreachable();
+  }
 
   /// Stops here for good, for the instant between asking for a reset and getting it.
   [[noreturn]] static void halt() {

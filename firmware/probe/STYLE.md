@@ -61,7 +61,7 @@ Three places need C functions or casts, and nothing of theirs leaks out:
 | File | Why |
 |---|---|
 | `chip/startup.cpp` | The chip and the linker script start here, before there is any C++ to speak of |
-| `usb/tinyusb.cpp`, `usb/tinyusb/` | [TinyUSB](https://github.com/hathach/tinyusb) is a C library that finds our callbacks by name |
+| `usb/tinyusb.cpp`, `usb/tinyusb/`, `boot/tinyusb.cpp`, `boot/tinyusb/` | [TinyUSB](https://github.com/hathach/tinyusb) is a C library that finds our callbacks by name |
 | `platform/ch32v305/platform.hpp` | A register is a number turned into a pointer, and some instructions have no C++ |
 
 A `NOLINT` names the check it silences, next to a comment that says why.

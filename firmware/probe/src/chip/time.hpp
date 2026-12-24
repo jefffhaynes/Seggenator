@@ -11,14 +11,16 @@
 
 namespace dseg::chip {
 
-/// SysTick's low word, free-running at the core clock. It wraps every 29.8 s, so it measures
-/// intervals shorter than that and nothing else; `Deadline` is the usual way to use it.
-class CycleClock {
+/// SysTick's low word, free-running at the core clock of `kHz` hertz. It wraps every 29.8 s at
+/// 144 MHz, so it measures intervals shorter than that and nothing else; `Deadline` is the usual
+/// way to use it.
+template <std::uint32_t kHz>
+class CoreClock {
  public:
   using rep = std::uint32_t;
-  using period = std::ratio<1, ClockTree::kHclkHz>;
+  using period = std::ratio<1, kHz>;
   using duration = std::chrono::duration<rep, period>;
-  using time_point = std::chrono::time_point<CycleClock>;
+  using time_point = std::chrono::time_point<CoreClock>;
   static constexpr bool is_steady = true;
 
   static void start();
@@ -35,16 +37,28 @@ class CycleClock {
   static constexpr std::uint32_t kCounter = 0xE000'F008;
 };
 
-/// A moment a wait must not outlast.
-class Deadline {
+/// A moment that a wait on `Clock` must not outlast.
+template <typename Clock>
+class DeadlineOn {
  public:
-  explicit Deadline(CycleClock::duration time) : start_{CycleClock::now()}, time_{time} {}
+  explicit DeadlineOn(Clock::duration time) : start_{Clock::now()}, time_{time} {}
 
-  [[nodiscard]] bool expired() const { return CycleClock::now() - start_ >= time_; }
+  [[nodiscard]] bool expired() const { return Clock::now() - start_ >= time_; }
 
  private:
-  CycleClock::time_point start_;
-  CycleClock::duration time_;
+  Clock::time_point start_;
+  Clock::duration time_;
 };
+
+/// The application's clock.
+using CycleClock = CoreClock<ClockTree::kHclkHz>;
+using Deadline = DeadlineOn<CycleClock>;
+
+/// The bootloader's, whose core runs slower.
+using UpdateClock = CoreClock<ClockTree::kUpdateHclkHz>;
+using UpdateDeadline = DeadlineOn<UpdateClock>;
+
+extern template class CoreClock<ClockTree::kHclkHz>;
+extern template class CoreClock<ClockTree::kUpdateHclkHz>;
 
 }  // namespace dseg::chip

@@ -14,7 +14,7 @@ first boards haven't arrived. [STYLE.md](STYLE.md) is how the code is written.
 | Serial port to the target, up to 9 Mbit/s | done |
 | dseg's own protocol | done |
 | Target power and voltage readings | done |
-| Bootloader | to do; the application runs behind the Rust one |
+| Bootloader: updates over USB, image check, a way out when the application keeps failing | done |
 
 ## Build and test
 
@@ -23,7 +23,7 @@ You need CMake 3.25 and Ninja. The tests also need GCC 13 or later, and Rust for
 ```sh
 cmake -P cmake/get-compiler.cmake   # once: the RISC-V compiler, into .compiler/
 
-cmake --preset chip                 # the image: build/chip/probe-hs.bin
+cmake --preset chip                 # the images: build/chip/probe-hs.bin and probe-hs-boot.bin
 cmake --build --preset chip
 
 cmake --preset host                 # the tests, on this computer
@@ -42,7 +42,14 @@ cmake --preset host -DLINT=ON && cmake --build --preset host
 cmake --preset chip -DLINT=ON && cmake --build --preset chip
 ```
 
-The image goes to flash address `0x8000`, after the bootloader, as the Rust one does.
+`probe-hs-boot.bin` goes to flash address `0x0000` through the test pads, once. `probe-hs.bin` goes to `0x8000`, best
+through the bootloader:
+
+```sh
+dfu-util -d 1209:0001,1209:0002 -D build/chip/probe-hs.bin
+```
+
+Either image works with the Rust firmware's other half.
 
 ## Layout
 
@@ -57,6 +64,7 @@ Each directory may use the ones above it in this table, and none below.
 | `debug/` | SWD, JTAG, the debug session, trace capture, and the commands of CMSIS-DAP and of dseg's own protocol |
 | `usb/` | Descriptors, one class for each interface, and the boundary with TinyUSB |
 | `app/` | `main` and the loop that ties it together |
+| `boot/` | The bootloader, a program of its own. It uses `platform/`, `core/`, `chip/` and `board/` |
 
 ## How it stays up
 
@@ -77,6 +85,35 @@ Each directory may use the ones above it in this table, and none below.
   within about 10 ms if the voltage leaves its range. It stays on when USB is reset, so that a target doesn't restart
   with the host.
 
+## The bootloader
+
+It runs at every reset, from the first 32 KiB of flash, and starts the application unless there is a reason to stay.
+When it stays, the blue LED is on, and `dfu-util -l` shows the reason in the interface's name:
+
+| Name | Why |
+|---|---|
+| `Application (update asked for)` | The application restarted into it, for `dfu-util` or vendor command `0x82` |
+| `Application (BOOT held down)` | The button was down when the probe was plugged in |
+| `Application (there is none)` | Flash is empty at `0x8000`, or holds something else |
+| `Application (damaged)` | The application doesn't match the length and checksum noted when it was written |
+| `Application (keeps failing)` | It went down three times in a row, each time within 10 seconds of starting (the Rust application: at any time). Replugging the probe gives it another chance |
+
+- **Any `.bin` of the application works.** The bootloader itself notes the length and checksum, in the last 256 bytes
+  of flash. It refuses a file that doesn't begin like an application, before it touches the old one.
+- **Pulling the plug is safe at any point of an update.** The first page of the application is written last, so what
+  is there either is complete or doesn't start.
+- **It restarts into the new application** two seconds after an update.
+- **It can't be overwritten.** The flash driver has no way to name the bootloader's addresses, and at the end of the
+  first update the bootloader write-protects itself in the chip's option bytes.
+
+Two things to know when you write flash through the test pads:
+
+- **The application, after an update over USB:** the note about the old one stays behind, so the bootloader calls the
+  new one damaged. Load it once more over USB, or erase the chip first and write both images.
+- **The bootloader, once it is write-protected:** `wlink flash` lifts the protection by itself. On a Raspberry Pi,
+  `./flash.sh -w +ff00 0x1ffff808 -b` in [`pi-funprog`](../pi-funprog/) should; that comes from reading `minichlink`'s
+  source and hasn't been tried. The next update over USB puts the protection back.
+
 ## The simulator
 
 The tests don't replace the drivers with fakes. They run the real ones on `ProbeModel` (`tests/simulator`), a model
@@ -89,6 +126,7 @@ model fails a test when the firmware does something the hardware would not forgi
 - runs an SPI with interrupts on or faster than its pins allow, or lets its receive buffer overrun
 - changes a DMA channel while it runs, gives a USB endpoint two transfers at once, or reads the ADC before it is ready
 - leaves the watchdog hungry
+- changes flash out of order, without erasing it first, at too high a clock, or while reading from it
 
 A model is only as right as our reading of the datasheet, so passing says nothing about analog behaviour or about
 mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is for those.
@@ -96,6 +134,7 @@ mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-brin
 | Tests | What they do |
 |---|---|
 | `tests/unit` | One class at a time, the whole firmware from its USB side, and 20,000 random packets, with the address and undefined-behaviour sanitizers on |
+| `tests/boot` | The bootloader through resets, updates from a simulated USB host, and a power cut at every flash operation of an update |
 | `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash, with CMSIS-DAP and with dseg's own protocol. Over JTAG it scans chains and debugs a RISC-V chip |
 
 ## Adding a part
@@ -139,3 +178,7 @@ On purpose, and nearly all in how it copes with trouble:
 - A frame of dseg's own protocol that is too long or ends early is answered with an error. The Rust version drops the
   one and waits for the rest of the other.
 - Voltage readings are corrected by the ADC's calibration, which the chip measures but doesn't apply.
+- The bootloader checks the whole application before each start, not only its first words, and gives up on one that
+  keeps failing.
+- The bootloader restarts the probe after an update. The Rust one waits to be replugged.
+- The application may be 256 bytes shorter, 98,048 in all, because the last page of flash is the bootloader's.

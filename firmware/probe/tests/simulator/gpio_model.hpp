@@ -20,6 +20,8 @@ class GpioModel {
   /// The output latch: the level of an output, or the direction of a pull.
   [[nodiscard]] bool latch(std::size_t pin) const { return ((latches_ >> pin) & 1) != 0; }
 
+  bool operator==(const GpioModel&) const = default;
+
  private:
   /// As after a reset: every pin a floating input.
   std::array<std::uint32_t, 2> configuration_{0x4444'4444, 0x4444'4444};

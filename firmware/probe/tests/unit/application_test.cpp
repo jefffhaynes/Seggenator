@@ -8,6 +8,9 @@
 #include <span>
 #include <vector>
 
+#include "chip/backup_memory.hpp"
+#include "chip/failed_starts.hpp"
+#include "chip/watchdog.hpp"
 #include "simulator/failure.hpp"
 #include "simulator/running_probe.hpp"
 #include "simulator/usb_host.hpp"
@@ -393,6 +396,26 @@ TEST_CASE("the host learns the target's voltages") {
     CHECK(millivolts > 1'780);
     CHECK(millivolts < 1'820);
   }
+}
+
+TEST_CASE("an application that stays up for ten seconds has not failed to start") {
+  Bench bench;
+  chip::BackupMemory::open();
+  chip::FailedStarts::clear();
+  REQUIRE(chip::FailedStarts::add() == 1);
+  // Long waits, because passes of the loop take the simulator much longer.
+  for (int second = 1; second < 10; ++second) {
+    chip::Watchdog::wait(1s);
+    bench.application.step();
+  }
+  CHECK(chip::FailedStarts::add() == 2);
+  chip::Watchdog::wait(1s);
+  bench.application.step();
+  CHECK(chip::FailedStarts::add() == 1);
+  // It counts from the start only, so a failure after that stays counted.
+  chip::Watchdog::wait(11s);
+  bench.application.step();
+  CHECK(chip::FailedStarts::add() == 2);
 }
 
 TEST_CASE("the bootloader starts after the answer to the request for it") {

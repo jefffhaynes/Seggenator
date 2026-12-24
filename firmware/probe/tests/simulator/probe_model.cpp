@@ -30,6 +30,11 @@ constexpr std::uint32_t kUsart1 = 0x4001'3800;
 constexpr std::uint32_t kDma1 = 0x4002'0000;
 constexpr std::uint32_t kDma2 = 0x4002'0400;
 constexpr std::uint32_t kClockController = 0x4002'1000;
+constexpr std::uint32_t kFlashController = 0x4002'2000;
+constexpr std::uint32_t kFlashStatus = 0x4002'200C;
+constexpr std::uint32_t kChecksumUnit = 0x4002'3000;
+constexpr std::uint32_t kFlash = 0x0800'0000;
+constexpr std::uint32_t kOptionBytes = 0x1FFF'F800;
 constexpr std::uint32_t kInterruptConfiguration = 0xE000'E048;
 constexpr std::uint32_t kInterruptEnables = 0xE000'E100;
 constexpr std::uint32_t kCycleCounterControl = 0xE000'F000;
@@ -50,27 +55,57 @@ constexpr std::uint64_t kLongestUnfed =
 }  // namespace
 
 ProbeModel::ProbeModel(Target* target, SwdTarget* swd, JtagTarget* jtag)
-    : target_{target},
-      swd_{swd},
-      jtag_{jtag},
-      peripherals_{{
-          {.block = kDma1, .bus = kAhb, .bit = 0, .name = "DMA1", .registers = serial_.dma1()},
-          {.block = kDma2, .bus = kAhb, .bit = 1, .name = "DMA2", .registers = serial_.dma2()},
-          {.block = kUart4, .bus = kApb1, .bit = 19, .name = "UART4", .registers = serial_.port()},
-          {.block = kPinRemap,
-           .bus = kApb2,
-           .bit = 0,
-           .name = "pin remap",
-           .registers = serial_.remap()},
-          {.block = kAdc1, .bus = kApb2, .bit = 9, .name = "ADC1", .registers = analog_},
-          {.block = kUsart1,
-           .bus = kApb2,
-           .bit = 14,
-           .name = "USART1",
-           .registers = serial_.trace()},
-      }} {
+    : target_{target}, swd_{swd}, jtag_{jtag} {
   constexpr double kUsualMillivolts = 3'300;
   analog_.set_target_supply(target == nullptr ? 0 : kUsualMillivolts, now_);
+}
+
+ProbeModel::ProbeModel(const ProbeModel& before, ResetKind kind)
+    : target_{before.target_},
+      swd_{before.swd_},
+      jtag_{before.jtag_},
+      now_{before.now_},
+      flash_{before.flash_},
+      crystal_works_{before.crystal_works_},
+      boot_button_held_{before.boot_button_held_} {
+  flash_.reset();
+  serial_.keep_target_side(before.serial_);
+  analog_.keep_target_side(before.analog_, now_);
+  constexpr std::uint32_t kPinFlag = 1U << 26;
+  constexpr std::uint32_t kPowerOnFlag = 1U << 27;
+  constexpr std::uint32_t kSoftwareFlag = 1U << 28;
+  constexpr std::uint32_t kWatchdogFlag = 1U << 29;
+  if (kind == ResetKind::PowerOn) {
+    reset_flags_ = kPinFlag | kPowerOnFlag;
+    // Nobody promises that they read as zero.
+    for (std::uint32_t slot = 0x04; slot <= 0x28; slot += 4) {
+      backup_[slot] = 0x5A17 ^ slot;
+    }
+    return;
+  }
+  backup_ = before.backup_;
+  // Flags stay until the program clears them.
+  reset_flags_ = before.reset_flags_ | kPinFlag;
+  if (kind == ResetKind::Software) {
+    reset_flags_ |= kSoftwareFlag;
+  } else if (kind == ResetKind::Watchdog) {
+    reset_flags_ |= kWatchdogFlag;
+  }
+}
+
+auto ProbeModel::list_peripherals() -> std::array<Peripheral, 6> {
+  return {{
+      {.block = kDma1, .bus = kAhb, .bit = 0, .name = "DMA1", .registers = serial_.dma1()},
+      {.block = kDma2, .bus = kAhb, .bit = 1, .name = "DMA2", .registers = serial_.dma2()},
+      {.block = kUart4, .bus = kApb1, .bit = 19, .name = "UART4", .registers = serial_.port()},
+      {.block = kPinRemap,
+       .bus = kApb2,
+       .bit = 0,
+       .name = "pin remap",
+       .registers = serial_.remap()},
+      {.block = kAdc1, .bus = kApb2, .bit = 9, .name = "ADC1", .registers = analog_},
+      {.block = kUsart1, .bus = kApb2, .bit = 14, .name = "USART1", .registers = serial_.trace()},
+  }};
 }
 
 RegisterBlock* ProbeModel::find_peripheral(std::uint32_t block) const {
@@ -88,13 +123,23 @@ std::uint32_t ProbeModel::read(std::uint32_t address) {
     if (!cycle_counter_running_) {
       throw Failure{"the cycle counter was read before it was started"};
     }
-    // Waiting for seconds would take as long here if every poll were simulated, so the longer
-    // the program does nothing else, the further each poll moves time.
-    constexpr std::uint32_t kLongestStep = 20'000;
-    advance(std::min(idle_polls_++, kLongestStep));
+    advance_idle();
     return static_cast<std::uint32_t>(now_);
   }
+  if (address == kFlashStatus) {
+    advance_idle();
+    return flash_.read_register(address - kFlashController, now_);
+  }
   idle_polls_ = 0;
+  if (address < FlashModel::kSize) {
+    if (flash_.busy(now_)) {
+      throw Failure{"flash was read while its controller was busy"};
+    }
+    return flash_.read(address);
+  }
+  if (address >= kOptionBytes && address < kOptionBytes + 16) {
+    return flash_.read_option(address - kOptionBytes);
+  }
   const std::uint32_t block = address & kBlockMask;
   const std::uint32_t offset = address & ~kBlockMask;
 
@@ -119,6 +164,14 @@ std::uint32_t ProbeModel::read(std::uint32_t address) {
       return spi2_.read(offset);
     case kClockController:
       return read_clock_controller(offset);
+    case kFlashController:
+      return flash_.read_register(offset, now_);
+    case kChecksumUnit:
+      require_clock(kAhb.clocks, 6, "checksum unit");
+      if (offset == 0) {
+        return checksum_;
+      }
+      break;
     case kPower:
       require_clock(kApb1.clocks, 28, "power controller");
       return power_control_;
@@ -149,8 +202,7 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
     }
     update_clock();
     update_reset();
-    analog_.set_outputs(outputs(B, 12) && ports_[B].latch(12), outputs(C, 8) && ports_[C].latch(8),
-                        now_);
+    update_voltages();
     return;
   }
   if (RegisterBlock* const peripheral = find_peripheral(block)) {
@@ -159,6 +211,10 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
   }
   if (address >= kInterruptEnables && address < kInterruptEnables + 16) {
     serial_.enable_interrupts((address - kInterruptEnables) / 4, value);
+    return;
+  }
+  if (address >= kFlash && address < kFlash + FlashModel::kSize) {
+    flash_.write(address - kFlash, value, now_);
     return;
   }
   switch (block) {
@@ -176,6 +232,19 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
       return;
     case kClockController:
       write_clock_controller(offset, value);
+      return;
+    case kFlashController: {
+      constexpr std::uint32_t kControlRegister = 0x10;
+      constexpr std::uint32_t kStarts = (1U << 6) | (1U << 21);
+      if (offset == kControlRegister && (value & kStarts) != 0) {
+        check_flash_conditions();
+      }
+      flash_.write_register(offset, value, now_);
+      return;
+    }
+    case kChecksumUnit:
+      require_clock(kAhb.clocks, 6, "checksum unit");
+      write_checksum_unit(offset, value);
       return;
     case kPower:
       require_clock(kApb1.clocks, 28, "power controller");
@@ -213,6 +282,69 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
     default:
       throw Failure{std::format("write to unknown register {:#010x}", address)};
   }
+}
+
+void ProbeModel::write_half(std::uint32_t address, std::uint16_t value) {
+  advance(kAccessCycles);
+  idle_polls_ = 0;
+  if (address < kOptionBytes || address >= kOptionBytes + 16) {
+    throw Failure{std::format("a half-word written to {:#010x}", address)};
+  }
+  check_flash_conditions();
+  flash_.write_option(address - kOptionBytes, value, now_);
+}
+
+void ProbeModel::write_checksum_unit(std::uint32_t offset, std::uint32_t value) {
+  constexpr std::uint32_t kUnitControl = 0x08;
+  if (offset == kUnitControl) {
+    checksum_ = 0xFFFF'FFFF;
+    return;
+  }
+  if (offset != 0) {
+    throw Failure{std::format("write to checksum register {:#x}", offset)};
+  }
+  constexpr std::uint32_t kPolynomial = 0x04C1'1DB7;
+  constexpr std::uint32_t kTopBit = 1U << 31;
+  checksum_ ^= value;
+  for (unsigned bit = 0; bit < 32; ++bit) {
+    checksum_ = (checksum_ << 1) ^ ((checksum_ & kTopBit) != 0 ? kPolynomial : 0U);
+  }
+}
+
+void ProbeModel::check_flash_conditions() const {
+  if (!masked_at_) {
+    throw Failure{"flash was changed with interrupts on"};
+  }
+  if ((clock_controller_[kControl / 4] & 1U) == 0) {
+    throw Failure{"flash was changed with the internal oscillator off"};
+  }
+  // The internal oscillator, or the crystal times what the PLL makes of it. Flash runs at half of
+  // that, and stands 60 MHz.
+  constexpr std::uint32_t kPllSelected = 2;
+  constexpr std::uint32_t kCrystalMegahertz = 12;
+  constexpr std::uint32_t kHighestMegahertz = 120;
+  const std::uint32_t configuration = clock_controller_[kConfiguration / 4];
+  const std::uint32_t multiplier = ((configuration >> 18) & 0xF) + 2;
+  if ((configuration & 0b11) == kPllSelected &&
+      multiplier * kCrystalMegahertz > kHighestMegahertz) {
+    throw Failure{"flash was changed with the core at more than 120 MHz"};
+  }
+}
+
+void ProbeModel::jump(std::uint32_t address) {
+  if (!masked_at_) {
+    throw Failure{"the firmware left for another program with interrupts on"};
+  }
+  throw ProgramStarted{address};
+}
+
+bool ProbeModel::as_after_reset() const {
+  return clock_controller_ == kClockControllerReset && power_control_ == 0 && !fed_at_ &&
+         !cycle_counter_running_ && !serial_.interrupts_enabled() &&
+         std::ranges::all_of(
+             peripherals_,
+             [](const Peripheral& peripheral) { return peripheral.registers.as_after_reset(); }) &&
+         std::ranges::all_of(ports_, [](const GpioModel& port) { return port == GpioModel{}; });
 }
 
 void ProbeModel::spin(std::uint32_t iterations) {
@@ -295,6 +427,18 @@ void ProbeModel::advance_serial_ports() {
     serial_.handle_interrupts();
     handling_interrupts_ = false;
   }
+}
+
+void ProbeModel::update_voltages() {
+  analog_.set_outputs(outputs(B, 12) && ports_[B].latch(12), outputs(C, 8) && ports_[C].latch(8),
+                      now_);
+}
+
+void ProbeModel::advance_idle() {
+  // Waiting for seconds would take as long here if every poll were simulated, so the longer the
+  // program does nothing else, the further each poll moves time.
+  constexpr std::uint32_t kLongestStep = 20'000;
+  advance(std::min(idle_polls_++, kLongestStep));
 }
 
 void ProbeModel::feed_watchdog() {
@@ -435,6 +579,9 @@ bool ProbeModel::pin_level(unsigned port, unsigned pin) const {
   if (port == A && (pin == 6 || pin == 7)) {
     return data_net();
   }
+  if (port == C && pin == 3 && boot_button_held_) {
+    return false;
+  }
   if (port == B && pin == 14) {
     return jtag_out_net();
   }
@@ -510,6 +657,12 @@ void ProbeModel::write_clock_controller(std::uint32_t offset, std::uint32_t valu
   if (offset == kApb1.resets && (value & kSpi2Bit) != 0) {
     spi2_.reset();
   }
+  for (unsigned port = 0; offset == kApb2.resets && port < ports_.size(); ++port) {
+    if (((value >> (2 + port)) & 1) != 0) {
+      ports_.at(port) = GpioModel{};
+    }
+  }
+  update_voltages();
   for (const Peripheral& peripheral : peripherals_) {
     if (offset == peripheral.bus.resets && ((value >> peripheral.bit) & 1) != 0) {
       peripheral.registers.reset();

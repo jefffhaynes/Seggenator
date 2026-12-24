@@ -59,6 +59,7 @@ constexpr Register<Configuration2> kConfiguration2{0x4002'102C};
 constexpr std::uint32_t kSourcePll = 2;
 constexpr std::uint32_t kPclkHalf = 0b100;
 constexpr std::uint32_t kAdcSixth = 0b10;
+constexpr std::uint32_t kPllTimes8 = 0b0110;
 constexpr std::uint32_t kPllTimes12 = 0b1010;
 constexpr std::uint32_t kUsbPhyThird = 2;
 constexpr std::uint32_t kUsbPhyReference4MHz = 0b01;
@@ -70,20 +71,20 @@ using Oscillator = BoundedPoll<200'000>;
 
 }  // namespace
 
-std::expected<void, ClockError> ClockTree::start() {
+std::expected<void, ClockError> ClockTree::start(Speed speed) {
   kControl.modify([](Control& control) { control.crystal_on = 1; });
   if (!Oscillator::until([] { return kControl.read().crystal_ready == 1; })) {
     return std::unexpected{ClockError::Crystal};
   }
 
-  kConfiguration.modify([](Configuration& configuration) {
+  kConfiguration.modify([speed](Configuration& configuration) {
     configuration.hclk_divider = 0;
     configuration.pclk1_divider = 0;
     configuration.pclk2_divider = kPclkHalf;
     configuration.adc_divider = kAdcSixth;
     configuration.pll_from_crystal = 1;
     configuration.pll_halve_crystal = 0;
-    configuration.pll_multiplier = kPllTimes12;
+    configuration.pll_multiplier = speed == Speed::Full ? kPllTimes12 : kPllTimes8;
   });
   kConfiguration2.write({
       .crystal_divider = 0,

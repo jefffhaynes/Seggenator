@@ -38,6 +38,15 @@ class UartModel final : public RegisterBlock {
   std::uint32_t read(std::uint32_t offset, std::uint64_t now) override;
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now) override;
   void reset() override;
+  [[nodiscard]] bool as_after_reset() const override {
+    return divider_ == 0 && control_ == 0 && control3_ == 0;
+  }
+
+  /// Takes over what is on the target's side of `before`, which a reset of the chip leaves alone.
+  void keep_target_side(const UartModel& before) {
+    arriving_ = before.arriving_;
+    at_target_ = before.at_target_;
+  }
 
   /// Whether `advance` would do anything. Quick, because it is asked all the time.
   [[nodiscard]] bool due(std::uint64_t now) const {

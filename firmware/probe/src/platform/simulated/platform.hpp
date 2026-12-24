@@ -21,12 +21,15 @@ class Machine {
 
   virtual std::uint32_t read(std::uint32_t address) = 0;
   virtual void write(std::uint32_t address, std::uint32_t value) = 0;
+  virtual void write_half(std::uint32_t address, std::uint16_t value) = 0;
   virtual void spin(std::uint32_t iterations) = 0;
   virtual void set_interrupts_masked(bool masked) = 0;
   /// Gives memory an address on the simulated chip, for the peripherals that reach it by
   /// themselves.
   virtual std::uint32_t address_of(std::span<const std::uint8_t> memory) = 0;
   virtual std::uint32_t writable_address_of(std::span<std::uint8_t> memory) = 0;
+  /// The firmware has started the program at `address`. Must not return.
+  [[noreturn]] virtual void jump(std::uint32_t address) = 0;
   /// The firmware has asked for a reset and stopped. Must not return.
   [[noreturn]] virtual void halt() = 0;
 };
@@ -63,6 +66,9 @@ class Bus {
   static void write(std::uint32_t address, std::uint32_t value) {
     InstalledMachine::current().write(address, value);
   }
+  static void write_half(std::uint32_t address, std::uint16_t value) {
+    InstalledMachine::current().write_half(address, value);
+  }
   [[nodiscard]] static std::uint32_t address_of(std::span<const std::uint8_t> memory) {
     return InstalledMachine::current().address_of(memory);
   }
@@ -90,6 +96,11 @@ class Cpu {
   }
 
   static void synchronize_memory() {}
+
+  [[noreturn]] static void jump(std::uint32_t address) {
+    InstalledMachine::current().jump(address);
+    std::unreachable();
+  }
 
   [[noreturn]] static void halt() {
     InstalledMachine::current().halt();

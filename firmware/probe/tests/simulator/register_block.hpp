@@ -18,6 +18,8 @@ class RegisterBlock {
 
   /// The clock controller has reset the peripheral.
   virtual void reset() = 0;
+  /// Whether the program would find the registers as a reset leaves them.
+  [[nodiscard]] virtual bool as_after_reset() const = 0;
 };
 
 }  // namespace dseg::simulator
