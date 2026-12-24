@@ -66,7 +66,7 @@ class ProbeModel final : public platform::Machine {
   [[nodiscard]] FlashModel& flash() { return flash_; }
 
   /// Whether every clock and register that the model has is as a reset leaves it, apart from the
-  /// backup registers and the reset flags.
+  /// backup registers, the reset flags and the watchdog.
   [[nodiscard]] bool as_after_reset() const;
 
   /// Both SPIs stop answering.

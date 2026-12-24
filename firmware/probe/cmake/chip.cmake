@@ -50,6 +50,8 @@ function(add_image target script)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}>
             $<TARGET_FILE_DIR:${target}>/${target}.bin
+    COMMAND ${CMAKE_COMMAND} -DIMAGE=$<TARGET_FILE_DIR:${target}>/${target}.bin
+            -P ${PROJECT_SOURCE_DIR}/cmake/check-image.cmake
     VERBATIM
   )
 endfunction()

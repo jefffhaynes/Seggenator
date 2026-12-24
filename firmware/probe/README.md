@@ -49,7 +49,8 @@ through the bootloader:
 dfu-util -d 1209:0001,1209:0002 -D build/chip/probe-hs.bin
 ```
 
-Either image works with the Rust firmware's other half.
+The Rust bootloader starts this application too, but this bootloader refuses the Rust application, which doesn't say
+how long it is.
 
 ## Layout
 
@@ -92,19 +93,29 @@ When it stays, the blue LED is on, and `dfu-util -l` shows the reason in the int
 
 | Name | Why |
 |---|---|
-| `Application (update asked for)` | The application restarted into it, for `dfu-util` or vendor command `0x82` |
+| `Application (update asked for)` | The application restarted into it, for `dfu-util` or vendor command `0x82`. Or the bootloader itself did, to take write protection off the application |
 | `Application (BOOT held down)` | The button was down when the probe was plugged in |
 | `Application (there is none)` | Flash is empty at `0x8000`, or holds something else |
 | `Application (damaged)` | The application doesn't match the length and checksum noted when it was written |
-| `Application (keeps failing)` | It went down three times in a row, each time within 10 seconds of starting (the Rust application: at any time). Replugging the probe gives it another chance |
+| `Application (keeps failing)` | It went down three times in a row, each time within 10 seconds of starting. An application that hangs counts too, because the watchdog runs when it starts. Replugging the probe gives it another chance |
 
-- **Any `.bin` of the application works.** The bootloader itself notes the length and checksum, in the last 256 bytes
-  of flash. It refuses a file that doesn't begin like an application, before it touches the old one.
-- **Pulling the plug is safe at any point of an update.** The first page of the application is written last, so what
-  is there either is complete or doesn't start.
-- **It restarts into the new application** two seconds after an update.
-- **It can't be overwritten.** The flash driver has no way to name the bootloader's addresses, and at the end of the
-  first update the bootloader write-protects itself in the chip's option bytes.
+- **Only a whole application goes in.** The linker puts the image's length near its beginning. The bootloader refuses a
+  file that doesn't begin like an application, or says that it is too long, before it touches the old one. That a file
+  stops early or goes on after its end shows only when it has arrived. The old application is gone by then, and the
+  bootloader waits for the right file.
+- **Pulling the plug never leaves half an application running.** Its first page is written last, so what is there either
+  is complete or doesn't start. After an update the bootloader notes the length and a checksum in the last 256 bytes
+  of flash, and it compares them before each start.
+- **It restarts into the new application** two seconds after an update. `dfu-util -d ,1209:0002 -e` sends it back to the
+  one that is there, without an update.
+- **It write-protects itself** in the chip's option bytes, at the end of the first update. The flash driver has no way to
+  name its addresses either. That is against mistakes: the chip lets any application rewrite the option bytes, so one
+  that means harm can take the protection off. If an application has protected its own sectors, the bootloader undoes
+  that before an update.
+- **Don't pull the plug during the first update.** If the power fails just as the option bytes are rewritten, the chip
+  is read-protected from then on. The probe should still work and take updates, and the next one protects the bootloader.
+  But a debugger on the test pads has to erase the whole chip to get in again. The same goes for the rare start at which
+  the bootloader takes an application's protection off.
 
 Two things to know when you write flash through the test pads:
 

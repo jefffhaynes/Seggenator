@@ -28,6 +28,10 @@ class Device {
   /// arrived into flash.
   void poll();
 
+  /// Whether the host has asked the bootloader to make way for the application.
+  [[nodiscard]] bool detach_requested() const { return detach_requested_; }
+  void request_detach() { detach_requested_ = true; }
+
   [[nodiscard]] Updater& updater() { return updater_; }
   [[nodiscard]] std::string_view serial_number() const { return serial_number_; }
 
@@ -44,6 +48,7 @@ class Device {
   Updater& updater_;
   std::string_view serial_number_;
   StayReason reason_;
+  bool detach_requested_ = false;
 };
 
 }  // namespace dseg::boot

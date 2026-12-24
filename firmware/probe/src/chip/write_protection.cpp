@@ -1,12 +1,14 @@
 #include "chip/write_protection.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <ranges>
+#include <span>
 
 #include "chip/flash_controller.hpp"
 #include "chip/register.hpp"
+#include "chip/watchdog.hpp"
 #include "platform.hpp"
 
 namespace dseg::chip {
@@ -20,67 +22,113 @@ struct LoadedOptions {
 };
 
 constexpr Register<LoadedOptions> kLoadedOptions{0x4002'201C};
-/// One bit per sector, clear where it is protected.
-constexpr RawRegister kLoadedProtection{0x4002'2020};
 
-constexpr std::uint32_t kBootloaderSectors = Handoff::kApplicationStart / FlashSector::kSize;
-static_assert(kBootloaderSectors == 8, "the bootloader's sectors have to fill one option byte");
-constexpr std::uint32_t kBootloaderMask = 0xFF;
-
-/// The eight option bytes as flash holds them: each in a half-word, under its complement.
+/// The eight option bytes. Flash holds each in a half-word, under its complement.
 class OptionBytes {
  public:
   /// Reads them. One that does not match its complement gets its value from the factory, which
   /// is also what the chip takes it for.
   OptionBytes() {
-    for (std::size_t index = 0; index < kCount; index += 2) {
-      const std::uint32_t pair = RawRegister{address(index)}.read();
-      values_[index] = value(pair & 0xFFFF);
-      values_[index + 1] = value(pair >> 16);
+    for (std::size_t index = 0; index < kCount; ++index) {
+      values_[index] = decoded(half_word(index));
+    }
+    if (!read_protected()) {
+      values_[kReadProtection] = kReadable;
     }
   }
 
-  void protect_bootloader() {
-    values_[kReadProtection] = kReadable;
-    values_[kFirstSectors] = 0;
+  void protect_bootloader() { values_[kBootloader] = kProtected; }
+
+  [[nodiscard]] bool blocks_application() const {
+    return std::ranges::any_of(std::span{values_}.subspan<kApplication>(),
+                               [](std::uint8_t sectors) { return sectors != kWritable; });
+  }
+  void unprotect_application() {
+    std::ranges::fill(std::span{values_}.subspan<kApplication>(), kWritable);
   }
 
-  /// Expects the option bytes to be unlocked.
-  [[nodiscard]] Flash::Result store(FlashController& controller) const {
-    using Control = FlashController::Control;
-    controller.change([](Control& control) { control.erase_options = 1; });
-    controller.change([](Control& control) { control.start = 1; });
-    Flash::Result result = controller.finish();
-    controller.change([](Control& control) { control.erase_options = 0; });
-
-    // In order, because the byte that keeps the chip readable comes first.
-    controller.change([](Control& control) { control.program_options = 1; });
-    for (std::size_t index = 0; index < kCount && result; ++index) {
-      platform::Bus::write_half(address(index), stored(values_[index]));
-      result = controller.finish();
+  /// Whether flash holds exactly these.
+  [[nodiscard]] bool stored() const {
+    for (std::size_t index = 0; index < kCount; ++index) {
+      if (half_word(index) != encoded(values_[index])) {
+        return false;
+      }
     }
-    controller.change([](Control& control) { control.program_options = 0; });
-    return result;
+    return true;
   }
 
-  bool operator==(const OptionBytes&) const = default;
+  /// Replaces what flash holds.
+  [[nodiscard]] Flash::Result store() const {
+    // A read-protected chip can change its options and stay read-protected. But it erases all of
+    // its flash, this program included, when it is told to become readable.
+    if (read_protected() && values_[kReadProtection] == kReadable) {
+      return std::unexpected{FlashError::Protected};
+    }
+    {
+      FlashController controller;
+      if (!controller.unlocked() || !controller.unlock_options()) {
+        return std::unexpected{FlashError::Locked};
+      }
+      if (const auto result = write(controller); !result) {
+        return result;
+      }
+    }
+    if (!stored()) {
+      return std::unexpected{FlashError::Verify};
+    }
+    return {};
+  }
 
  private:
   static constexpr std::size_t kCount = 8;
   static constexpr std::size_t kReadProtection = 0;
-  static constexpr std::size_t kFirstSectors = 4;
+  /// Sectors 0 to 7, with a bit for each that is clear where it is protected. The bytes after it
+  /// are for the others: the application's, and with the last bit all that the chip has beyond.
+  static constexpr std::size_t kBootloader = 4;
+  static_assert(Handoff::kApplicationStart == 8 * FlashSector::kSize,
+                "the bootloader's sectors have to fill one option byte");
+  static constexpr std::size_t kApplication = kBootloader + 1;
+
   static constexpr std::uint8_t kReadable = 0xA5;
+  static constexpr std::uint8_t kProtected = 0x00;
+  static constexpr std::uint8_t kWritable = 0xFF;
   static constexpr std::uint8_t kFactory = 0xFF;
+
+  [[nodiscard]] static bool read_protected() { return kLoadedOptions.read().read_protected == 1; }
 
   [[nodiscard]] static constexpr std::uint32_t address(std::size_t index) {
     return 0x1FFF'F800 + (2 * static_cast<std::uint32_t>(index));
   }
-  [[nodiscard]] static constexpr std::uint8_t value(std::uint32_t stored) {
-    const auto low = static_cast<std::uint8_t>(stored);
-    return (low ^ (stored >> 8)) == 0xFF ? low : kFactory;
+  [[nodiscard]] static std::uint16_t half_word(std::size_t index) {
+    const std::uint32_t pair = RawRegister{address(index - (index % 2))}.read();
+    return static_cast<std::uint16_t>(index % 2 == 0 ? pair : pair >> 16);
   }
-  [[nodiscard]] static constexpr std::uint16_t stored(std::uint8_t value) {
+  [[nodiscard]] static constexpr std::uint8_t decoded(std::uint16_t half_word) {
+    const auto value = static_cast<std::uint8_t>(half_word);
+    return encoded(value) == half_word ? value : kFactory;
+  }
+  [[nodiscard]] static constexpr std::uint16_t encoded(std::uint8_t value) {
     return static_cast<std::uint16_t>(value | ((value ^ 0xFFU) << 8));
+  }
+
+  /// Expects the option bytes to be unlocked.
+  [[nodiscard]] Flash::Result write(FlashController& controller) const {
+    using Control = FlashController::Control;
+    Watchdog::feed();
+    controller.change([](Control& control) { control.erase_options = 1; });
+    controller.change([](Control& control) { control.start = 1; });
+    Flash::Result result = controller.finish();
+    controller.change([](Control& control) { control.erase_options = 0; });
+    Watchdog::feed();
+
+    // In order, because the byte that keeps the chip readable comes first.
+    controller.change([](Control& control) { control.program_options = 1; });
+    for (std::size_t index = 0; index < kCount && result; ++index) {
+      platform::Bus::write_half(address(index), encoded(values_[index]));
+      result = controller.finish();
+    }
+    controller.change([](Control& control) { control.program_options = 0; });
+    return result;
   }
 
   std::array<std::uint8_t, kCount> values_{};
@@ -89,30 +137,25 @@ class OptionBytes {
 }  // namespace
 
 bool WriteProtection::covers_bootloader() {
-  return (kLoadedProtection.read() & kBootloaderMask) == 0;
+  OptionBytes options;
+  options.protect_bootloader();
+  options.unprotect_application();
+  return options.stored();
 }
 
 Flash::Result WriteProtection::cover_bootloader() {
-  // Making a read-protected chip readable erases all of its flash, and there is no other value
-  // that this could write.
-  if (kLoadedOptions.read().read_protected == 1) {
-    return std::unexpected{FlashError::Protected};
-  }
   OptionBytes options;
   options.protect_bootloader();
-  {
-    FlashController controller;
-    if (!controller.unlocked() || !controller.unlock_options()) {
-      return std::unexpected{FlashError::Locked};
-    }
-    if (const auto result = options.store(controller); !result) {
-      return result;
-    }
-  }
-  if (OptionBytes{} != options) {
-    return std::unexpected{FlashError::Verify};
-  }
-  return {};
+  options.unprotect_application();
+  return options.store();
+}
+
+bool WriteProtection::blocks_application() { return OptionBytes{}.blocks_application(); }
+
+Flash::Result WriteProtection::unblock_application() {
+  OptionBytes options;
+  options.unprotect_application();
+  return options.store();
 }
 
 }  // namespace dseg::chip

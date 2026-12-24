@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include "chip/time.hpp"
+#include "chip/watchdog.hpp"
 
 namespace dseg::chip {
 namespace {
@@ -28,9 +29,11 @@ constexpr RawRegister kPageModeKey{0x4002'2024};
 constexpr std::uint32_t kFirstKey = 0x4567'0123;
 constexpr std::uint32_t kSecondKey = 0xCDEF'89AB;
 
-/// Several times what the slowest operation may take, and well within the watchdog's patience.
-constexpr std::chrono::milliseconds kPatience{50};
-static_assert(kPatience >= 3 * Flash::kLongestErase);
+/// The datasheet has no time for erasing the option bytes. Giving up on that too early would leave
+/// them erased, so this is far longer than anything else takes, and within the watchdog's patience.
+constexpr std::chrono::milliseconds kPatience{500};
+static_assert(kPatience >= 10 * Flash::kLongestErase);
+static_assert(kPatience <= Watchdog::kLongestSilence / 2);
 
 }  // namespace
 

@@ -143,8 +143,8 @@ class Gate {
   [[gnu::interrupt]] static void enter() { InterruptTable::kEntries[kEntry].handle(); }
 };
 
-/// One handler per interrupt number, for numbers 1 to 103: `image_entry` takes the place of
-/// number 0.
+/// One handler per interrupt number, for numbers 2 to 103. `image_entry` takes the place of number
+/// 0. The chip has no number 1, and the linker script puts the image's length there.
 class VectorTable {
  public:
   consteval VectorTable() {
@@ -160,9 +160,12 @@ class VectorTable {
   static constexpr std::size_t kHardFault = 3;
   static constexpr std::size_t kUsbHighSpeed = 85;
 
-  consteval void set(std::size_t number, Handler handler) { handlers_[number - 1] = handler; }
+  static constexpr std::size_t kFirst = 2;
+  static constexpr std::size_t kLast = 103;
 
-  std::array<Handler, 103> handlers_{};
+  consteval void set(std::size_t number, Handler handler) { handlers_[number - kFirst] = handler; }
+
+  std::array<Handler, kLast - kFirst + 1> handlers_{};
 };
 
 [[gnu::used, gnu::section(".vectors.table")]] constexpr VectorTable kVectors;

@@ -24,7 +24,8 @@ class Launcher {
   /// Call it once after each reset: it clears the request and counts the failures.
   [[nodiscard]] static std::optional<StayReason> reason_to_stay();
 
-  /// Leaves for the application, with the hardware as a reset leaves it.
+  /// Leaves for the application, with the hardware as a reset leaves it but for the watchdog. That
+  /// runs, so an application that hangs before it can start it is reset too, and counts as failed.
   [[noreturn]] static void start_application();
 };
 

@@ -7,6 +7,7 @@
 #include "chip/handoff.hpp"
 #include "chip/interrupt_lock.hpp"
 #include "chip/reset.hpp"
+#include "chip/watchdog.hpp"
 #include "platform.hpp"
 
 namespace dseg::boot {
@@ -52,6 +53,7 @@ void Launcher::start_application() {
   BackupMemory::close();
   // The application turns interrupts on when it is ready for them.
   const chip::InterruptLock lock;
+  chip::Watchdog::start();
   platform::Cpu::jump(Handoff::kApplicationStart);
 }
 
