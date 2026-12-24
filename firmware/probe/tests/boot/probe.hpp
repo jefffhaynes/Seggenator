@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -12,6 +11,7 @@
 #include "boot/launcher.hpp"
 #include "chip/clock_tree.hpp"
 #include "chip/time.hpp"
+#include "core/byte_io.hpp"
 #include "simulator/failure.hpp"
 #include "simulator/probe_model.hpp"
 
@@ -45,6 +45,9 @@ class BootingProbe {
     } catch (const ProgramStarted& program) {
       if (program.address() != boot::Image::kStart || !model_->as_after_reset()) {
         throw Failure{"the application was not started as a reset would"};
+      }
+      if (!model_->watchdog_running()) {
+        throw Failure{"the application was started without a watchdog"};
       }
     }
     return std::nullopt;
@@ -89,11 +92,12 @@ class SampleImage {
       state = (state * 1'664'525) + 1'013'904'223;
       byte = static_cast<std::uint8_t>(state >> 24);
     }
-    // The Rust application's first four words.
-    constexpr std::array<std::uint32_t, 4> kBeginning{0x5110'006F, 0, 0x0001'4928, 0x0000'8320};
-    for (std::size_t index = 0; index < 16 && index < size; ++index) {
-      image[index] = static_cast<std::uint8_t>(kBeginning.at(index / 4) >> (8 * (index % 4)));
-    }
+    core::ByteWriter beginning{image};
+    // A jump over the vector table, the image's length, and the table's first two handlers.
+    beginning.u32(0x5110'006F);
+    beginning.u32(static_cast<std::uint32_t>(size));
+    beginning.u32(0x0000'8320);
+    beginning.u32(0x0000'8320);
     return image;
   }
 };

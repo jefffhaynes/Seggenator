@@ -341,7 +341,7 @@ void ProbeModel::jump(std::uint32_t address) {
 }
 
 bool ProbeModel::as_after_reset() const {
-  return clock_controller_ == kClockControllerReset && power_control_ == 0 && !fed_at_ &&
+  return clock_controller_ == kClockControllerReset && power_control_ == 0 &&
          !cycle_counter_running_ && !interrupts_.any_enabled() &&
          std::ranges::all_of(
              peripherals_,

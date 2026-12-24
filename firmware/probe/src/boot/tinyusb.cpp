@@ -79,6 +79,7 @@ class DfuStatus {
       case UpdateError::OutOfOrder:
         return DFU_STATUS_ERR_ADDRESS;
       case UpdateError::NotStarted:
+      case UpdateError::Incomplete:
         return DFU_STATUS_ERR_NOTDONE;
       case UpdateError::Erase:
         return DFU_STATUS_ERR_ERASE;
@@ -168,6 +169,15 @@ void tud_dfu_download_cb(std::uint8_t /*setting*/, std::uint16_t block, const st
 void tud_dfu_manifest_cb(std::uint8_t /*setting*/) {
   tud_dfu_finish_flashing(DfuStatus::of(Device::active().updater().finish()));
 }
+
+void tud_dfu_abort_cb(std::uint8_t /*setting*/) { Device::active().updater().abandon(); }
+
+/// The host has configured the device, which it does after each reset of the bus. The reset has
+/// ended any download.
+void tud_mount_cb() { Device::active().updater().abandon(); }
+
+/// The host asks the device to leave DFU mode, and has had its answer.
+void tud_dfu_detach_cb() { Device::active().request_detach(); }
 
 void tusb_check_failed_cb() { dseg::platform::Cpu::library_check_failed(); }
 

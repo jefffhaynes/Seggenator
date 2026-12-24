@@ -41,6 +41,15 @@ class Updating {
 };
 
 constexpr std::uint32_t kControl = 0x4002'2010;
+constexpr std::uint32_t kLoadedProtection = 0x4002'2020;
+
+/// Which option byte is which.
+constexpr std::size_t kReadProtection = 0;
+constexpr std::size_t kUser = 1;
+constexpr std::size_t kData = 2;
+constexpr std::size_t kSectors0To7 = 4;
+constexpr std::size_t kSectors8To15 = 5;
+constexpr std::size_t kSectorsFrom24 = 7;
 constexpr std::uint32_t kLocks = (1U << 7) | (1U << 15);
 
 }  // namespace
@@ -85,7 +94,6 @@ TEST_CASE("a page is erased with its sector, and then programmed") {
 
 TEST_CASE("a write-protected sector is reported and stays as it is") {
   Updating probe;
-  constexpr std::size_t kSectors8To15 = 5;
   probe.model.flash().set_option(kSectors8To15, 0b1111'1101);
   probe.model.flash().reset();
   CHECK(Flash::erase(FlashSector::at(0x8000).value()).has_value());
@@ -114,33 +122,69 @@ TEST_CASE("the simulator refuses to change flash at the application's clock") {
 
 TEST_CASE("the bootloader's write protection keeps the other option bytes") {
   Updating probe;
-  constexpr std::size_t kUser = 1;
-  constexpr std::size_t kData = 2;
-  constexpr std::size_t kSectors0To7 = 4;
   probe.model.flash().set_option(kUser, 0xDF);
   probe.model.flash().set_option(kData, 0x42);
   CHECK_FALSE(WriteProtection::covers_bootloader());
 
   REQUIRE(WriteProtection::cover_bootloader().has_value());
-  // It counts from the next reset.
-  CHECK_FALSE(WriteProtection::covers_bootloader());
-  probe.model.flash().reset();
   CHECK(WriteProtection::covers_bootloader());
+  // It counts from the next reset.
+  CHECK((probe.model.read(kLoadedProtection) & 0xFF) == 0xFF);
+  probe.model.flash().reset();
+  CHECK((probe.model.read(kLoadedProtection) & 0xFF) == 0);
 
   CHECK(probe.model.flash().options_match());
-  CHECK(probe.model.flash().option(0) == 0xA5);
+  CHECK(probe.model.flash().option(kReadProtection) == 0xA5);
   CHECK(probe.model.flash().option(kUser) == 0xDF);
   CHECK(probe.model.flash().option(kData) == 0x42);
   CHECK(probe.model.flash().option(kSectors0To7) == 0);
-  CHECK(probe.model.flash().option(kSectors0To7 + 1) == 0xFF);
+  CHECK(probe.model.flash().option(kSectors8To15) == 0xFF);
 }
 
-TEST_CASE("a read-protected chip keeps its options, because changing them would erase it") {
+TEST_CASE("protection of the application's sectors is taken off, and only that") {
   Updating probe;
-  probe.model.flash().set_option(0, 0x00);
+  CHECK_FALSE(WriteProtection::blocks_application());
+  probe.model.flash().set_option(kUser, 0xDF);
+  probe.model.flash().set_option(kSectors0To7, 0);
+  CHECK_FALSE(WriteProtection::blocks_application());
+
+  for (const std::size_t sectors : {kSectors8To15, kSectorsFrom24}) {
+    probe.model.flash().set_option(sectors, 0x7F);
+    probe.model.flash().reset();
+    CHECK(WriteProtection::blocks_application());
+    CHECK_FALSE(WriteProtection::covers_bootloader());
+    REQUIRE(WriteProtection::unblock_application().has_value());
+    CHECK_FALSE(WriteProtection::blocks_application());
+    CHECK(probe.model.flash().option(sectors) == 0xFF);
+    probe.model.flash().reset();
+  }
+  CHECK(Flash::erase(FlashSector::at(0x8000).value()).has_value());
+  CHECK(Flash::erase(FlashSector::at(0x1'F000).value()).has_value());
+  CHECK(WriteProtection::covers_bootloader());
+  CHECK(probe.model.flash().option(kReadProtection) == 0xA5);
+  CHECK(probe.model.flash().option(kUser) == 0xDF);
+}
+
+TEST_CASE("a read-protected chip stays so, because making it readable would erase it") {
+  Updating probe;
+  Flash::PageData data{};
+  const auto page = FlashPage::at(0x8000).value();
+  REQUIRE(Flash::program(page, data).has_value());
+  probe.model.flash().set_option(kReadProtection, 0x00);
+  probe.model.flash().set_option(kSectors8To15, 0x00);
   probe.model.flash().reset();
+  REQUIRE(WriteProtection::cover_bootloader().has_value());
+  probe.model.flash().reset();
+  CHECK(WriteProtection::covers_bootloader());
+  CHECK_FALSE(WriteProtection::blocks_application());
+  CHECK(probe.model.flash().option(kReadProtection) == 0x00);
+  CHECK(Flash::word(page.address()) == 0);
+
+  // A debugger has made it readable, and the chip has not been switched off since.
+  probe.model.flash().set_option(kReadProtection, 0xA5);
+  probe.model.flash().set_option(kSectors0To7, 0xFF);
   CHECK(WriteProtection::cover_bootloader().error() == FlashError::Protected);
-  CHECK(probe.model.flash().option(0) == 0x00);
+  CHECK(Flash::word(page.address()) == 0);
 }
 
 TEST_CASE("the checksum unit gives the known value for a zero") {

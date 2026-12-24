@@ -18,9 +18,10 @@ class Bootloader {
 
   [[noreturn]] void run();
 
-  /// Starts the board, the clocks and USB. `run` begins with it.
+  /// Starts the board, the clocks and USB. `run` begins with it. If the application is
+  /// write-protected, it takes that off and restarts the chip into the bootloader instead.
   void start();
-  /// One pass of the loop. Restarts the chip some time after an update.
+  /// One pass of the loop. Restarts the chip some time after an update, or when the host asks.
   void poll();
 
  private:
