@@ -33,11 +33,12 @@ class Bench {
 
   Bytes send(const Bytes& request) {
     std::array<std::uint8_t, Dap::kPacketSize> response{};
-    last = dap.handle(request, response);
+    last = dap.handle(request, std::span{response}.first(packet_size));
     const auto answer = std::span{response}.first(last.length);
     return {answer.begin(), answer.end()};
   }
 
+  std::size_t packet_size = Dap::kPacketSize;
   RunningProbe probe;
   debug::Session session;
   Dap dap{session,
@@ -85,6 +86,15 @@ TEST_CASE("the probe introduces itself") {
   CHECK(bench.send({0x00, 0xFE}) == Bytes{0x00, 0x01, 0x04});
   CHECK(bench.send({0x00, 0xFF}) == Bytes{0x00, 0x02, 0x00, 0x02});
   CHECK(bench.send({0x00, 0x77}) == Bytes{0x00, 0x00});
+}
+
+TEST_CASE("the packet size is the room that the connection has for an answer") {
+  Bench bench;
+  bench.packet_size = 64;
+  CHECK(bench.send({0x00, 0xFF}) == Bytes{0x00, 0x02, 0x40, 0x00});
+  // The answer to a block of 16 words would take 68 bytes.
+  bench.send(kConnectSwd);
+  CHECK(bench.send({0x06, 0x00, 0x10, 0x00, 0x0F}) == Bytes{0x06, 0x00, 0x00, 0xFF});
 }
 
 TEST_CASE("connecting drives the target and disconnecting lets go") {
@@ -391,20 +401,22 @@ namespace {
 /// checks and the simulated hardware are the judges.
 class RandomPackets {
  public:
-  explicit RandomPackets(std::uint32_t seed) : random_{seed} {}
+  explicit RandomPackets(std::uint32_t seed, std::size_t packet_size)
+      : packet_size_{packet_size}, random_{seed} {}
 
   void send(int packets) {
     PlainTap other{5, 0x1234'5677};
     DebugPortTap arm;
     TapChain chain{arm, other};
     Bench bench{&chain};
+    bench.packet_size = packet_size_;
     for (int packet = 0; packet < packets; ++packet) {
       CAPTURE(packet);
       if (below(4) == 0) {
         bench.send(below(2) == 0 ? kConnectSwd : kConnectJtag);
       }
       const Bytes answer = bench.send(next());
-      REQUIRE(answer.size() <= Dap::kPacketSize);
+      REQUIRE(answer.size() <= packet_size_);
     }
   }
 
@@ -418,7 +430,7 @@ class RandomPackets {
 
   [[nodiscard]] Bytes next() {
     Bytes packet;
-    const std::size_t size = below(8) == 0 ? below(Dap::kPacketSize + 1) : below(24);
+    const std::size_t size = below(8) == 0 ? below(packet_size_ + 1) : below(24);
     for (std::size_t index = 0; index < size; ++index) {
       const bool command = index == 0 || below(4) == 0;
       packet.push_back(command ? kCommands.at(below(kCommands.size()))
@@ -427,16 +439,18 @@ class RandomPackets {
     return packet;
   }
 
+  std::size_t packet_size_;
   std::mt19937 random_;
 };
 
 }  // namespace
 
-// Several test cases, so that they can run at the same time.
-TEST_CASE("random packets break nothing: 1") { RandomPackets{1}.send(5'000); }
+// Several test cases, so that they can run at the same time: two with the packets of high-speed
+// USB and two with those of full-speed USB.
+TEST_CASE("random packets break nothing: 1") { RandomPackets{1, 512}.send(5'000); }
 
-TEST_CASE("random packets break nothing: 2") { RandomPackets{2}.send(5'000); }
+TEST_CASE("random packets break nothing: 2") { RandomPackets{2, 512}.send(5'000); }
 
-TEST_CASE("random packets break nothing: 3") { RandomPackets{3}.send(5'000); }
+TEST_CASE("random packets break nothing: 3") { RandomPackets{3, 64}.send(5'000); }
 
-TEST_CASE("random packets break nothing: 4") { RandomPackets{4}.send(5'000); }
+TEST_CASE("random packets break nothing: 4") { RandomPackets{4, 64}.send(5'000); }

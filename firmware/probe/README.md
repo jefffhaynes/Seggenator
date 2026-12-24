@@ -105,6 +105,8 @@ On purpose, and all in how it copes with trouble:
   tries the host allows.
 - A host may really send the four requests that `DAP_Info` promises before it reads an answer. The Rust version promises
   four too, but takes one at a time, so a host that sends more first stalls. `dseg-core` is such a host.
+- On a full-speed port, such as one behind an old hub, packets are 64 bytes and `DAP_Info` says so. The Rust version
+  still promises 512 there, and takes a request over 64 bytes for several.
 - nRESET is let go when USB is unplugged or reset, not only the debug lines.
 - An SPI that stops answering costs one access instead of hanging the probe.
 - `DAP_WriteABORT` over JTAG uses the debug port's ABORT instruction. The Rust version writes to address 0 of DPACC,

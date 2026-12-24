@@ -14,6 +14,11 @@ namespace dseg::usb {
 /// The CMSIS-DAP v2 interface: takes requests from the host, a few ahead of the one being
 /// answered, and sends the answers.
 ///
+/// A request or an answer is never larger than one packet of the bus: 512 bytes at high speed
+/// and 64 at full speed. USB marks the end of a transfer with a packet that is not full, and
+/// hosts leave that out after a request that fills its last packet. Such a request would stay
+/// unanswered if the probe were still waiting for more.
+///
 /// The USB stack reports events from `Device::poll`, never from an interrupt, so nothing here
 /// changes behind the caller's back.
 class DapInterface {
@@ -22,8 +27,10 @@ class DapInterface {
   /// answer has not left yet.
   [[nodiscard]] std::optional<std::span<const std::uint8_t>> request() const;
 
-  /// Where the answer to that request goes.
-  [[nodiscard]] std::span<std::uint8_t> answer_buffer() { return answer_; }
+  /// Where the answer to that request goes: as much room as the bus has in a packet.
+  [[nodiscard]] std::span<std::uint8_t> answer_buffer() {
+    return std::span{answer_}.first(packet_size_);
+  }
 
   /// Sends the first `length` bytes of the answer buffer, or nothing if `length` is 0, and drops
   /// the request.
@@ -53,7 +60,6 @@ class DapInterface {
 
   /// Lets the next request in if there is room for it.
   void listen();
-  [[nodiscard]] static bool send(std::span<std::uint8_t> data);
 
   std::array<Slot, kSlots> slots_{};
   /// The oldest waiting request, and how many wait.
@@ -63,10 +69,7 @@ class DapInterface {
 
   alignas(4) Packet answer_{};
   bool answering_ = false;
-  /// The answer filled its last packet, so an empty one has to follow for the host to see where
-  /// it ends.
-  bool needs_empty_packet_ = false;
-  std::uint16_t max_packet_size_ = 0;
+  std::size_t packet_size_ = 0;
 };
 
 }  // namespace dseg::usb

@@ -1,6 +1,6 @@
 #include "usb/dap_interface.hpp"
 
-#include <utility>
+#include <algorithm>
 
 #include "usb/stack.hpp"
 
@@ -19,15 +19,14 @@ void DapInterface::answer(std::size_t length) {
   --waiting_;
   listen();
   if (length > 0) {
-    // A full-size answer needs no end marker: the host never expects more than that.
-    needs_empty_packet_ = length < answer_.size() && length % max_packet_size_ == 0;
-    answering_ = send(std::span{answer_}.first(length));
+    // No empty packet has to follow a full one: the host doesn't expect more than that.
+    answering_ = Stack::transfer(Endpoint::DapAnswer, answer_buffer().first(length));
   }
 }
 
 bool DapInterface::opened(std::uint16_t max_packet_size) {
   reset();
-  max_packet_size_ = max_packet_size;
+  packet_size_ = std::min<std::size_t>(max_packet_size, answer_.size());
   listen();
   return listening_;
 }
@@ -41,31 +40,20 @@ void DapInterface::request_arrived(std::size_t length) {
   listen();
 }
 
-void DapInterface::answer_sent() {
-  answering_ = false;
-  if (needs_empty_packet_) {
-    needs_empty_packet_ = false;
-    answering_ = send({});
-  }
-}
+void DapInterface::answer_sent() { answering_ = false; }
 
 void DapInterface::reset() {
   first_ = 0;
   waiting_ = 0;
   listening_ = false;
   answering_ = false;
-  needs_empty_packet_ = false;
 }
 
 void DapInterface::listen() {
   if (!listening_ && waiting_ < kSlots) {
     Slot& slot = slots_[(first_ + waiting_) % kSlots];
-    listening_ = Stack::transfer(Endpoint::DapRequest, slot.packet);
+    listening_ = Stack::transfer(Endpoint::DapRequest, std::span{slot.packet}.first(packet_size_));
   }
-}
-
-bool DapInterface::send(std::span<std::uint8_t> data) {
-  return Stack::transfer(Endpoint::DapAnswer, data);
 }
 
 }  // namespace dseg::usb
