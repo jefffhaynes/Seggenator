@@ -6,6 +6,9 @@
 #                    firmware) and checks that the generated C header is committed up to date
 #   Firmware         rustfmt, clippy and a release build of probe-hs-boot, probe-hs and the
 #                    STM32N6 bench firmware; the probe-hs images are kept as the run's artifact
+#   Probe firmware   the C++ firmware in firmware/probe: its image, its tests on a simulated
+#                    probe, dseg-core driving it end to end, and its style; the image is kept
+#                    as an artifact
 #   App              the front end's generated API types, tests and production build
 #   pi-funprog       its build, and its end-to-end test against a simulated target
 #   All checks       passes only when every job above passed: the one check to require in
@@ -144,6 +147,67 @@ jobs:
           path: ${{ runner.temp }}/images/*
           if-no-files-found: error
 
+  probe:
+    name: Probe firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned to a commit; only main saves the cache (see the rust job).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: firmware/probe/tests/end-to-end -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache@v6
+        with:
+          path: firmware/probe/.compiler
+          key: riscv-gcc-${{ hashFiles('firmware/probe/cmake/compiler.cmake') }}
+      - name: Tools
+        working-directory: firmware/probe
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
+          pipx install clang-format=="$(sed -n 's/^clang-format==//p' lint-requirements.txt)"
+          pipx install clang-tidy=="$(sed -n 's/^clang-tidy==//p' lint-requirements.txt)"
+          cmake -P cmake/get-compiler.cmake
+      - name: Format
+        working-directory: firmware/probe
+        run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 clang-format --dry-run -Werror
+      # LINT runs clang-tidy on each of our files as it is compiled.
+      - name: Image
+        working-directory: firmware/probe
+        run: |
+          cmake --preset chip -DLINT=ON
+          cmake --build --preset chip | tee "$RUNNER_TEMP/build.txt"
+          {
+            echo "### probe-hs image, C++"
+            echo
+            echo '```'
+            grep -A 3 "Memory region" "$RUNNER_TEMP/build.txt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Unit tests
+        working-directory: firmware/probe
+        run: |
+          cmake --preset host -DLINT=ON
+          cmake --build --preset host
+          ctest --preset host
+      - name: End-to-end tests
+        working-directory: firmware/probe/tests/end-to-end
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: probe-firmware-cpp
+          path: |
+            firmware/probe/build/chip/probe-hs.bin
+            firmware/probe/build/chip/probe-hs.elf
+          if-no-files-found: error
+
   app:
     name: App
     runs-on: ubuntu-latest
@@ -186,7 +250,7 @@ jobs:
   all:
     name: All checks
     if: always()
-    needs: [fmt, rust, firmware, app, pi-funprog]
+    needs: [fmt, rust, firmware, probe, app, pi-funprog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

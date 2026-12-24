@@ -227,9 +227,7 @@ impl<P: Probe> SwdWire<P> {
     }
 
     fn clock_sampled(&mut self, cycles: &Cycles, sampling: Sampling) -> Vec<u8> {
-        if !self.probe_connected {
-            self.probe_connected = self.probe.connect(Wire::Swd).is_ok();
-        }
+        self.connect_probe();
         let mut sampled = vec![0u8; cycles.len().div_ceil(8)];
         for i in 0..cycles.len() {
             let host = cycles.get(i);
@@ -246,6 +244,20 @@ impl<P: Probe> SwdWire<P> {
             }
         }
         sampled
+    }
+
+    /// Clocks one cycle with the host driving `host` (or releasing SWDIO for `None`) and
+    /// returns the line's level before the rising edge. For hosts that are simulated down to
+    /// their pins, which see the line between the edges with [`driving`](Self::driving).
+    pub fn clock_cycle(&mut self, host: Option<bool>) -> bool {
+        self.connect_probe();
+        self.cycle(host)
+    }
+
+    fn connect_probe(&mut self) {
+        if !self.probe_connected {
+            self.probe_connected = self.probe.connect(Wire::Swd).is_ok();
+        }
     }
 
     /// One clock cycle with the host driving `host` (or releasing SWDIO for `None`).
@@ -276,7 +288,7 @@ impl<P: Probe> SwdWire<P> {
     }
 
     /// The level the target drives in the current cycle, if it drives.
-    fn driving(&self) -> Option<bool> {
+    pub fn driving(&self) -> Option<bool> {
         match self.state {
             State::Ack {
                 ack: Some(ack),

@@ -1,0 +1,137 @@
+/// A simulated probe-hs: the chip's registers and the board around them, down to the levels on
+/// the SWD cable.
+///
+/// The firmware's real drivers run on it. It is strict where the hardware would be: a register
+/// of a peripheral whose clock is off, an unknown register, two outputs fighting over a net, a
+/// receive buffer that overruns, or a watchdog that goes hungry all throw `Failure`.
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+
+#include "platform.hpp"
+#include "simulator/gpio_model.hpp"
+#include "simulator/spi_model.hpp"
+#include "simulator/swd_target.hpp"
+
+namespace dseg::simulator {
+
+class ProbeModel final : public platform::Machine {
+ public:
+  /// A probe that has just been powered up, with `target` on its cable, or nothing.
+  explicit ProbeModel(SwdTarget* target = nullptr) : target_{target} {}
+
+  // platform::Machine
+  std::uint32_t read(std::uint32_t address) override;
+  void write(std::uint32_t address, std::uint32_t value) override;
+  void spin(std::uint32_t iterations) override;
+  void set_interrupts_masked(bool masked) override;
+  [[noreturn]] void halt() override;
+
+  /// How long the target's data takes from the clock edge that calls for it to the probe's
+  /// input, in core clock cycles of 6.9 ns: through two translators and the target.
+  void set_round_trip(std::uint64_t cycles) { round_trip_ = cycles; }
+
+  /// What the reset status register says about the last start.
+  void set_reset_flags(std::uint32_t flags) { reset_flags_ = flags; }
+
+  /// The crystal does not start.
+  void break_crystal() { crystal_works_ = false; }
+
+  /// SPI1 stops answering.
+  void break_spi() { spi_.break_down(); }
+
+  /// Core clock cycles since power-up.
+  [[nodiscard]] std::uint64_t now() const { return now_; }
+
+  /// The longest time that interrupts were masked in one go.
+  [[nodiscard]] std::uint64_t longest_masked() const { return longest_masked_; }
+
+  /// The longest time that the watchdog went without food.
+  [[nodiscard]] std::uint64_t longest_unfed() const { return longest_unfed_; }
+
+  [[nodiscard]] bool watchdog_running() const { return fed_at_.has_value(); }
+
+  /// Rising edges on the target's SWCLK.
+  [[nodiscard]] std::uint64_t target_clocks() const { return target_clocks_; }
+
+  /// The level of an output or a pulled input, from the chip's side. Pins are named as on the
+  /// chip: port 0 is A.
+  [[nodiscard]] bool pin_level(unsigned port, unsigned pin) const;
+  [[nodiscard]] chip::PinMode pin_mode(unsigned port, unsigned pin) const;
+
+  /// Whether the probe drives any of the target's lines, power and reset included.
+  [[nodiscard]] bool drives_target() const;
+
+ private:
+  enum Port : unsigned { A, B, C, D };
+
+  /// Moves time along, and the SPI and the watchdog with it.
+  void advance(std::uint64_t cycles);
+  void feed_watchdog();
+
+  /// Throws if two outputs are on one net, or a sense pin is driven.
+  void check_nets() const;
+  /// Passes an edge of the probe's SWCLK on to the target.
+  void update_clock();
+  /// Passes a change of the target's nRESET on to it.
+  void update_reset();
+
+  [[nodiscard]] bool outputs(Port port, unsigned pin) const;
+  [[nodiscard]] bool clock_net() const;
+  /// The probe's side of the data line's translator.
+  [[nodiscard]] bool data_net() const;
+  /// The level the probe drives the target's SWDIO to, if it does.
+  [[nodiscard]] std::optional<bool> probe_drives_data() const;
+  [[nodiscard]] std::uint32_t input_levels(Port port) const;
+
+  [[nodiscard]] bool clocked(std::uint32_t bus_register, unsigned bit) const;
+  void require_clock(std::uint32_t bus_register, unsigned bit, const char* name) const;
+  [[nodiscard]] std::uint32_t read_clock_controller(std::uint32_t offset) const;
+  void write_clock_controller(std::uint32_t offset, std::uint32_t value);
+
+  static constexpr std::uint32_t kAccessCycles = 4;
+  static constexpr std::uint32_t kSpinCycles = 3;
+
+  SwdTarget* target_;
+  std::uint64_t now_ = 0;
+
+  std::array<GpioModel, 4> ports_;
+  SpiModel spi_;
+  /// The clock controller, one word per register.
+  std::array<std::uint32_t, 16> clock_controller_{};
+  std::uint32_t reset_flags_ = 0;
+  bool crystal_works_ = true;
+  bool cycle_counter_running_ = false;
+  /// Reads of the cycle counter since any other access: a program doing nothing but waiting.
+  std::uint32_t idle_polls_ = 0;
+
+  std::uint32_t power_control_ = 0;
+  std::map<std::uint32_t, std::uint32_t> backup_;
+
+  std::optional<std::uint64_t> fed_at_;
+  std::uint32_t watchdog_key_ = 0;
+  std::uint64_t longest_unfed_ = 0;
+
+  std::optional<std::uint64_t> masked_at_;
+  std::uint64_t longest_masked_ = 0;
+
+  /// Since when the output pin has worked against U5, through the resistor between them.
+  std::optional<std::uint64_t> fighting_since_;
+
+  bool target_reset_ = false;
+  bool target_clock_ = true;
+  std::uint64_t target_clocks_ = 0;
+  std::uint64_t round_trip_ = 3;
+  /// The target's level before its last change, which the probe still sees until the round trip
+  /// is over.
+  std::optional<bool> previous_data_;
+  std::uint64_t data_changes_at_ = 0;
+
+  bool reset_requested_ = false;
+};
+
+}  // namespace dseg::simulator

@@ -5,6 +5,9 @@
 | [`probe-hs`](probe-hs/) | Application firmware for [probe-hs](../hardware/probe-hs/) (WCH CH32V305GBU6): USB high-speed CMSIS-DAP v2, the native wire protocol, SWO, a virtual COM port and target power |
 | [`probe-hs-boot`](probe-hs-boot/) | Its USB DFU bootloader, so updates need no button and no debugger |
 
+Both are being rewritten in C++ in [`probe`](probe/). The Rust crates stay, and stay the ones to use, until that can do
+everything they do.
+
 Each crate is its own Cargo workspace, because it builds for the probe's RISC-V MCU
 (`riscv32imafc-unknown-none-elf`) rather than for the host. Frame encoding and decoding for the native protocol
 come from [`dseg-proto`](../crates/dseg-proto), which is `no_std` and allocation-free so that the probe and the

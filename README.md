@@ -199,8 +199,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 It also checks the firmware crates (`cargo fmt --check`, clippy and `cargo build --release`
 in each one's directory), the app (`npm run check:api`, `npm test` and `npm run build` in
-`app/`) and `make test` in `firmware/pi-funprog`. Each run keeps the probe-hs firmware images
-it built as an artifact.
+`app/`), `make test` in `firmware/pi-funprog`, and the C++ firmware's build, tests and style
+([`firmware/probe`](firmware/probe/README.md#build-and-test) has the commands). Each run keeps
+the probe-hs firmware images it built as artifacts.
 
 List USB devices, recognised debug probes first:
 

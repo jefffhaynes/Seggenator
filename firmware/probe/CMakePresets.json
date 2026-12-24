@@ -1,0 +1,37 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "chip",
+      "displayName": "Firmware image",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/chip",
+      "toolchainFile": "${sourceDir}/cmake/riscv-toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -g",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -g"
+      }
+    },
+    {
+      "name": "host",
+      "displayName": "Tests on this computer",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "chip", "configurePreset": "chip" },
+    { "name": "host", "configurePreset": "host" }
+  ],
+  "testPresets": [
+    {
+      "name": "host",
+      "configurePreset": "host",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 4 }
+    }
+  ]
+}
