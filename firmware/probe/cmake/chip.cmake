@@ -43,6 +43,7 @@ function(add_image target script)
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}>
             $<TARGET_FILE_DIR:${target}>/${target}.bin
     COMMAND ${CMAKE_COMMAND} -DIMAGE=$<TARGET_FILE_DIR:${target}>/${target}.bin
+            -DPROGRAM=$<TARGET_FILE:${target}> -DNM=${CMAKE_NM}
             -P ${PROJECT_SOURCE_DIR}/cmake/check-image.cmake
     VERBATIM
   )

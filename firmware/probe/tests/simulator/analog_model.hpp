@@ -39,6 +39,9 @@ class AnalogModel final : public RegisterBlock {
   /// The voltage on the target's supply line.
   [[nodiscard]] double supply_millivolts(std::uint64_t now);
 
+  /// The voltage of the chip's internal reference.
+  void set_reference(double millivolts) { reference_ = millivolts; }
+
   /// The converter stops answering.
   void break_down() { broken_ = true; }
 
@@ -68,6 +71,7 @@ class AnalogModel final : public RegisterBlock {
   std::optional<std::uint64_t> calibrating_until_;
   unsigned calibrations_ = 0;
   bool broken_ = false;
+  double reference_ = 1'200;
 
   bool powers_ = false;
   bool resets_ = false;

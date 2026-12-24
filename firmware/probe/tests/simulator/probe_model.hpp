@@ -120,6 +120,9 @@ class ProbeModel final : public platform::Machine {
   /// The ADC stops answering.
   void break_adc() { analog_.break_down(); }
 
+  /// The chip's voltage reference, which is 1,200 mV on a chip like any other.
+  void set_reference(double millivolts) { analog_.set_reference(millivolts); }
+
   /// Core clock cycles since power-up.
   [[nodiscard]] std::uint64_t now() const { return now_; }
 
@@ -138,6 +141,9 @@ class ProbeModel final : public platform::Machine {
   /// chip: port 0 is A.
   [[nodiscard]] bool pin_level(unsigned port, unsigned pin) const;
   [[nodiscard]] chip::PinMode pin_mode(unsigned port, unsigned pin) const;
+
+  /// How long the probe pulled the target's nRESET low the last time, in core clock cycles.
+  [[nodiscard]] std::uint64_t last_target_reset() const { return last_target_reset_; }
 
   /// Whether the probe pulls the target's nRESET low.
   [[nodiscard]] bool holds_target_reset() const { return target_reset_; }
@@ -237,6 +243,8 @@ class ProbeModel final : public platform::Machine {
   std::uint32_t checksum_ = 0xFFFF'FFFF;
   std::uint32_t reset_flags_ = 0;
   bool boot_button_held_ = false;
+  /// Since when the pull-up on the BOOT button's pin has been on.
+  std::optional<std::uint64_t> button_pulled_since_;
   bool cycle_counter_running_ = false;
   /// Reads of the cycle counter or the flash status since any other access: a program doing nothing
   /// but waiting.
@@ -252,6 +260,8 @@ class ProbeModel final : public platform::Machine {
   std::optional<std::uint64_t> fighting_since_;
 
   bool target_reset_ = false;
+  std::uint64_t target_reset_at_ = 0;
+  std::uint64_t last_target_reset_ = 0;
   bool target_clock_ = true;
   std::uint64_t target_clocks_ = 0;
   std::chrono::nanoseconds round_trip_{20};

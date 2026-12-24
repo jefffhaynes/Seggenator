@@ -69,11 +69,29 @@ TEST_CASE("the probe powers a target that has no supply") {
 }
 
 TEST_CASE("the probe leaves a target alone that has a supply") {
-  Bench bench;
-  bench.probe.model.set_target_supply(1'800);
-  Bench::run(50ms);
-  CHECK_FALSE(bench.supply.switch_on());
-  CHECK_FALSE(bench.probe.model.drives_target());
+  for (const double millivolts : {400.0, 1'200.0, 1'800.0, 5'000.0}) {
+    CAPTURE(millivolts);
+    Bench bench;
+    bench.probe.model.set_target_supply(millivolts);
+    Bench::run(50ms);
+    CHECK_FALSE(bench.supply.switch_on());
+    CHECK_FALSE(bench.probe.model.drives_target());
+  }
+}
+
+TEST_CASE("the limits hold for every chip whose reference is as good as the datasheet says") {
+  for (const double reference : {1'170.0, 1'230.0}) {
+    CAPTURE(reference);
+    Bench bench;
+    bench.probe.model.set_reference(reference);
+    CHECK(bench.supply.switch_on());
+    Bench::run(1s);
+    CHECK(bench.supply.is_on());
+    // A supply that would take the probe's own chip above its highest voltage, 3.6 V.
+    bench.probe.model.set_target_supply(3'700);
+    Bench::run(60ms);
+    CHECK_FALSE(bench.supply.is_on());
+  }
 }
 
 TEST_CASE("the power goes off at once when it meets a supply that has just come up") {

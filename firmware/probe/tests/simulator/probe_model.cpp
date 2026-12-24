@@ -206,6 +206,11 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
     const auto port = static_cast<Port>((block - kFirstPort) / 0x400);
     require_clock(Bus::Apb2, 2 + port, "GPIO port");
     ports_.at(port).write(offset, value);
+    if (ports_[C].mode(3) != PinMode::PullUp) {
+      button_pulled_since_.reset();
+    } else if (!button_pulled_since_) {
+      button_pulled_since_ = now_;
+    }
     check_nets();
     if (!outputs(A, 7) || (outputs(B, 11) && ports_[B].latch(11))) {
       fighting_since_.reset();
@@ -572,6 +577,11 @@ void ProbeModel::update_reset() {
     return;
   }
   target_reset_ = asserted;
+  if (asserted) {
+    target_reset_at_ = now_;
+  } else {
+    last_target_reset_ = now_ - target_reset_at_;
+  }
   if (target_ != nullptr) {
     target_->reset_changed(asserted);
     update_target_lines();
@@ -593,8 +603,11 @@ bool ProbeModel::pin_level(unsigned port, unsigned pin) const {
   if (port == A && (pin == 6 || pin == 7)) {
     return data_net();
   }
-  if (port == C && pin == 3 && boot_button_held_) {
-    return false;
+  if (port == C && pin == 3) {
+    // The pull-up takes a few microseconds to charge the wiring.
+    constexpr double kCharging = 5e-6;
+    return !boot_button_held_ && button_pulled_since_ &&
+           static_cast<double>(now_ - *button_pulled_since_) > clocks_.cycles(kCharging);
   }
   if (port == B && pin == 14) {
     return jtag_out_net();

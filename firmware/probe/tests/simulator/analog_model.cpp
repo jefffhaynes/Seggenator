@@ -30,7 +30,6 @@ constexpr std::uint32_t kExpectedMode = kEnable | (0b111U << 17) | (1U << 20);
 
 constexpr double kFullScale = 4'095;
 constexpr std::uint32_t kReferenceChannel = 17;
-constexpr double kReferenceMillivolts = 1'200;
 /// The chip's own supply, which is a little off, as a regulator's output is.
 constexpr double kChipMillivolts = 3'340;
 /// What every reading is off by until the program corrects it.
@@ -214,7 +213,7 @@ std::uint32_t AnalogModel::convert(std::uint32_t channel) const {
       case 12:
         return filtered_reset_ / 2;
       case kReferenceChannel:
-        return kReferenceMillivolts;
+        return reference_;
       default:
         throw Failure{std::format("the ADC was asked for channel {}", channel)};
     }

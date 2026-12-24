@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "board/identity.hpp"
 #include "chip/watchdog.hpp"
 #include "simulator/running_probe.hpp"
 #include "simulator/tap_chain.hpp"
@@ -89,6 +90,7 @@ TEST_CASE("the probe introduces itself") {
   CHECK(bench.send({0x00, 0x02}) == Packet::text_answer("probe-hs CMSIS-DAP"));
   CHECK(bench.send({0x00, 0x03}) == Packet::text_answer("0123456789ABCDEF01234567"));
   CHECK(bench.send({0x00, 0x04}) == Packet::text_answer("2.1.1"));
+  CHECK(bench.send({0x00, 0x09}) == Packet::text_answer(board::Identity::kVersion));
   CHECK(bench.send({0x00, 0xF0}) == Bytes{0x00, 0x01, 0x57});
   CHECK(bench.send({0x00, 0xFD}) == Bytes{0x00, 0x04, 0x00, 0x10, 0x00, 0x00});
   CHECK(bench.send({0x00, 0xFE}) == Bytes{0x00, 0x01, 0x04});
@@ -242,6 +244,15 @@ TEST_CASE("the end of a session lets go of the target's reset, and its start doe
   }
 }
 
+TEST_CASE("the host can have the target reset") {
+  Bench bench;
+  CHECK(bench.send({0x0A}) == Bytes{0x0A, 0x00, 0x00});
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
+  constexpr std::uint64_t kMillisecond = chip::ClockTree::kHclkHz / 1'000;
+  CHECK(bench.probe.model.last_target_reset() >= 20 * kMillisecond);
+  CHECK(bench.probe.model.last_target_reset() < 22 * kMillisecond);
+}
+
 TEST_CASE("the target's power goes off in the middle of a command") {
   Bench bench;
   REQUIRE(bench.send({0x80, 0x01})[1] == 0x00);
@@ -314,6 +325,21 @@ TEST_CASE("a read over JTAG can wait for a value") {
   bench.send({0x04, 0x00, 0x00, 0x00, 0x08, 0x00});
   CHECK(bench.send({0x05, 0x00, 0x02, 0x20, 0x0F, 0, 0, 0, 0x1F, 3, 0, 0, 0}) ==
         Bytes{0x05, 0x02, 0x01});
+}
+
+TEST_CASE("a target that is busy for good costs half a second, however patient the host is") {
+  DebugPortTap arm;
+  arm.wait_for(~0U);
+  TapChain chain{arm};
+  Bench bench{&chain};
+  bench.send(kConnectJtag);
+  bench.send(kResetTaps);
+  bench.send({0x04, 0x00, 0xFF, 0xFF, 0xFF, 0xFF});
+  const auto start = bench.probe.model.now();
+  CHECK(bench.send({0x05, 0x00, 0x01, 0x02}) == Bytes{0x05, 0x00, 0x02});
+  const auto milliseconds = (bench.probe.model.now() - start) / (chip::ClockTree::kHclkHz / 1'000);
+  CHECK(milliseconds >= 500);
+  CHECK(milliseconds < 520);
 }
 
 TEST_CASE("a device that the chain does not have is refused before anything moves") {

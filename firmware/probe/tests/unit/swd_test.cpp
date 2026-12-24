@@ -276,6 +276,20 @@ TEST_CASE("data that arrives late needs the late sampling point") {
   CHECK(read(31ns, std::nullopt));
 }
 
+TEST_CASE("a slow target may use up nearly the whole clock") {
+  // Most bits are read by the SPI, and some one by one.
+  for (const bool wait : {false, true}) {
+    ScriptedTarget target{std::string("........") + "." + (wait ? "010" : "100") +
+                          Script::word(0x0BB1'1477) + "."};
+    RunningProbe probe{&target};
+    probe.model.set_round_trip(1'500ns);
+    const SwdOptions options;
+    Swd swd{options, 562'500};
+    const auto answer = swd.access(kReadIdcode, 0);
+    CHECK(answer.ack == (wait ? Ack::Wait : Ack::Ok));
+  }
+}
+
 TEST_CASE("only the fastest clock samples late") {
   ScriptedTarget target{
       "........"
