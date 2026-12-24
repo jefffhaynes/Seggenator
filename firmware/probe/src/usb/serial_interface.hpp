@@ -7,6 +7,7 @@
 #include <span>
 
 #include "board/serial_port.hpp"
+#include "core/packet.hpp"
 #include "usb/stream_sender.hpp"
 
 namespace dseg::usb {
@@ -72,7 +73,7 @@ class SerialInterface {
   std::uint16_t max_packet_size_ = 0;
   std::size_t received_length_ = 0;
   /// The USB controller writes here by itself, and needs the alignment.
-  alignas(4) std::array<std::uint8_t, 512> received_{};
+  alignas(4) std::array<std::uint8_t, core::kLargestPacket> received_{};
   /// Enough for 1.8 Mbit/s while a debugger sends the longest requests at the default clock.
   alignas(4) std::array<std::uint8_t, 2'048> outgoing_{};
   StreamSender sender_{Endpoint::SerialToHost, outgoing_};

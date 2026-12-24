@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "core/packet.hpp"
 #include "usb/stack.hpp"
 
 namespace dseg::usb {
@@ -80,7 +81,8 @@ void NativeInterface::listen() {
   }
   // The end of a frame that is too long lands on top of what came before it. The header stays, so
   // that the refusal can name the request.
-  static_assert(kMaxFrame % 512 == 0, "full packets have to fill the buffer without a gap");
+  static_assert(kMaxFrame % core::kLargestPacket == 0,
+                "full packets have to fill the buffer without a gap");
   const std::size_t offset = std::min(arrived_, kMaxFrame - max_packet_size_);
   listening_ =
       Stack::transfer(Endpoint::NativeRequest, std::span{frame_}.subspan(offset, max_packet_size_));

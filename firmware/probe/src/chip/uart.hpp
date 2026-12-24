@@ -97,15 +97,44 @@ class Uart {
     std::uint32_t clear_to_send_changed : 1;
     std::uint32_t reserved_10 : 22;
   };
+  struct Control {
+    std::uint32_t send_break : 1;
+    std::uint32_t mute : 1;
+    std::uint32_t receive : 1;
+    std::uint32_t send : 1;
+    std::uint32_t interrupts : 5;
+    std::uint32_t odd_parity : 1;
+    std::uint32_t parity : 1;
+    std::uint32_t wake_by_address : 1;
+    std::uint32_t nine_bits : 1;
+    std::uint32_t enable : 1;
+    std::uint32_t reserved_14 : 18;
+  };
+  struct Control2 {
+    std::uint32_t other_modes : 12;
+    /// 0 for one stop bit, 2 for two.
+    std::uint32_t stop_bits : 2;
+    std::uint32_t local_network : 1;
+    std::uint32_t reserved_15 : 17;
+  };
+  struct Control3 {
+    std::uint32_t error_interrupt : 1;
+    std::uint32_t other_modes : 5;
+    std::uint32_t receive_by_dma : 1;
+    std::uint32_t send_by_dma : 1;
+    std::uint32_t request_to_send : 1;
+    std::uint32_t clear_to_send : 1;
+    std::uint32_t reserved_10 : 22;
+  };
 
   std::uint32_t clock_hz_;
   Peripheral peripheral_;
   Register<Status> status_;
   std::uint32_t data_address_;
   RawRegister rate_;
-  RawRegister control_;
-  RawRegister control2_;
-  RawRegister control3_;
+  Register<Control> control_;
+  Register<Control2> control2_;
+  Register<Control3> control3_;
 };
 
 /// On APB2, so up to 4.5 Mbit/s. Receives trace data.

@@ -1,5 +1,7 @@
 #include "chip/time.hpp"
 
+#include "chip/watchdog.hpp"
+
 namespace dseg::chip {
 namespace {
 
@@ -18,8 +20,8 @@ constexpr Register<Control> kControl{0xE000'F000};
 
 }  // namespace
 
-template <std::uint32_t kHz>
-void CoreClock<kHz>::start() {
+template <std::uint32_t kTicksPerSecond>
+void CoreClock<kTicksPerSecond>::start() {
   kControl.write({
       .enable = 1,
       .interrupt_enable = 0,
@@ -32,11 +34,18 @@ void CoreClock<kHz>::start() {
   });
 }
 
-template <std::uint32_t kHz>
-void CoreClock<kHz>::wait(duration time) {
-  const DeadlineOn<CoreClock> deadline{time};
-  while (!deadline.expired()) {
+template <std::uint32_t kTicksPerSecond>
+void CoreClock<kTicksPerSecond>::wait(std::chrono::microseconds time) {
+  using SliceDeadline = DeadlineOn<CoreClock>;
+  constexpr std::chrono::microseconds kSlice = Watchdog::kLongestSilence / 10;
+  constexpr typename SliceDeadline::Limit kLongest{kSlice};
+  for (; time > std::chrono::microseconds::zero(); time -= kSlice) {
+    Watchdog::feed();
+    const SliceDeadline deadline{kLongest.or_less(time)};
+    while (!deadline.expired()) {
+    }
   }
+  Watchdog::feed();
 }
 
 template class CoreClock<ClockTree::kHclkHz>;

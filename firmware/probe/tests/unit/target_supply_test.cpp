@@ -19,7 +19,7 @@ namespace {
 class Bench {
  public:
   /// Lets `time` pass in a firmware that never gets round to looking at the supply.
-  static void run(std::chrono::milliseconds time) { chip::Watchdog::wait(time); }
+  static void run(std::chrono::milliseconds time) { chip::CycleClock::wait(time); }
 
   RunningProbe probe;
   TargetSupply supply;

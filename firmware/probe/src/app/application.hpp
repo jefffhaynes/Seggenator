@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "board/board.hpp"
 #include "board/serial_port.hpp"
 #include "board/target_supply.hpp"
 #include "chip/fault_log.hpp"
@@ -43,6 +44,7 @@ class Application {
   chip::UniqueId unique_id_;
   board::TargetSupply target_supply_;
   board::SerialPort serial_port_;
+  board::StatusLed status_led_;
   debug::Cable cable_;
   debug::Session dap_session_{cable_};
   debug::Session native_session_{cable_};

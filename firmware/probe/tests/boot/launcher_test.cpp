@@ -147,7 +147,8 @@ TEST_CASE("failures do not add up once the application has proved itself") {
   for (unsigned failure = 0; failure < 10; ++failure) {
     CHECK_FALSE(probe.reset_and_start(ResetKind::Software).has_value());
     static_cast<void>(chip::FaultLog::take());
-    chip::FailedStarts::clear();
+    chip::BackupMemory memory;
+    chip::FailedStarts::clear(memory);
   }
 }
 

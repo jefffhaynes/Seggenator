@@ -29,6 +29,7 @@
 #include "debug/pin_set.hpp"
 #include "debug/transfer.hpp"
 #include "debug/wire_clock.hpp"
+#include "debug/wire_spi.hpp"
 
 namespace dseg::debug {
 
@@ -39,7 +40,7 @@ class Jtag {
   static constexpr WireClock::Source kSource{chip::ClockTree::kPclk1Hz};
 
   Jtag(const JtagChain& chain, std::uint8_t idle_cycles, std::uint32_t hz);
-  ~Jtag();
+  ~Jtag() = default;
   Jtag(const Jtag&) = delete;
   Jtag& operator=(const Jtag&) = delete;
 
@@ -71,9 +72,8 @@ class Jtag {
   /// The lines that `set_pins` can set: all of them but nRESET and the target's TDO.
   static constexpr PinSet kPins{PinSet::kClock | PinSet::kData | PinSet::kJtagDataOut |
                                 PinSet::kJtagReset};
-  /// Puts the lines in `chosen` at the levels in `levels`, until the next clocks move them. A
-  /// session has to be running.
-  static void set_pins(PinSet levels, PinSet chosen);
+  /// Puts the lines in `chosen` at the levels in `levels`, until the next clocks move them.
+  void set_pins(PinSet levels, PinSet chosen);
 
   /// Clocks the first `count` bits of `levels` out on TMS, lowest first, with TDI high.
   void send(std::span<const std::uint8_t> levels, std::size_t count);
@@ -92,10 +92,10 @@ class Jtag {
   [[nodiscard]] bool spi_ready() const;
   /// As much of `clock_word` as the SPI can do: `bytes` whole bytes, at least one.
   [[nodiscard]] std::uint32_t clock_bytes(std::uint32_t tdi, unsigned bytes);
-  [[nodiscard]] bool clock_bit(bool tms, bool tdi) const;
+  [[nodiscard]] bool clock_bit(bool tms, bool tdi);
 
   /// Clocks up to 32 levels of TMS with TDI high: moves between TAP states.
-  void move(std::uint32_t tms, unsigned count) const;
+  void move(std::uint32_t tms, unsigned count);
   /// Shifts up to 64 bits, lowest first, in Shift-IR or Shift-DR. With `last`, TMS goes high on
   /// the final bit, which leaves that state.
   std::uint64_t shift(std::uint64_t bits, unsigned count, bool last);
@@ -107,19 +107,13 @@ class Jtag {
   /// The instruction that gives access to the register `request` is about.
   [[nodiscard]] static std::uint8_t instruction_for(Request request);
 
-  void start_spi() const;
-  /// Gets SPI2 back to idle if it has failed since the last call. Returns whether it had. The
-  /// TAPs are then in the middle of some scan, and the host has to reset them.
-  [[nodiscard]] bool recover();
-
   board::TargetDrive drive_;
   JtagChain chain_;
   std::uint8_t idle_cycles_;
-  WireClock clock_;
+  /// After a failure, the TAPs are in the middle of some scan, and the host has to reset them.
+  WireSpi spi_;
   /// The instruction in the selected device, if it is known.
   std::optional<std::uint8_t> instruction_;
-  /// The SPI has stopped answering. The rest of the scan is skipped.
-  bool spi_failed_ = false;
 };
 
 }  // namespace dseg::debug

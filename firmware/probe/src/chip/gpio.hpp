@@ -5,9 +5,8 @@
 
 #pragma once
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "chip/register.hpp"
 
@@ -22,48 +21,6 @@ enum class PinMode : std::uint8_t {
   Alternate,  ///< Push-pull, driven by a peripheral, 50 MHz edge rate.
 };
 
-/// The modes of eight neighbouring pins, which one register holds: pins 0 to 7 or 8 to 15 of a
-/// port. A pull's direction is not part of it: the pin's output latch selects up or down.
-class PinBank {
- public:
-  explicit constexpr PinBank(const std::array<PinMode, 8>& modes) {
-    for (std::size_t pin = 0; pin < modes.size(); ++pin) {
-      word_ |= field(modes[pin]) << (4 * pin);
-    }
-  }
-
-  /// This bank with one pin changed.
-  [[nodiscard]] constexpr PinBank with(std::size_t pin, PinMode mode) const {
-    PinBank changed{*this};
-    changed.word_ &= ~(0xFU << (4 * pin));
-    changed.word_ |= field(mode) << (4 * pin);
-    return changed;
-  }
-
-  [[nodiscard]] constexpr std::uint32_t word() const { return word_; }
-
-  /// A pin's 4-bit field in its configuration register.
-  [[nodiscard]] static constexpr std::uint32_t field(PinMode mode) {
-    switch (mode) {
-      case PinMode::Analog:
-        return 0x0;
-      case PinMode::Floating:
-        return 0x4;
-      case PinMode::PullUp:
-      case PinMode::PullDown:
-        return 0x8;
-      case PinMode::Output:
-        return 0x3;
-      case PinMode::Alternate:
-        return 0xB;
-    }
-    return 0x0;
-  }
-
- private:
-  std::uint32_t word_ = 0;
-};
-
 class Port {
  public:
   explicit constexpr Port(std::uint32_t base)
@@ -74,12 +31,12 @@ class Port {
         set_{base + 0x10},
         clear_{base + 0x14} {}
 
-  /// Configures pins 0 to 7 at once.
-  [[gnu::always_inline]] void configure_low(PinBank bank) const { low_.write(bank.word()); }
-  /// Configures pins 8 to 15 at once.
-  [[gnu::always_inline]] void configure_high(PinBank bank) const { high_.write(bank.word()); }
   /// Configures one pin and leaves the others alone.
   void configure(std::uint8_t pin, PinMode mode) const;
+  /// Holds the modes of `pin` and seven neighbours: see `PinBank`.
+  [[nodiscard]] constexpr RawRegister mode_register(std::uint8_t pin) const {
+    return pin < 8 ? low_ : high_;
+  }
 
   [[gnu::always_inline]] void set(std::uint32_t pins) const { set_.write(pins); }
   [[gnu::always_inline]] void clear(std::uint32_t pins) const { clear_.write(pins); }
@@ -125,9 +82,61 @@ class Pin {
   }
 
  private:
+  friend class PinBank;
+
   Port port_;
   std::uint8_t number_;
   std::uint32_t mask_;
+};
+
+/// The modes of eight neighbouring pins of a port, 0 to 7 or 8 to 15. One register holds them, so
+/// one write sets them all. A pull's direction is not part of it: the pin's output latch selects up
+/// or down.
+class PinBank {
+ public:
+  /// The bank that `pin` is in, with every pin analog.
+  [[nodiscard]] static consteval PinBank around(Pin pin) {
+    return PinBank{pin.port_.mode_register(pin.number_)};
+  }
+
+  /// This bank with one pin changed. Does not compile if the pin is in another one.
+  [[nodiscard]] consteval PinBank with(Pin pin, PinMode mode) const {
+    if (pin.port_.mode_register(pin.number_) != register_) {
+      std::unreachable();
+    }
+    const unsigned shift = 4U * (pin.number_ % 8U);
+    PinBank changed{*this};
+    changed.word_ &= ~(0xFU << shift);
+    changed.word_ |= field(mode) << shift;
+    return changed;
+  }
+
+  /// Gives the pins these modes.
+  [[gnu::always_inline]] void apply() const { register_.write(word_); }
+
+  /// A pin's 4 bits in the register. The lowest pin has the lowest ones.
+  [[nodiscard]] static constexpr std::uint32_t field(PinMode mode) {
+    switch (mode) {
+      case PinMode::Analog:
+        return 0x0;
+      case PinMode::Floating:
+        return 0x4;
+      case PinMode::PullUp:
+      case PinMode::PullDown:
+        return 0x8;
+      case PinMode::Output:
+        return 0x3;
+      case PinMode::Alternate:
+        return 0xB;
+    }
+    return 0x0;
+  }
+
+ private:
+  explicit constexpr PinBank(RawRegister modes) : register_{modes} {}
+
+  RawRegister register_;
+  std::uint32_t word_ = 0;
 };
 
 }  // namespace dseg::chip

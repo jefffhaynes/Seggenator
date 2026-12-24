@@ -10,20 +10,21 @@ using chip::PinBank;
 using chip::PinMode;
 using simulator::RunningProbe;
 
-TEST_CASE("a bank's word holds pin 0 in its lowest digit") {
-  constexpr PinBank kBank{{
-      PinMode::Analog,
-      PinMode::Floating,
-      PinMode::PullUp,
-      PinMode::PullDown,
-      PinMode::Output,
-      PinMode::Alternate,
-      PinMode::Analog,
-      PinMode::Analog,
-  }};
-  CHECK(kBank.word() == 0x00B3'8840);
-  CHECK(kBank.with(7, PinMode::Output).word() == 0x30B3'8840);
-  CHECK(kBank.with(5, PinMode::Analog).word() == 0x0003'8840);
+TEST_CASE("a bank changes the pins it names, and makes the others of its eight analog") {
+  const RunningProbe probe;
+  constexpr PinBank kBank = PinBank::around(board::kTargetEnable)
+                                .with(board::kDataOut, PinMode::Alternate)
+                                .with(board::kTargetPower, PinMode::Output)
+                                .with(board::kJtagClock, PinMode::PullUp)
+                                .with(board::kJtagDataOut, PinMode::PullUp)
+                                .with(board::kJtagDataOut, PinMode::Floating);
+  // Each pin has a digit, and the lowest one that of pin 8, which has no name.
+  constexpr std::uint32_t kPortBHigh = 0x4001'0C04;
+  constexpr std::uint32_t kPortBLow = 0x4001'0C00;
+  const std::uint32_t low = platform::Bus::read(kPortBLow);
+  kBank.apply();
+  CHECK(platform::Bus::read(kPortBHigh) == 0x4083'B000);
+  CHECK(platform::Bus::read(kPortBLow) == low);
 }
 
 TEST_CASE("the board starts without touching the target") {

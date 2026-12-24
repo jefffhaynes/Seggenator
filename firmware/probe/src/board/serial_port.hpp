@@ -7,6 +7,7 @@
 
 #include "chip/receive_ring.hpp"
 #include "chip/uart.hpp"
+#include "core/packet.hpp"
 
 namespace dseg::board {
 
@@ -16,8 +17,8 @@ namespace dseg::board {
 /// probe drives the target's debug lines and does not use JTAG.
 class SerialPort {
  public:
-  /// The most bytes that `send` takes at once.
-  static constexpr std::size_t kLongestSend = 512;
+  /// The most bytes that `send` takes at once: a packet from the host.
+  static constexpr std::size_t kLongestSend = core::kLargestPacket;
 
   /// How the bytes go over the line, always with 8 data bits.
   struct Format {
@@ -39,10 +40,10 @@ class SerialPort {
 
   /// Changes the format, with the rate closest to the one asked for. Garbles a byte on its way, so
   /// wait until nothing is being sent.
-  static void set_format(const Format& format);
+  void set_format(const Format& format);
 
   /// Whether bytes from the last `send` are still leaving.
-  [[nodiscard]] static bool sending();
+  [[nodiscard]] bool sending() const;
 
   /// Sends a copy of `data`. Only allowed while a `TargetDrive` lives, JTAG is not in use and
   /// nothing is being sent.

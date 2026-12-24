@@ -55,6 +55,7 @@ add_library(firmware STATIC
   src/debug/swd.cpp
   src/debug/trace.cpp
   src/debug/trace_commands.cpp
+  src/debug/wire_spi.cpp
   src/usb/dap_interface.cpp
   src/usb/descriptors.cpp
   src/usb/device.cpp

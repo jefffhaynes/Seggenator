@@ -257,7 +257,6 @@ TEST_CASE("the serial port's rate changes only between texts") {
 }
 
 TEST_CASE("a text goes out at the rate that was set when the host sent it") {
-  using board::SerialPort;
   Bench bench;
   bench.dap(kConnectSwd);
   // This takes 43 ms to leave, so the probe has all of what follows before it can do any of it.
@@ -275,17 +274,17 @@ TEST_CASE("a text goes out at the rate that was set when the host sent it") {
   bench.host.send(Endpoint::SerialFromHost, Bytes{'3'});
   bench.run(1ms);
   REQUIRE(bench.host.unsent(Endpoint::SerialFromHost) == 1);
-  REQUIRE(SerialPort::sending());
+  REQUIRE(bench.probe.model.serial_is_leaving());
 
   // The main loop waits meanwhile, so that the next text can't follow before this one is checked.
-  const auto finish_sending = [] {
-    while (SerialPort::sending()) {
-      chip::Watchdog::wait(10us);
+  const auto finish_sending = [&] {
+    while (bench.probe.model.serial_is_leaving()) {
+      chip::CycleClock::wait(10us);
     }
   };
   finish_sending();
   CHECK(bench.probe.model.take_serial(115'200) == first);
-  bench.run_until([] { return SerialPort::sending(); });
+  bench.run_until([&] { return bench.probe.model.serial_is_leaving(); });
   finish_sending();
   CHECK(bench.probe.model.take_serial(9'600) == Bytes{'2'});
   bench.run(1ms);
@@ -300,7 +299,7 @@ TEST_CASE("a rate that was set for the next text outlives a reset of the bus") {
   bench.run_until([&] { return bench.host.unsent(Endpoint::SerialFromHost) == 0; });
   bench.host.set_serial_rate(9'600);
   bench.run(1ms);
-  REQUIRE(board::SerialPort::sending());
+  REQUIRE(bench.probe.model.serial_is_leaving());
   bench.host.reset();
   bench.run_until([&] { return !bench.host.configured(); });
   bench.run_until([&] { return bench.host.configured(); });
@@ -601,7 +600,7 @@ TEST_CASE("text for the target survives its endpoint's fresh start") {
   bench.host.send(Endpoint::SerialFromHost, Bytes{'1', '2', '3', '4'});
   bench.host.send(Endpoint::SerialFromHost, Bytes{'5'});
   bench.run_until([&] { return bench.host.unsent(Endpoint::SerialFromHost) == 0; });
-  REQUIRE(board::SerialPort::sending());
+  REQUIRE(bench.probe.model.serial_is_leaving());
   bench.host.clear_halt(Endpoint::SerialFromHost);
   bench.host.send(Endpoint::SerialFromHost, Bytes{'6'});
   bench.run(3ms);
@@ -633,22 +632,24 @@ TEST_CASE("the host learns the target's voltages") {
 
 TEST_CASE("an application that stays up for ten seconds has not failed to start") {
   Bench bench;
-  chip::BackupMemory::open();
-  chip::FailedStarts::clear();
-  REQUIRE(chip::FailedStarts::add() == 1);
+  const auto fail = [] {
+    chip::BackupMemory memory;
+    return chip::FailedStarts::add(memory);
+  };
+  REQUIRE(fail() == 1);
   // Long waits, because passes of the loop take the simulator much longer.
   for (int second = 1; second < 10; ++second) {
-    chip::Watchdog::wait(1s);
+    chip::CycleClock::wait(1s);
     bench.application.step();
   }
-  CHECK(chip::FailedStarts::add() == 2);
-  chip::Watchdog::wait(1s);
+  CHECK(fail() == 2);
+  chip::CycleClock::wait(1s);
   bench.application.step();
-  CHECK(chip::FailedStarts::add() == 1);
+  CHECK(fail() == 1);
   // It counts from the start only, so a failure after that stays counted.
-  chip::Watchdog::wait(11s);
+  chip::CycleClock::wait(11s);
   bench.application.step();
-  CHECK(chip::FailedStarts::add() == 2);
+  CHECK(fail() == 2);
 }
 
 TEST_CASE("the bootloader starts after the answer to the request for it") {

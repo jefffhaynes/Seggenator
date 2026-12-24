@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "board/board.hpp"
 #include "boot/device.hpp"
 #include "boot/launcher.hpp"
 #include "boot/updater.hpp"
@@ -26,6 +27,7 @@ class Bootloader {
 
  private:
   chip::UniqueId unique_id_;
+  board::StatusLed status_led_;
   Updater updater_;
   Device device_;
   std::optional<chip::UpdateDeadline> restart_;

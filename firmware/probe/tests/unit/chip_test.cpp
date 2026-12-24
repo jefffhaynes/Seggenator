@@ -1,4 +1,5 @@
 #include <chrono>
+#include <utility>
 
 #include "chip/clock_tree.hpp"
 #include "chip/fault_log.hpp"
@@ -77,22 +78,48 @@ TEST_CASE("a wait lasts as long as it says") {
   CHECK(cycles < 14'400 + 2'000);
 }
 
+namespace {
+
+class Silence {
+ public:
+  /// Lets `time` go by without feeding the watchdog.
+  static void keep(chip::Deadline::Limit time) {
+    const chip::Deadline deadline{time};
+    while (!deadline.expired()) {
+    }
+  }
+};
+
+}  // namespace
+
 TEST_CASE("the watchdog is patient for as long as the firmware counts on, and not much longer") {
   // Its oscillator may be half as fast again as usual, and the simulated one is.
   SUBCASE("patient") {
     const RunningProbe probe;
-    CHECK_NOTHROW(chip::CycleClock::wait(chip::Watchdog::kLongestSilence));
+    CHECK_NOTHROW(Silence::keep(chip::Watchdog::kLongestSilence));
   }
   SUBCASE("not longer") {
     const RunningProbe probe;
-    CHECK_THROWS_AS(chip::CycleClock::wait(1500ms), Failure);
+    CHECK_THROWS_AS(Silence::keep(1500ms), Failure);
   }
 }
 
-TEST_CASE("a long wait through the watchdog keeps it fed") {
+TEST_CASE("a deadline whose length the program works out is never later than its limit") {
+  const RunningProbe probe;
+  constexpr chip::Deadline::Limit kLimit{100us};
+  for (const auto& [time, expected] : {std::pair{40us, 5'760U}, {200us, 14'400U}, {1h, 14'400U}}) {
+    CAPTURE(time.count());
+    const auto start = probe.model.now();
+    Silence::keep(kLimit.or_less(time));
+    CHECK(probe.model.now() - start >= expected);
+    CHECK(probe.model.now() - start < expected + 1'000);
+  }
+}
+
+TEST_CASE("a long wait keeps the watchdog fed") {
   const RunningProbe probe;
   const auto start = probe.model.now();
-  chip::Watchdog::wait(3s);
+  chip::CycleClock::wait(3s);
   CHECK(probe.model.now() - start >= 3 * std::uint64_t{chip::ClockTree::kHclkHz});
 }
 
@@ -130,6 +157,6 @@ TEST_CASE("the cause of a reset is told apart from the pin flag that every reset
 TEST_CASE("a restart into the bootloader leaves its request and disturbs no fault") {
   const RunningProbe probe;
   CHECK_THROWS_AS(chip::Handoff::enter_bootloader(), ChipReset);
-  CHECK(chip::BackupMemory::read(chip::BackupMemory::Slot::BootRequest) == 0xB007'DF00);
+  CHECK(chip::BackupMemory{}.read(chip::BackupMemory::Slot::BootRequest) == 0xB007'DF00);
   CHECK(chip::FaultLog::take().fault.kind == chip::FaultKind::None);
 }

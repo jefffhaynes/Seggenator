@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "board/board.hpp"
-#include "chip/watchdog.hpp"
+#include "chip/time.hpp"
 #include "simulator/running_probe.hpp"
 
 #include <doctest/doctest.h>
@@ -25,8 +25,8 @@ using Bytes = std::vector<std::uint8_t>;
 class Bench {
  public:
   /// Waits until the probe has sent everything, and not a cycle longer.
-  static void finish_sending() {
-    while (SerialPort::sending()) {
+  void finish_sending() const {
+    while (port.sending()) {
     }
   }
 
@@ -34,7 +34,7 @@ class Bench {
     probe.model.send_serial(bytes, hz);
     while (probe.model.serial_is_arriving()) {
       // About as long as a byte takes.
-      chip::Watchdog::wait(std::chrono::microseconds{(10'000'000 / hz) + 1});
+      chip::CycleClock::wait(std::chrono::microseconds{(10'000'000 / hz) + 1});
     }
   }
 
@@ -75,11 +75,11 @@ TEST_CASE("the serial port works both ways at any rate it can make") {
     REQUIRE(SerialPort::can_run_at(hz));
     Bench bench;
     const board::TargetDrive drive;
-    SerialPort::set_format({.hz = hz, .frame = {}});
+    bench.port.set_format({.hz = hz, .frame = {}});
     const Bytes data = Bench::counting(300);
     bench.port.send(data);
     bench.receive(data, hz);
-    Bench::finish_sending();
+    bench.finish_sending();
     CHECK(bench.probe.model.take_serial(hz) == data);
     CHECK(bench.read(400) == data);
   }
@@ -107,13 +107,13 @@ TEST_CASE("the serial port sends and checks parity, and leaves time for two stop
     CAPTURE(each.line.stop_bits);
     Bench bench;
     const board::TargetDrive drive;
-    SerialPort::set_format({.hz = kHz, .frame = each.frame});
+    bench.port.set_format({.hz = kHz, .frame = each.frame});
     const Bytes data = Bench::counting(256);
     bench.port.send(data);
     bench.probe.model.send_serial(data, each.line);
-    Bench::finish_sending();
+    bench.finish_sending();
     while (bench.probe.model.serial_is_arriving()) {
-      chip::Watchdog::wait(100us);
+      chip::CycleClock::wait(100us);
     }
     CHECK(bench.probe.model.take_serial(each.line) == data);
     CHECK(bench.read(300) == data);
@@ -124,15 +124,15 @@ TEST_CASE("the serial port knows when the last byte has left") {
   Bench bench;
   std::optional<board::TargetDrive> drive{std::in_place};
   for (int round = 0; round < 3; ++round) {
-    CHECK_FALSE(SerialPort::sending());
+    CHECK_FALSE(bench.port.sending());
     bench.port.send(Bytes{1, 2, 3});
-    CHECK(SerialPort::sending());
-    Bench::finish_sending();
+    CHECK(bench.port.sending());
+    bench.finish_sending();
   }
   // Had one still been on its way, it would be garbled by the next line, or lost in the one after.
-  SerialPort::set_format({.hz = 9'600, .frame = {}});
+  bench.port.set_format({.hz = 9'600, .frame = {}});
   drive.reset();
-  chip::Watchdog::wait(10ms);
+  chip::CycleClock::wait(10ms);
   CHECK(bench.probe.model.take_serial(115'200) == Bytes{1, 2, 3, 1, 2, 3, 1, 2, 3});
 }
 
@@ -141,7 +141,7 @@ TEST_CASE("the serial port sends again after the lines have changed hands") {
   for (std::uint8_t session = 0; session < 3; ++session) {
     const board::TargetDrive drive;
     bench.port.send(Bytes{session});
-    Bench::finish_sending();
+    bench.finish_sending();
   }
   CHECK(bench.probe.model.take_serial(115'200) == Bytes{0, 1, 2});
 }
@@ -152,13 +152,13 @@ TEST_CASE("the serial port keeps a copy of what it sends") {
   Bytes data{1, 2, 3, 4};
   bench.port.send(data);
   std::ranges::fill(data, std::uint8_t{0});
-  Bench::finish_sending();
+  bench.finish_sending();
   CHECK(bench.probe.model.take_serial(115'200) == Bytes{1, 2, 3, 4});
 }
 
 TEST_CASE("the serial port drops what nobody reads, and recovers") {
   Bench bench;
-  SerialPort::set_format({.hz = 1'000'000, .frame = {}});
+  bench.port.set_format({.hz = 1'000'000, .frame = {}});
   bench.receive(Bench::counting(5'000), 1'000'000);
   CHECK(bench.port.unread() == 0);
   bench.receive({1, 2, 3}, 1'000'000);

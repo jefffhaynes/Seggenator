@@ -113,6 +113,8 @@ class ProbeModel final : public platform::Machine {
     send_serial(bytes, UartModel::Format{.hz = hz});
   }
   [[nodiscard]] bool serial_is_arriving() { return serial_.port().target_is_sending(); }
+  /// Whether the probe sends to it.
+  [[nodiscard]] bool serial_is_leaving() { return serial_.port().probe_is_sending(); }
   /// What the target's serial port, set to `format`, has received since the last call.
   [[nodiscard]] std::vector<std::uint8_t> take_serial(const UartModel::Format& format) {
     return serial_.port().take_sent(format);

@@ -347,7 +347,7 @@ TEST_CASE("dfu-util sends the probe into its bootloader") {
   CHECK_THROWS_AS(bench.run(100ms), simulator::ChipReset);
   // It has to be told first that this went well.
   CHECK(accepted == true);
-  CHECK(chip::BackupMemory::read(chip::BackupMemory::Slot::BootRequest) == 0xB007'DF00);
+  CHECK(chip::BackupMemory{}.read(chip::BackupMemory::Slot::BootRequest) == 0xB007'DF00);
 }
 
 TEST_CASE("the serial port keeps the format that it was given, unless it can't do it") {

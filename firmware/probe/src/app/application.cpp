@@ -16,7 +16,7 @@ using chip::Watchdog;
 
 Application::Application(const chip::UniqueId& unique_id, const chip::StartReport& start_report)
     : unique_id_{unique_id},
-      dap_{dap_session_, trace_, target_supply_, unique_id_.text(), start_report},
+      dap_{dap_session_, trace_, target_supply_, status_led_, unique_id_.text(), start_report},
       native_{native_session_, target_supply_},
       usb_{unique_id_.text()} {}
 
@@ -31,14 +31,15 @@ void Application::start() {
   if (!usb_.start()) {
     FaultLog::record_and_restart({.kind = FaultKind::Usb, .address = 0, .detail = 0});
   }
-  probation_.emplace(chip::FailedStarts::kProbation);
+  probation_ = chip::Deadline{chip::FailedStarts::kProbation};
 }
 
 void Application::step() {
   Watchdog::feed();
   if (probation_ && probation_->expired()) {
     probation_.reset();
-    chip::FailedStarts::clear();
+    chip::BackupMemory memory;
+    chip::FailedStarts::clear(memory);
   }
   usb_.poll();
   if (!usb_.in_use()) {
@@ -46,7 +47,7 @@ void Application::step() {
     // target that runs from the probe should not restart because the host did.
     release_target();
     trace_.reset();
-    board::StatusLed::turn_off();
+    status_led_.set(false);
   }
   serve_dap();
   serve_native();
@@ -90,11 +91,11 @@ void Application::bridge_serial_port() {
   usb::StreamSender& sender = interface.sender();
   sender.send(serial_port_.read(sender.room(serial_port_.unread())).size());
 
-  if (board::SerialPort::sending()) {
+  if (serial_port_.sending()) {
     return;
   }
   if (const auto format = interface.take_format()) {
-    board::SerialPort::set_format(*format);
+    serial_port_.set_format(*format);
   }
   if (const auto data = interface.received(); !data.empty()) {
     // Outside an SWD session the line to the target is not the port's to drive, so what the host

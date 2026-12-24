@@ -113,15 +113,13 @@ PinSet Session::set_pins(PinSet levels, PinSet chosen) {
   if (chosen.has(PinSet::kReset)) {
     cable_.reset_.set_asserted(!levels.has(PinSet::kReset));
   }
-  switch (wire()) {
-    case Wire::Swd:
-      Swd::set_pins(levels, chosen);
-      return chosen.both(kReset.either(Swd::kPins));
-    case Wire::Jtag:
-      Jtag::set_pins(levels, chosen);
-      return chosen.both(kReset.either(Jtag::kPins));
-    case Wire::None:
-      break;
+  if (auto* const swd = std::get_if<Swd>(&wire_)) {
+    swd->set_pins(levels, chosen);
+    return chosen.both(kReset.either(Swd::kPins));
+  }
+  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+    jtag->set_pins(levels, chosen);
+    return chosen.both(kReset.either(Jtag::kPins));
   }
   return chosen.both(kReset);
 }
@@ -133,7 +131,7 @@ bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
   while (count > 0) {
     const std::size_t piece = std::min(count, kPiece);
     Watchdog::feed();
-    if (const auto* const swd = std::get_if<Swd>(&wire_)) {
+    if (auto* const swd = std::get_if<Swd>(&wire_)) {
       swd->send(bits, piece);
     } else if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
       jtag->send(bits, piece);
@@ -147,7 +145,7 @@ bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
 }
 
 bool Session::receive(std::span<std::uint8_t> bits, std::size_t count, Swd::NextDriver next) {
-  const auto* const swd = std::get_if<Swd>(&wire_);
+  auto* const swd = std::get_if<Swd>(&wire_);
   if (swd == nullptr) {
     return false;
   }
@@ -179,7 +177,7 @@ Answer Session::access_once(Request request, std::uint32_t data) {
   // An access takes up to 0.3 s at the slowest clock with the most idle cycles, and a batch has
   // hundreds, so each one feeds the watchdog.
   Watchdog::feed();
-  if (const auto* const swd = std::get_if<Swd>(&wire_)) {
+  if (auto* const swd = std::get_if<Swd>(&wire_)) {
     return swd->access(request, data);
   }
   if (auto* const jtag = std::get_if<Jtag>(&wire_)) {

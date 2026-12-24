@@ -32,7 +32,12 @@ void DmaChannel::fill_ring(std::uint32_t source, std::span<std::uint8_t> ring) c
   configuration.priority = kHighPriority;
   controller_.enable();
   stop();
-  Laps::of(use_).store(0, std::memory_order_relaxed);
+  {
+    // The last use of the channel may have completed a lap that its interrupt has not counted yet.
+    const InterruptLock lock;
+    clear_flags_.write(completed_flag_);
+    Laps::of(use_).store(0, std::memory_order_relaxed);
+  }
   start(configuration, source, platform::Bus::writable_address_of(ring), ring.size());
   interrupt_.enable();
 }

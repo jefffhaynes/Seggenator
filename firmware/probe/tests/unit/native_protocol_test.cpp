@@ -238,7 +238,7 @@ TEST_CASE("the native protocol pulls the reset line and measures the supply") {
   CHECK_FALSE(bench.probe.model.holds_target_reset());
 
   bench.probe.model.set_target_supply(1'800);
-  chip::Watchdog::wait(50ms);
+  chip::CycleClock::wait(50ms);
   const auto answer = bench.send(kReadVoltage);
   REQUIRE(answer.payload.size() == 2);
   const int millivolts = answer.payload[0] | (answer.payload[1] << 8);

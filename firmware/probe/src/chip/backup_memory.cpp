@@ -8,8 +8,13 @@
 namespace dseg::chip {
 namespace {
 
-constexpr RawRegister kPowerControl{0x4000'7000};
-constexpr std::uint32_t kBackupWritable = 1U << 8;
+struct PowerControl {
+  std::uint32_t others : 8;
+  std::uint32_t backup_writable : 1;
+  std::uint32_t others_9 : 23;
+};
+
+constexpr Register<PowerControl> kPowerControl{0x4000'7000};
 
 /// The backup data registers hold 16 bits each, one per word, so a slot takes two: the low half
 /// first.
@@ -34,19 +39,19 @@ class SlotRegisters {
 
 }  // namespace
 
-void BackupMemory::open() {
+BackupMemory::BackupMemory() {
   kPowerInterface.enable();
   kBackupInterface.enable();
-  kPowerControl.write(kPowerControl.read() | kBackupWritable);
+  kPowerControl.modify([](PowerControl& control) { control.backup_writable = 1; });
 }
 
-void BackupMemory::close() {
-  kPowerControl.write(kPowerControl.read() & ~kBackupWritable);
+BackupMemory::~BackupMemory() {
+  kPowerControl.modify([](PowerControl& control) { control.backup_writable = 0; });
   kBackupInterface.disable();
   kPowerInterface.disable();
 }
 
-std::uint32_t BackupMemory::read(Slot slot) { return SlotRegisters{slot}.read(); }
+std::uint32_t BackupMemory::read(Slot slot) const { return SlotRegisters{slot}.read(); }
 
 void BackupMemory::write(Slot slot, std::uint32_t value) { SlotRegisters{slot}.write(value); }
 

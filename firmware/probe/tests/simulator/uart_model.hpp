@@ -68,6 +68,8 @@ class UartModel final : public RegisterBlock {
   void target_sends(std::span<const std::uint8_t> bytes, const Format& format, std::uint64_t now);
   /// Whether it has not finished.
   [[nodiscard]] bool target_is_sending() const { return !arriving_.empty(); }
+  /// Whether the peripheral has a byte on the line or in line for it.
+  [[nodiscard]] bool probe_is_sending() const { return leaving_ || waiting_ || can_take_byte(); }
 
   /// What the target has received since the last call, with a receiver set to `format`.
   [[nodiscard]] std::vector<std::uint8_t> take_sent(const Format& format);

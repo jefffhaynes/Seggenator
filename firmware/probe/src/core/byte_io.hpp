@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
+#include <string_view>
 
 namespace dseg::core {
 
@@ -73,6 +75,10 @@ class ByteWriter {
   constexpr void u16(std::uint16_t value) { little_endian(value, 2); }
   constexpr void u32(std::uint32_t value) { little_endian(value, 4); }
 
+  constexpr void bytes(std::span<const std::uint8_t> values) { append(values); }
+  /// The characters, with nothing in front of them or after them.
+  constexpr void text(std::string_view characters) { append(characters); }
+
   /// Makes room for `count` bytes to be filled in later, or for none if they do not fit.
   constexpr std::span<std::uint8_t> reserve(std::size_t count) {
     if (count > space()) {
@@ -93,6 +99,12 @@ class ByteWriter {
       byte = static_cast<std::uint8_t>(value);
       value >>= 8;
     }
+  }
+
+  constexpr void append(const auto& values) {
+    // This has room for all of them or for none.
+    const auto field = reserve(values.size());
+    std::ranges::copy_n(values.begin(), std::ssize(field), field.begin());
   }
 
   std::span<std::uint8_t> packet_;

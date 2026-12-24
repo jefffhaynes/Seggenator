@@ -183,7 +183,7 @@ TEST_CASE("a TCK that was set low by hand gives no clock of its own") {
     const RunningProbe probe{&target};
     Jtag jtag{JtagChain{}, 0, hz};
     constexpr std::array<std::uint8_t, 2> kBytes{0x9E, 0xE7};
-    Jtag::set_pins(PinSet{0}, PinSet{PinSet::kClock});
+    jtag.set_pins(PinSet{0}, PinSet{PinSet::kClock});
     CHECK(jtag.exchange(false, kBytes, {}, 16));
     CHECK(target.data() == "0111100111100111");
   }

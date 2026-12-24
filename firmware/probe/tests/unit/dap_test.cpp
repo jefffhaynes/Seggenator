@@ -50,9 +50,11 @@ class Bench {
   debug::Session session{cable};
   debug::Trace trace;
   board::TargetSupply supply;
+  board::StatusLed status_led;
   Dap dap{session,
           trace,
           supply,
+          status_led,
           "0123456789ABCDEF01234567",
           {.cause = chip::ResetCause::Watchdog,
            .fault = {.kind = chip::FaultKind::Exception, .address = 0x1234, .detail = 5}}};
@@ -213,7 +215,7 @@ TEST_CASE("a wait for the pins ends as soon as they are where the host wants the
   Bench bench;
   bench.probe.model.set_target_supply(1'800);
   bench.send(kConnectSwd);
-  chip::Watchdog::wait(50ms);
+  chip::CycleClock::wait(50ms);
   constexpr std::uint8_t kReset = 0x80;
   // Each of these allows a second.
   const auto milliseconds = [&](std::uint8_t levels, std::uint8_t chosen) {

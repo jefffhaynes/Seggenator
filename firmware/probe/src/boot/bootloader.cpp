@@ -28,7 +28,7 @@ void Bootloader::run() {
 
 void Bootloader::start() {
   board::Board::start();
-  board::StatusLed::turn_on();
+  status_led_.set(true);
   Watchdog::start();
   if (const auto clocks = ClockTree::start(ClockTree::Speed::Update); !clocks) {
     FaultLog::record_and_restart({
@@ -50,7 +50,7 @@ void Bootloader::start() {
 
 void Bootloader::poll() {
   // Time for the host to ask how the update went. `dfu-util` does so after one second.
-  constexpr std::chrono::seconds kLastWords{2};
+  constexpr chip::UpdateDeadline::Limit kLastWords{std::chrono::seconds{2}};
   Watchdog::feed();
   device_.poll();
   if (device_.detach_requested()) {
