@@ -11,7 +11,8 @@
 
 namespace dseg::platform {
 
-/// 32-bit register accesses. This is the only place that makes a pointer from a number.
+/// Register and flash accesses: words, except where the hardware takes nothing but half-words.
+/// This is the only place that makes a pointer from a number.
 class Bus {
  public:
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
@@ -21,6 +22,10 @@ class Bus {
 
   [[gnu::always_inline]] static void write(std::uint32_t address, std::uint32_t value) {
     *reinterpret_cast<volatile std::uint32_t*>(address) = value;
+  }
+
+  [[gnu::always_inline]] static void write_half(std::uint32_t address, std::uint16_t value) {
+    *reinterpret_cast<volatile std::uint16_t*>(address) = value;
   }
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 };
@@ -55,6 +60,18 @@ class Cpu {
 
   [[gnu::always_inline]] static void restore_interrupts(std::uint32_t previous) {
     asm volatile("csrs 0x800, %0" : : "r"(previous) : "memory");
+  }
+
+  /// Leaves this program for the one that starts at `address`. The barrier drops instructions
+  /// that the core has fetched ahead.
+  [[noreturn]] static void jump(std::uint32_t address) {
+    asm volatile(
+        "fence.i\n"
+        "jr %0"
+        :
+        : "r"(address)
+        : "memory");
+    __builtin_unreachable();
   }
 
   /// Stops here for good, for the instant between asking for a reset and getting it.

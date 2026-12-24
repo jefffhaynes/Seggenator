@@ -18,7 +18,8 @@ constexpr Register<Control> kControl{0xE000'F000};
 
 }  // namespace
 
-void CycleClock::start() {
+template <std::uint32_t kHz>
+void CoreClock<kHz>::start() {
   kControl.write({
       .enable = 1,
       .interrupt_enable = 0,
@@ -31,10 +32,14 @@ void CycleClock::start() {
   });
 }
 
-void CycleClock::wait(duration time) {
-  const Deadline deadline{time};
+template <std::uint32_t kHz>
+void CoreClock<kHz>::wait(duration time) {
+  const DeadlineOn<CoreClock> deadline{time};
   while (!deadline.expired()) {
   }
 }
+
+template class CoreClock<ClockTree::kHclkHz>;
+template class CoreClock<ClockTree::kUpdateHclkHz>;
 
 }  // namespace dseg::chip

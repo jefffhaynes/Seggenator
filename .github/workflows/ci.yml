@@ -182,10 +182,10 @@ jobs:
           cmake --preset chip -DLINT=ON
           cmake --build --preset chip | tee "$RUNNER_TEMP/build.txt"
           {
-            echo "### probe-hs image, C++"
+            echo "### probe-hs images, C++"
             echo
             echo '```'
-            grep -A 3 "Memory region" "$RUNNER_TEMP/build.txt"
+            grep -B 1 -A 3 "Memory region" "$RUNNER_TEMP/build.txt"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
       - name: Unit tests
@@ -206,6 +206,8 @@ jobs:
           path: |
             firmware/probe/build/chip/probe-hs.bin
             firmware/probe/build/chip/probe-hs.elf
+            firmware/probe/build/chip/probe-hs-boot.bin
+            firmware/probe/build/chip/probe-hs-boot.elf
           if-no-files-found: error
 
   app:

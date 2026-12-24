@@ -20,8 +20,11 @@ class Machine {
 
   virtual std::uint32_t read(std::uint32_t address) = 0;
   virtual void write(std::uint32_t address, std::uint32_t value) = 0;
+  virtual void write_half(std::uint32_t address, std::uint16_t value) = 0;
   virtual void spin(std::uint32_t iterations) = 0;
   virtual void set_interrupts_masked(bool masked) = 0;
+  /// The firmware has started the program at `address`. Must not return.
+  [[noreturn]] virtual void jump(std::uint32_t address) = 0;
   /// The firmware has asked for a reset and stopped. Must not return.
   [[noreturn]] virtual void halt() = 0;
 };
@@ -51,6 +54,9 @@ class Bus {
   static void write(std::uint32_t address, std::uint32_t value) {
     InstalledMachine::current().write(address, value);
   }
+  static void write_half(std::uint32_t address, std::uint16_t value) {
+    InstalledMachine::current().write_half(address, value);
+  }
 };
 
 class Cpu {
@@ -69,6 +75,11 @@ class Cpu {
       masked_ = false;
       InstalledMachine::current().set_interrupts_masked(false);
     }
+  }
+
+  [[noreturn]] static void jump(std::uint32_t address) {
+    InstalledMachine::current().jump(address);
+    std::unreachable();
   }
 
   [[noreturn]] static void halt() {

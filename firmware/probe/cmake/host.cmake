@@ -13,6 +13,7 @@ target_sources(firmware PRIVATE src/platform/simulated/platform.cpp)
 target_include_directories(firmware PUBLIC src/platform/simulated)
 
 add_library(simulator STATIC
+  tests/simulator/flash_model.cpp
   tests/simulator/gpio_model.cpp
   tests/simulator/probe_model.cpp
   tests/simulator/spi_model.cpp

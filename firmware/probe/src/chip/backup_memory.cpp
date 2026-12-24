@@ -40,6 +40,12 @@ void BackupMemory::open() {
   kPowerControl.write(kPowerControl.read() | kBackupWritable);
 }
 
+void BackupMemory::close() {
+  kPowerControl.write(kPowerControl.read() & ~kBackupWritable);
+  kBackupInterface.disable();
+  kPowerInterface.disable();
+}
+
 std::uint32_t BackupMemory::read(Slot slot) { return SlotRegisters{slot}.read(); }
 
 void BackupMemory::write(Slot slot, std::uint32_t value) { SlotRegisters{slot}.write(value); }

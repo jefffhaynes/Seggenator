@@ -2,6 +2,7 @@
 
 #include "board/pins.hpp"
 #include "chip/peripheral.hpp"
+#include "platform.hpp"
 
 namespace dseg::board {
 
@@ -67,5 +68,17 @@ TargetDrive::~TargetDrive() {
 void TargetReset::set_asserted(bool asserted) { kTargetResetDrive.set(asserted); }
 
 bool TargetReset::asserted() { return kTargetResetDrive.is_high(); }
+
+bool BootButton::held() {
+  chip::kPortC.enable();
+  kBootButton.configure(PinMode::PullUp);
+  // Time for the pull-up to charge the wiring: about 4 ms at the 8 MHz the chip starts at.
+  constexpr std::uint32_t kSettling = 10'000;
+  platform::Cpu::spin(kSettling);
+  const bool held = !kBootButton.is_high();
+  chip::kPortC.reset();
+  chip::kPortC.disable();
+  return held;
+}
 
 }  // namespace dseg::board

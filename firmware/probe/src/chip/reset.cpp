@@ -50,4 +50,9 @@ ResetCause Reset::take_cause() {
   return flags.pin == 1 ? ResetCause::Pin : ResetCause::Other;
 }
 
+bool Reset::caused_by_program() {
+  const Flags flags = kFlags.read();
+  return flags.software == 1 || flags.independent_watchdog == 1 || flags.window_watchdog == 1;
+}
+
 }  // namespace dseg::chip
