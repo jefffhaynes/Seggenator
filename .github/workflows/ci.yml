@@ -102,7 +102,7 @@ jobs:
         with:
           workspaces: bench/stm32n6/firmware -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # A workspace of its own, with its own toolchain file, target and Cargo.lock.
+      # A workspace of its own, with its own target and Cargo.lock.
       - name: STM32N6 bench firmware
         working-directory: bench/stm32n6/firmware
         run: |
