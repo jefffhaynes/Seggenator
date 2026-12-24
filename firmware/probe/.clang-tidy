@@ -1,0 +1,78 @@
+# What STYLE.md asks for, as far as a program can check it.
+#
+# Some checks are off because they work against it:
+#
+# - bugprone-signed-bitwise objects to every small integer, which C++ promotes to a signed one.
+#   The compiler's -Wsign-conversion finds the conversions that matter.
+# - performance-enum-size: many enums have the width of a register or a field in a packet.
+# - readability-convert-member-functions-to-static: whether a function happens to use the
+#   object's state is not its callers' business.
+
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-signed-bitwise,
+  cert-*,
+  clang-analyzer-*,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
+  concurrency-*,
+  cppcoreguidelines-avoid-goto,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-interfaces-global-init,
+  cppcoreguidelines-macro-usage,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-owning-memory,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-pro-type-cstyle-cast,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-pro-type-reinterpret-cast,
+  cppcoreguidelines-pro-type-union-access,
+  cppcoreguidelines-pro-type-vararg,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-special-member-functions,
+  cppcoreguidelines-virtual-class-destructor,
+  custom-*,
+  google-build-using-namespace,
+  google-explicit-constructor,
+  misc-*,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  -performance-enum-size,
+  readability-*,
+  -readability-convert-member-functions-to-static,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-trailing-comma,
+
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/firmware/probe/(src|tests)/.*\.hpp$'
+
+CheckOptions:
+  cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted: true
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+
+CustomChecks:
+  - Name: free-function
+    Query: |
+      match functionDecl(
+        isDefinition(),
+        unless(cxxMethodDecl()),
+        unless(isMain()),
+        unless(isExternC()),
+        unless(isImplicit()),
+        unless(isExpansionInSystemHeader()),
+        unless(matchesName("::(operator|DOCTEST_ANON|__glibcxx_assert_fail)"))
+      ).bind("function")
+    Diagnostic:
+      - BindName: function
+        Message: "a function outside a class; give it to the type it works on (see STYLE.md)"
+        Level: Warning

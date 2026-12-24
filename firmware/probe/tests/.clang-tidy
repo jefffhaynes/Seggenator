@@ -1,0 +1,9 @@
+# Tests may trade some care for brevity: a test that fails by throwing has failed all the same.
+
+InheritParentConfig: true
+Checks: >
+  -bugprone-throwing-static-initialization,
+  -bugprone-unchecked-optional-access,
+  -cert-err58-cpp,
+  -google-build-using-namespace,
+  -misc-non-private-member-variables-in-classes,

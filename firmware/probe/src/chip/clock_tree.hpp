@@ -1,0 +1,35 @@
+/// The clock tree, from the 12 MHz crystal.
+///
+/// | Clock                              | Frequency | Source        |
+/// |------------------------------------|-----------|---------------|
+/// | HSE                                | 12 MHz    | crystal Y1    |
+/// | SYSCLK, HCLK, SysTick              | 144 MHz   | PLL, HSE x 12 |
+/// | PCLK1 (SPI2, UART4)                | 144 MHz   | HCLK          |
+/// | PCLK2 (SPI1, USART1, ADC1)         | 72 MHz    | HCLK / 2      |
+/// | ADC                                | 12 MHz    | PCLK2 / 6     |
+/// | high-speed USB PHY reference       | 4 MHz     | HSE / 3       |
+///
+/// PCLK2 runs at half speed because the ADC's prescaler divides it by at most 8 and the ADC
+/// may not be clocked above 14 MHz. SPI1 still reaches 36 MHz, the fastest SWD clock.
+
+#pragma once
+
+#include <cstdint>
+#include <expected>
+
+namespace dseg::chip {
+
+/// Which oscillator or switch never reported ready.
+enum class ClockError : std::uint8_t { Crystal, Pll, Switch };
+
+class ClockTree {
+ public:
+  static constexpr std::uint32_t kHclkHz = 144'000'000;
+  static constexpr std::uint32_t kPclk1Hz = kHclkHz;
+  static constexpr std::uint32_t kPclk2Hz = kHclkHz / 2;
+
+  /// Switches from the internal 8 MHz oscillator, which the chip starts on, to the tree above.
+  [[nodiscard]] static std::expected<void, ClockError> start();
+};
+
+}  // namespace dseg::chip

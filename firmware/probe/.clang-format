@@ -1,0 +1,20 @@
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++20
+ColumnLimit: 100
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+DerivePointerAlignment: false
+PointerAlignment: Left
+InsertBraces: true
+IncludeBlocks: Regroup
+IncludeCategories:
+  # The file's own header comes first by itself. Then the C and C++ standard libraries, then ours,
+  # then other people's.
+  - Regex: '^<[a-z0-9_]+>$'
+    Priority: 1
+  - Regex: '^"'
+    Priority: 2
+  - Regex: '^<'
+    Priority: 3

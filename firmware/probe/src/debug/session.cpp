@@ -1,0 +1,194 @@
+#include "debug/session.hpp"
+
+#include "chip/time.hpp"
+#include "chip/watchdog.hpp"
+
+namespace dseg::debug {
+
+using chip::Deadline;
+using chip::Watchdog;
+
+void Session::connect(Wire wire) {
+  wire_.emplace<std::monostate>();
+  if (wire == Wire::Swd) {
+    wire_.emplace<Swd>(swd_options_, hz_);
+  }
+}
+
+Wire Session::wire() const { return std::holds_alternative<Swd>(wire_) ? Wire::Swd : Wire::None; }
+
+void Session::set_clock(std::uint32_t hz) {
+  hz_ = hz;
+  if (auto* const swd = std::get_if<Swd>(&wire_)) {
+    swd->set_clock(hz);
+  }
+}
+
+void Session::set_swd_options(const SwdOptions& options) {
+  swd_options_ = options;
+  if (auto* const swd = std::get_if<Swd>(&wire_)) {
+    swd->set_options(options);
+  }
+}
+
+bool Session::set_sampling(chip::Spi::Sampling sampling) {
+  auto* const swd = std::get_if<Swd>(&wire_);
+  if (swd == nullptr) {
+    return false;
+  }
+  swd->set_sampling(sampling);
+  return true;
+}
+
+bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
+  const auto* const swd = std::get_if<Swd>(&wire_);
+  if (swd == nullptr) {
+    return false;
+  }
+  Watchdog::feed();
+  swd->send(bits, count);
+  return true;
+}
+
+bool Session::receive(std::span<std::uint8_t> bits, std::size_t count) {
+  const auto* const swd = std::get_if<Swd>(&wire_);
+  if (swd == nullptr) {
+    return false;
+  }
+  Watchdog::feed();
+  swd->receive(bits, count);
+  return true;
+}
+
+Answer Session::access_once(Request request, std::uint32_t data) const {
+  // An access takes up to 0.3 s at the slowest clock with the most idle cycles, and a batch has
+  // hundreds, so each one feeds the watchdog.
+  Watchdog::feed();
+  const auto* const swd = std::get_if<Swd>(&wire_);
+  return swd == nullptr ? Answer{.ack = Ack::NoResponse} : swd->access(request, data);
+}
+
+Answer Session::access(Request request, std::uint32_t data) {
+  Answer answer = access_once(request, data);
+  if (answer.ack != Ack::Wait) {
+    return answer;
+  }
+  const Deadline patience{kLongestRetry};
+  for (std::uint32_t retry = 0; retry < retries_.wait && !patience.expired(); ++retry) {
+    answer = access_once(request, data);
+    if (answer.ack != Ack::Wait) {
+      break;
+    }
+  }
+  return answer;
+}
+
+bool Batch::run(const Operation& operation) {
+  if (ack_ != Ack::Ok) {
+    return false;
+  }
+  const Request request = operation.request;
+  if (request.sets_match_mask()) {
+    RetryOptions retries = session_.retries();
+    retries.match_mask = operation.data;
+    session_.set_retries(retries);
+    complete();
+    return true;
+  }
+  // One posted read collects the value of the one before it, so a run of them costs one access
+  // each.
+  if (request.posted() && !request.waits_for_value()) {
+    return post_read(request);
+  }
+  if (!collect_posted_read()) {
+    return false;
+  }
+  if (!request.read()) {
+    return write(operation);
+  }
+  return request.waits_for_value() ? wait_for_value(operation) : read(request);
+}
+
+Batch::Result Batch::finish() {
+  if (ack_ == Ack::Ok) {
+    if (read_posted_) {
+      collect_posted_read();
+    } else if (write_unchecked_) {
+      check(session_.access(Request::read_buffer()).ack);
+    }
+  }
+  return {.completed = completed_, .ack = ack_};
+}
+
+bool Batch::post_read(Request request) {
+  const Answer previous = session_.access(request);
+  if (!check(previous.ack)) {
+    return false;
+  }
+  if (read_posted_) {
+    values_.u32(previous.value);
+    complete();
+  }
+  read_posted_ = true;
+  write_unchecked_ = false;
+  return true;
+}
+
+bool Batch::collect_posted_read() {
+  if (!read_posted_) {
+    return true;
+  }
+  read_posted_ = false;
+  return read(Request::read_buffer());
+}
+
+bool Batch::read(Request request) {
+  const Answer answer = session_.access(request);
+  if (!check(answer.ack)) {
+    return false;
+  }
+  values_.u32(answer.value);
+  complete();
+  write_unchecked_ = false;
+  return true;
+}
+
+bool Batch::wait_for_value(const Operation& operation) {
+  const Request request = operation.request;
+  const Deadline patience{Session::kLongestRetry};
+  std::uint32_t tries_left = session_.retries().match + 1U;
+  while (true) {
+    Answer answer = session_.access(request);
+    if (answer.ack == Ack::Ok && request.posted()) {
+      answer = session_.access(Request::read_buffer());
+    }
+    if (!check(answer.ack)) {
+      return false;
+    }
+    if ((answer.value & session_.retries().match_mask) == operation.data) {
+      complete();
+      write_unchecked_ = false;
+      return true;
+    }
+    --tries_left;
+    if (tries_left == 0 || patience.expired()) {
+      return check(Ack::Mismatch);
+    }
+  }
+}
+
+bool Batch::write(const Operation& operation) {
+  if (!check(session_.access(operation.request, operation.data).ack)) {
+    return false;
+  }
+  complete();
+  write_unchecked_ = true;
+  return true;
+}
+
+bool Batch::check(Ack ack) {
+  ack_ = ack;
+  return ack == Ack::Ok;
+}
+
+}  // namespace dseg::debug

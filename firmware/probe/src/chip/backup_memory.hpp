@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstdint>
+
+namespace dseg::chip {
+
+/// A few words that keep their value through a reset, though not through a power cycle: the
+/// backup domain's data registers. The bootloader and the application share them, and neither
+/// one's start-up code touches them.
+class BackupMemory {
+ public:
+  enum class Slot : std::uint8_t {
+    BootRequest,  ///< Asks the bootloader to wait for an update. See `Handoff`.
+    FaultKind,    ///< The rest hold the last fault. See `FaultLog`.
+    FaultAddress,
+    FaultDetail,
+  };
+
+  /// Makes the slots writable. Reading and writing need this once after each reset.
+  static void open();
+
+  [[nodiscard]] static std::uint32_t read(Slot slot);
+  static void write(Slot slot, std::uint32_t value);
+};
+
+}  // namespace dseg::chip

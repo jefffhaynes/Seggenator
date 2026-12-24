@@ -1,0 +1,500 @@
+#include "debug/dap.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <utility>
+
+#include "board/board.hpp"
+#include "board/identity.hpp"
+#include "board/pins.hpp"
+#include "chip/unique_id.hpp"
+#include "chip/watchdog.hpp"
+
+namespace dseg::debug {
+namespace {
+
+using board::Identity;
+using chip::Watchdog;
+using core::ByteReader;
+using core::ByteWriter;
+using std::chrono::microseconds;
+using std::chrono::milliseconds;
+
+/// The longest answer whose length does not depend on the request: the serial number, with its
+/// command, length and terminator. `DAP_ExecuteCommands` stops when less than this is left.
+constexpr std::size_t kLongestFixedAnswer = 1 + 1 + chip::UniqueId::kDigits + 1;
+
+/// One entry of `DAP_SWD_Sequence`: a number of clocks, and which side drives the data.
+class SequenceEntry {
+ public:
+  explicit constexpr SequenceEntry(std::uint8_t info) : info_{info} {}
+
+  [[nodiscard]] constexpr std::size_t bits() const {
+    const std::size_t count = info_ & 0x3F;
+    return count == 0 ? 64 : count;
+  }
+  [[nodiscard]] constexpr std::size_t bytes() const { return Swd::bytes_for(bits()); }
+  [[nodiscard]] constexpr bool captures() const { return (info_ & 0x80) != 0; }
+
+ private:
+  std::uint8_t info_;
+};
+
+/// The pin bits of `DAP_SWJ_Pins`.
+class PinSet {
+ public:
+  explicit constexpr PinSet(std::uint8_t bits) : bits_{bits} {}
+
+  [[nodiscard]] constexpr bool clock() const { return (bits_ & 1U << 0) != 0; }
+  [[nodiscard]] constexpr bool data() const { return (bits_ & 1U << 1) != 0; }
+  [[nodiscard]] constexpr bool jtag_reset() const { return (bits_ & 1U << 5) != 0; }
+  [[nodiscard]] constexpr bool reset() const { return (bits_ & 1U << 7) != 0; }
+
+  /// The levels on the probe's side of the translators. nRESET is not among the pins the chip
+  /// can read, so its bit says whether the probe leaves the line alone.
+  [[nodiscard]] static std::uint8_t read() {
+    unsigned bits = 0;
+    bits |= board::kSwdClock.is_high() ? 1U << 0 : 0;
+    bits |= board::kSwdDataIn.is_high() ? 1U << 1 : 0;
+    bits |= board::kJtagDataOut.is_high() ? 1U << 2 : 0;
+    bits |= board::kJtagDataIn.is_high() ? 1U << 3 : 0;
+    bits |= board::kJtagReset.is_high() ? 1U << 5 : 0;
+    bits |= board::TargetReset::asserted() ? 0 : 1U << 7;
+    return static_cast<std::uint8_t>(bits);
+  }
+
+ private:
+  std::uint8_t bits_;
+};
+
+}  // namespace
+
+Dap::Reply Dap::handle(std::span<const std::uint8_t> request, std::span<std::uint8_t> response) {
+  packet_size_ = response.size();
+  enter_bootloader_ = false;
+  ByteReader reader{request};
+  ByteWriter writer{response};
+  if (reader.remaining() > 0) {
+    run(reader, writer);
+  }
+  return {.length = writer.size(), .enter_bootloader = enter_bootloader_};
+}
+
+void Dap::run(ByteReader& request, ByteWriter& response) {
+  const std::size_t start = response.size();
+  const std::uint8_t id = request.u8();
+  response.u8(id);
+  const bool known = dispatch(Command{id}, request, response);
+  if (!known || !request.ok()) {
+    // The standard's answer to a command the probe does not have, given to a truncated one, too.
+    // Where the next command would start is unknown, so the rest of the packet goes unread.
+    response.rewind(start);
+    put(response, Status::Error);
+    request.bytes(request.remaining());
+  }
+}
+
+bool Dap::dispatch(Command command, ByteReader& request, ByteWriter& response) {
+  switch (command) {
+    case Command::Info:
+      info(request, response);
+      return true;
+    case Command::HostStatus:
+      host_status(request, response);
+      return true;
+    case Command::Connect:
+      connect(request, response);
+      return true;
+    case Command::Disconnect:
+      disconnect(response);
+      return true;
+    case Command::TransferConfigure:
+      configure_transfers(request, response);
+      return true;
+    case Command::Transfer:
+      transfer(request, response);
+      return true;
+    case Command::TransferBlock:
+      transfer_block(request, response);
+      return true;
+    case Command::TransferAbort:
+      // Transfers are over before the next packet is read, so there is never one to abort. The
+      // command has no answer.
+      response.rewind(response.size() - 1);
+      return true;
+    case Command::WriteAbort:
+      write_abort(request, response);
+      return true;
+    case Command::Delay:
+      delay(request, response);
+      return true;
+    case Command::ResetTarget:
+      reset_target(response);
+      return true;
+    case Command::Pins:
+      pins(request, response);
+      return true;
+    case Command::Clock:
+      set_clock(request, response);
+      return true;
+    case Command::Sequence:
+      sequence(request, response);
+      return true;
+    case Command::SwdConfigure:
+      configure_swd(request, response);
+      return true;
+    case Command::SwdSequence:
+      swd_sequence(request, response);
+      return true;
+    case Command::QueueCommands:
+    case Command::ExecuteCommands:
+      if (executing_) {
+        return false;
+      }
+      execute_commands(request, response);
+      return true;
+    case Command::EnterBootloader:
+      session_.disconnect();
+      enter_bootloader_ = true;
+      put(response, Status::Ok);
+      return true;
+    case Command::SwdSampling:
+      set_sampling(request, response);
+      return true;
+    case Command::StartReport:
+      start_report(response);
+      return true;
+  }
+  return false;
+}
+
+void Dap::put(ByteWriter& response, Status status) { response.u8(std::to_underlying(status)); }
+
+void Dap::info(ByteReader& request, ByteWriter& response) const {
+  enum class Item : std::uint8_t {
+    Vendor = 0x01,
+    Product = 0x02,
+    SerialNumber = 0x03,
+    ProtocolVersion = 0x04,
+    FirmwareVersion = 0x09,
+    Capabilities = 0xF0,
+    PacketCount = 0xFE,
+    PacketSize = 0xFF,
+  };
+  constexpr std::uint8_t kHasSwd = 1U << 0;
+  constexpr std::uint8_t kHasAtomicCommands = 1U << 4;
+
+  const auto put_text = [&response](std::string_view text) {
+    response.u8(static_cast<std::uint8_t>(text.size() + 1));
+    std::ranges::copy(text, response.reserve(text.size()).begin());
+    response.u8(0);
+  };
+
+  switch (Item{request.u8()}) {
+    case Item::Vendor:
+      put_text(Identity::kManufacturer);
+      break;
+    case Item::Product:
+      put_text(Identity::kProduct);
+      break;
+    case Item::SerialNumber:
+      put_text(serial_number_);
+      break;
+    case Item::ProtocolVersion:
+      put_text("2.1.1");
+      break;
+    case Item::FirmwareVersion:
+      put_text(Identity::kVersion);
+      break;
+    case Item::Capabilities:
+      response.u8(1);
+      response.u8(kHasSwd | kHasAtomicCommands);
+      break;
+    case Item::PacketCount:
+      response.u8(1);
+      response.u8(kPacketCount);
+      break;
+    case Item::PacketSize:
+      response.u8(2);
+      response.u16(static_cast<std::uint16_t>(packet_size_));
+      break;
+    default:
+      response.u8(0);
+      break;
+  }
+}
+
+void Dap::host_status(ByteReader& request, ByteWriter& response) {
+  constexpr std::uint8_t kConnected = 0;
+  const std::uint8_t type = request.u8();
+  const std::uint8_t on = request.u8();
+  if (!request.ok()) {
+    return;
+  }
+  if (type == kConnected) {
+    board::kStatusLed.set(on != 0);
+  }
+  put(response, Status::Ok);
+}
+
+void Dap::connect(ByteReader& request, ByteWriter& response) {
+  constexpr std::uint8_t kDefault = 0;
+  constexpr std::uint8_t kSwd = 1;
+  constexpr std::uint8_t kFailed = 0;
+  const std::uint8_t port = request.u8();
+  if (!request.ok()) {
+    return;
+  }
+  const bool swd = port == kDefault || port == kSwd;
+  session_.connect(swd ? Wire::Swd : Wire::None);
+  response.u8(swd ? kSwd : kFailed);
+}
+
+void Dap::disconnect(ByteWriter& response) {
+  session_.disconnect();
+  put(response, Status::Ok);
+}
+
+void Dap::configure_transfers(ByteReader& request, ByteWriter& response) {
+  const std::uint8_t idle_cycles = request.u8();
+  const std::uint16_t wait = request.u16();
+  const std::uint16_t match = request.u16();
+  if (!request.ok()) {
+    return;
+  }
+  SwdOptions options = session_.swd_options();
+  options.idle_cycles = idle_cycles;
+  session_.set_swd_options(options);
+  RetryOptions retries = session_.retries();
+  retries.wait = wait;
+  retries.match = match;
+  session_.set_retries(retries);
+  put(response, Status::Ok);
+}
+
+void Dap::transfer(ByteReader& request, ByteWriter& response) {
+  request.u8();  // The target's place in a JTAG chain; SWD has no chain.
+  const std::uint8_t count = request.u8();
+
+  // Look ahead: the whole request has to be there, and every value read has to fit in the
+  // answer, before anything reaches the target.
+  ByteReader ahead{request};
+  std::size_t reads = 0;
+  for (unsigned index = 0; index < count; ++index) {
+    if (Request{ahead.u8()}.has_data()) {
+      ahead.u32();
+    } else {
+      ++reads;
+    }
+  }
+  const auto status = response.reserve(2);
+  if (!ahead.ok() || response.space() < 4 * reads) {
+    request = ahead;
+    status[0] = 0;
+    status[1] = std::to_underlying(Status::Error);
+    return;
+  }
+
+  Batch batch{session_, response};
+  for (unsigned index = 0; index < count; ++index) {
+    Operation operation{.request = Request{request.u8()}};
+    if (operation.request.has_data()) {
+      operation.data = request.u32();
+    }
+    if (!batch.run(operation)) {
+      break;
+    }
+  }
+  const Batch::Result result = batch.finish();
+  request = ahead;
+  status[0] = static_cast<std::uint8_t>(result.completed);
+  status[1] = std::to_underlying(result.ack);
+}
+
+void Dap::transfer_block(ByteReader& request, ByteWriter& response) {
+  request.u8();  // The target's place in a JTAG chain; SWD has no chain.
+  const std::uint16_t count = request.u16();
+  // Blocks are plain reads or writes: the bits that ask for matching do not apply.
+  const Request access{Request{request.u8()}.wire_bits()};
+  const std::size_t length = std::size_t{4} * count;
+  ByteReader values{access.read() ? std::span<const std::uint8_t>{} : request.bytes(length)};
+
+  ByteWriter status{response.reserve(3)};
+  if (!request.ok()) {
+    return;
+  }
+  if (access.read() && response.space() < length) {
+    status.u16(0);
+    put(status, Status::Error);
+    return;
+  }
+
+  Batch batch{session_, response};
+  for (unsigned index = 0; index < count; ++index) {
+    if (!batch.run({.request = access, .data = access.read() ? 0 : values.u32()})) {
+      break;
+    }
+  }
+  const Batch::Result result = batch.finish();
+  status.u16(result.completed);
+  status.u8(std::to_underlying(result.ack));
+}
+
+void Dap::write_abort(ByteReader& request, ByteWriter& response) {
+  request.u8();  // The target's place in a JTAG chain; SWD has no chain.
+  const std::uint32_t value = request.u32();
+  if (!request.ok()) {
+    return;
+  }
+  const Answer answer = session_.access(Request::write_abort(), value);
+  put(response, answer.ack == Ack::Ok ? Status::Ok : Status::Error);
+}
+
+void Dap::delay(ByteReader& request, ByteWriter& response) {
+  const microseconds time{request.u16()};
+  if (!request.ok()) {
+    return;
+  }
+  Watchdog::wait(time);
+  put(response, Status::Ok);
+}
+
+void Dap::reset_target(ByteWriter& response) {
+  board::TargetReset::set_asserted(true);
+  Watchdog::wait(milliseconds{20});
+  board::TargetReset::set_asserted(false);
+  Watchdog::wait(milliseconds{10});
+  put(response, Status::Ok);
+  response.u8(0);  // No sequence of its own for any device.
+}
+
+void Dap::pins(ByteReader& request, ByteWriter& response) const {
+  constexpr microseconds kLongestWait = std::chrono::seconds{3};
+  const PinSet levels{request.u8()};
+  const PinSet selected{request.u8()};
+  const microseconds wait{request.u32()};
+  if (!request.ok()) {
+    return;
+  }
+  if (selected.reset()) {
+    board::TargetReset::set_asserted(!levels.reset());
+  }
+  if (session_.wire() == Wire::Swd) {
+    if (selected.clock()) {
+      board::kSwdClock.set(levels.clock());
+    }
+    if (selected.data()) {
+      board::kSwdDataOut.set(levels.data());
+    }
+    if (selected.jtag_reset()) {
+      board::kJtagReset.set(levels.jtag_reset());
+    }
+  }
+  Watchdog::wait(std::min(wait, kLongestWait));
+  response.u8(PinSet::read());
+}
+
+void Dap::set_clock(ByteReader& request, ByteWriter& response) {
+  const std::uint32_t hz = request.u32();
+  if (!request.ok()) {
+    return;
+  }
+  session_.set_clock(hz);
+  put(response, Status::Ok);
+}
+
+void Dap::sequence(ByteReader& request, ByteWriter& response) {
+  constexpr std::size_t kZeroMeans = 256;
+  const std::uint8_t count = request.u8();
+  const std::size_t bits = count == 0 ? kZeroMeans : count;
+  const auto data = request.bytes(Swd::bytes_for(bits));
+  if (!request.ok()) {
+    return;
+  }
+  put(response, session_.send(data, bits) ? Status::Ok : Status::Error);
+}
+
+void Dap::configure_swd(ByteReader& request, ByteWriter& response) {
+  const std::uint8_t field = request.u8();
+  if (!request.ok()) {
+    return;
+  }
+  SwdOptions options = session_.swd_options();
+  options.turnaround = static_cast<std::uint8_t>((field & 0x03) + 1);
+  options.always_data_phase = (field & 0x04) != 0;
+  session_.set_swd_options(options);
+  put(response, Status::Ok);
+}
+
+void Dap::swd_sequence(ByteReader& request, ByteWriter& response) {
+  const std::uint8_t count = request.u8();
+
+  // Look ahead, so that a bad request is refused whole instead of being half sent.
+  ByteReader ahead{request};
+  std::size_t captured = 0;
+  for (unsigned index = 0; index < count; ++index) {
+    const SequenceEntry entry{ahead.u8()};
+    if (entry.captures()) {
+      captured += entry.bytes();
+    } else {
+      ahead.bytes(entry.bytes());
+    }
+  }
+  if (!ahead.ok() || session_.wire() != Wire::Swd || response.space() < 1 + captured) {
+    request = ahead;
+    put(response, Status::Error);
+    return;
+  }
+
+  put(response, Status::Ok);
+  for (unsigned index = 0; index < count; ++index) {
+    const SequenceEntry entry{request.u8()};
+    const bool done = entry.captures()
+                          ? session_.receive(response.reserve(entry.bytes()), entry.bits())
+                          : session_.send(request.bytes(entry.bytes()), entry.bits());
+    if (!done) {
+      return;
+    }
+  }
+}
+
+void Dap::execute_commands(ByteReader& request, ByteWriter& response) {
+  // Queued commands run at once, as if they had come with `DAP_ExecuteCommands`: the answer is
+  // the same, only sooner.
+  response.rewind(response.size() - 1);
+  response.u8(std::to_underlying(Command::ExecuteCommands));
+
+  const std::uint8_t count = request.u8();
+  const auto ran = response.reserve(1);
+  if (!request.ok()) {
+    return;
+  }
+  ran[0] = 0;
+  // Fewer commands run than were asked for if the request or the room for answers runs out.
+  executing_ = true;
+  while (ran[0] < count && request.remaining() > 0 && response.space() >= kLongestFixedAnswer) {
+    run(request, response);
+    ++ran[0];
+  }
+  executing_ = false;
+}
+
+void Dap::set_sampling(ByteReader& request, ByteWriter& response) {
+  using Sampling = chip::Spi::Sampling;
+  const std::uint8_t late = request.u8();
+  if (!request.ok()) {
+    return;
+  }
+  const bool done = session_.set_sampling(late != 0 ? Sampling::Late : Sampling::Normal);
+  put(response, done ? Status::Ok : Status::Error);
+}
+
+void Dap::start_report(ByteWriter& response) const {
+  put(response, Status::Ok);
+  response.u8(std::to_underlying(start_report_.cause));
+  response.u8(std::to_underlying(start_report_.fault.kind));
+  response.u32(start_report_.fault.address);
+  response.u32(start_report_.fault.detail);
+}
+
+}  // namespace dseg::debug
