@@ -14,8 +14,9 @@ using chip::FaultKind;
 using chip::FaultLog;
 using chip::Watchdog;
 
-Application::Application(const chip::StartReport& start_report)
-    : dap_{session_, trace_, target_supply_, unique_id_.text(), start_report},
+Application::Application(const chip::UniqueId& unique_id, const chip::StartReport& start_report)
+    : unique_id_{unique_id},
+      dap_{session_, trace_, target_supply_, unique_id_.text(), start_report},
       native_{session_, target_supply_},
       usb_{unique_id_.text()} {}
 

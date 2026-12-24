@@ -14,6 +14,7 @@
 using namespace dseg;
 using namespace std::chrono_literals;
 using debug::Ack;
+using debug::PinSet;
 using debug::Request;
 using debug::Swd;
 using debug::SwdOptions;
@@ -24,6 +25,8 @@ namespace {
 
 /// Every way the engine clocks bits: SPI1 at its fastest and slowest, and bit-banging.
 constexpr std::array kClocks{36'000'000U, 18'000'000U, 4'500'000U, 281'250U, 100'000U, 1'000U};
+
+constexpr std::array<std::uint8_t, 1> kOneBit{1};
 
 constexpr Request kReadIdcode{0x02};
 constexpr Request kWriteSelect{0x08};
@@ -209,16 +212,67 @@ TEST_CASE("sequences go out lowest bit first, whole bytes or not") {
 }
 
 TEST_CASE("sequences come in lowest bit first") {
+  // The line is high during the turnaround.
   ScriptedTarget target{
-      "10110010"
+      "."
+      ".0110010"
       "011"};
   const RunningProbe probe{&target};
   const SwdOptions options;
   const Swd swd{options, 4'000'000};
+  swd.send(kOneBit, 1);
   std::array<std::uint8_t, 2> bits{0xFF, 0xFF};
-  swd.receive(bits, 11);
+  swd.receive(bits, 11, Swd::NextDriver::Probe);
   CHECK(bits == std::array<std::uint8_t, 2>{0x4D, 0x06});
-  CHECK(target.seen() == "...........");
+  CHECK(target.seen() == "1...........");
+}
+
+TEST_CASE("the target keeps the line from one sequence to the next") {
+  ScriptedTarget target{
+      "."
+      ".011"
+      "0110"
+      "."};
+  const RunningProbe probe{&target};
+  const SwdOptions options;
+  const Swd swd{options, 4'000'000};
+  swd.send(kOneBit, 1);
+  std::array<std::uint8_t, 2> bits{};
+  swd.receive(std::span{bits}.first(1), 4, Swd::NextDriver::Target);
+  swd.receive(std::span{bits}.last(1), 4, Swd::NextDriver::Probe);
+  CHECK(bits == std::array<std::uint8_t, 2>{0x0D, 0x06});
+  swd.send(kOneBit, 1);
+  CHECK(target.seen() == "1........1");
+}
+
+TEST_CASE("a clock that was set low by hand gives no clock of its own") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedTarget target;
+    const RunningProbe probe{&target};
+    const SwdOptions options;
+    const Swd swd{options, hz};
+    constexpr std::array<std::uint8_t, 2> kBytes{0x9E, 0xE7};
+    Swd::set_pins(PinSet{0}, PinSet{PinSet::kClock});
+    swd.send(kBytes, 16);
+    CHECK(target.seen() == "0111100111100111");
+  }
+}
+
+TEST_CASE("single bits wait for a slow answer, however fast the clock is") {
+  for (const std::uint32_t hz : kClocks) {
+    CAPTURE(hz);
+    ScriptedTarget target{
+        "........"
+        "."
+        "010"
+        "."};
+    RunningProbe probe{&target};
+    probe.model.set_round_trip(60ns);
+    const SwdOptions options;
+    const Swd swd{options, hz};
+    CHECK(swd.access(kReadIdcode, 0).ack == Ack::Wait);
+  }
 }
 
 TEST_CASE("the clock is the fastest that is not above the one asked for") {
@@ -279,8 +333,8 @@ TEST_CASE("data that arrives late needs the late sampling point") {
 TEST_CASE("a slow target may use up nearly the whole clock") {
   // Most bits are read by the SPI, and some one by one.
   for (const bool wait : {false, true}) {
-    ScriptedTarget target{std::string("........") + "." + (wait ? "010" : "100") +
-                          Script::word(0x0BB1'1477) + "."};
+    ScriptedTarget target{std::string("........") + "." +
+                          (wait ? "010" : "100" + Script::word(0x0BB1'1477)) + "."};
     RunningProbe probe{&target};
     probe.model.set_round_trip(1'500ns);
     const SwdOptions options;

@@ -205,6 +205,23 @@ TEST_CASE("a native transfer is refused whole") {
   CHECK(bench.send(kTransfer, reads).status == kOk);
 }
 
+TEST_CASE("the longest native sequence at the slowest clock keeps the watchdog fed") {
+  for (const std::uint8_t wire : {std::uint8_t{1}, std::uint8_t{2}}) {
+    CAPTURE(wire);
+    Bench bench;
+    CHECK(bench.send(kConnect, {wire}) == kDone);
+    CHECK(bench.send(kSetClock, {0xE8, 0x03, 0, 0}).status == kOk);
+    const auto clocks = bench.probe.model.target_clocks();
+    constexpr std::size_t kBytes = NativeProtocol::kMaxFrame - NativeProtocol::kHeaderLength - 2;
+    constexpr std::size_t kBits = (8 * kBytes) - 3;
+    Bytes payload(2 + kBytes, 0x55);
+    payload[0] = static_cast<std::uint8_t>(kBits & 0xFF);
+    payload[1] = static_cast<std::uint8_t>(kBits >> 8);
+    CHECK(bench.send(kSequence, payload) == kDone);
+    CHECK(bench.probe.model.target_clocks() - clocks == kBits);
+  }
+}
+
 TEST_CASE("the native protocol pulls the reset line and measures the supply") {
   Bench bench;
   CHECK(bench.send(kSetReset, {1}) == kDone);

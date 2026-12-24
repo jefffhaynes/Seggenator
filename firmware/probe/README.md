@@ -138,12 +138,13 @@ it. In the bootloader's tests, a simulated computer calls the bootloader in Tiny
 the firmware does something the hardware would not forgive:
 
 - uses a peripheral whose clock is off, or a register the model doesn't know
-- drives a net that a translator or another pin is driving
+- drives a net that a translator, another pin or the target is driving
 - runs an SPI with interrupts on or faster than its pins allow, or lets its receive buffer overrun
 - changes a DMA channel while it runs, or reads the ADC before it is ready
 - gives a USB endpoint two transfers at once, or one while it is closed, or fails one of TinyUSB's own checks
 - leaves the watchdog hungry
-- changes flash out of order, without erasing it first, at too high a clock, or while reading from it
+- changes flash out of order, without erasing it first, at too high a clock, or while reading from it, or reads the
+  chip's unique number at full speed
 
 How fast everything runs follows from the registers that the firmware writes, not from what the firmware takes its clocks
 to be: a wrong setting of the PLL or of the USB PHY gives a serial port at a wrong rate, or a probe that doesn't
@@ -193,7 +194,13 @@ On purpose, and nearly all in how it copes with trouble:
   where a JTAG debug port has nothing, so the abort never arrives.
 - `DAP_JTAG_IDCODE` finds a device behind others that have an IDCODE. The Rust version takes each of them for one bit
   instead of 32.
-- Single bits of JTAG wait at least 62 ns for TDO at any clock, so a long cable costs time and not data.
+- Single bits, in SWD and JTAG, wait at least 62 ns for the target's answer at any clock. Whole bytes come through the
+  SPI, which can't wait, so a cable or a target that is slower than that still needs a slower clock.
+- A JTAG debug port with an instruction register of 8 bits works, as newer ones have it. The Rust version sends it zeros
+  where the ones have to be.
+- A read that waits for a value and never sees it answers `0x11`, as the standard has it: the access was OK and the
+  value was wrong. The Rust version answers `0x10`.
+- A clock of 0 Hz is refused in `DAP_SWJ_Clock`.
 - An instruction register over 64 bits long is refused in `DAP_JTAG_Configure`.
 - `DAP_SWO_ExtendedStatus` answers with the parts that the host asks for, as Arm's firmware does. The Rust version
   always sends 14 bytes.

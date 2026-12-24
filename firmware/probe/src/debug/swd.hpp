@@ -25,6 +25,7 @@
 #include "board/board.hpp"
 #include "chip/clock_tree.hpp"
 #include "chip/spi.hpp"
+#include "debug/pin_set.hpp"
 #include "debug/transfer.hpp"
 #include "debug/wire_clock.hpp"
 
@@ -66,11 +67,23 @@ class Swd {
   /// One transaction. Access-port reads are posted: the value belongs to the previous one.
   [[nodiscard]] Answer access(Request request, std::uint32_t data) const;
 
+  /// The lines that `set_pins` can set.
+  static constexpr PinSet kPins{PinSet::kClock | PinSet::kData | PinSet::kJtagReset};
+  /// Puts the lines in `chosen` at the levels in `levels`, until the next clocks move them. A
+  /// session has to be running.
+  static void set_pins(PinSet levels, PinSet chosen);
+
   /// Sends the first `count` bits of `bits`, lowest first: line resets and switching sequences.
   void send(std::span<const std::uint8_t> bits, std::size_t count) const;
 
+  /// Who drives SWDIO once the bits asked for have arrived.
+  enum class NextDriver : std::uint8_t {
+    Probe,
+    Target,  ///< More bits are to be received right away.
+  };
+
   /// Stores the next `count` bits from the target in `bits`, lowest first.
-  void receive(std::span<std::uint8_t> bits, std::size_t count) const;
+  void receive(std::span<std::uint8_t> bits, std::size_t count, NextDriver next) const;
 
   /// How many bytes hold `bits` bits, as `send` and `receive` take them.
   [[nodiscard]] static constexpr std::size_t bytes_for(std::size_t bits) { return (bits + 7) / 8; }
@@ -92,6 +105,9 @@ class Swd {
   using SpiResult = std::expected<Value, chip::SpiError>;
 
   void start_spi() const;
+  /// Whether SPI1 can take over: the clock is one it can make, and SWCLK rests high, where SPI1
+  /// starts from. `set_pins` may have left it low, and handing it over then would make an edge.
+  [[nodiscard]] bool spi_ready() const;
   /// Gets SPI1 and the pins back to idle after SPI1 has failed in mid-transaction.
   void recover() const;
 
@@ -105,7 +121,7 @@ class Swd {
   static void turn_to_target();
   static void turn_to_probe(bool level);
 
-  // Whole bytes, through SPI1 where the clock allows.
+  // Whole bytes, through SPI1 where it can.
   [[nodiscard]] SpiResult<void> send_bytes(std::uint32_t word, unsigned count) const;
   [[nodiscard]] SpiResult<std::uint32_t> receive_word() const;
 
@@ -113,10 +129,10 @@ class Swd {
   void send_bit(bool bit) const;
   [[nodiscard]] bool receive_bit() const;
   void send_bits(std::uint32_t value, unsigned count) const;
-  /// Clocks up to 64 bits in and returns the first 32.
+  /// Clocks up to 32 bits in.
   [[nodiscard]] std::uint32_t receive_bits(unsigned count) const;
-  /// Lets `count` clocks go by.
-  void skip_bits(unsigned count) const { static_cast<void>(receive_bits(count)); }
+  /// Lets `count` clocks go by, without the wait that reading takes.
+  void skip_bits(unsigned count) const;
 
   board::TargetDrive drive_;
   SwdOptions options_;

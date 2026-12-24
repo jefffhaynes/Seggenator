@@ -89,7 +89,7 @@ class ApplicationBench {
 
   simulator::RunningProbe probe;
   simulator::UsbHost host;
-  app::Application application{{}};
+  app::Application application{probe.unique_id(), {}};
 };
 
 }  // namespace dseg

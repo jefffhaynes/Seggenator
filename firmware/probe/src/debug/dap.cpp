@@ -45,43 +45,6 @@ class SequenceEntry {
   std::uint8_t info_;
 };
 
-/// The pins of `DAP_SWJ_Pins`, a bit for each: their levels, or a choice of them.
-class PinSet {
- public:
-  explicit constexpr PinSet(std::uint8_t bits) : bits_{bits} {}
-
-  static constexpr std::uint8_t kClock = 1U << 0;
-  static constexpr std::uint8_t kData = 1U << 1;
-  static constexpr std::uint8_t kJtagDataOut = 1U << 2;
-  static constexpr std::uint8_t kJtagDataIn = 1U << 3;
-  static constexpr std::uint8_t kJtagReset = 1U << 5;
-  static constexpr std::uint8_t kReset = 1U << 7;
-
-  [[nodiscard]] constexpr bool has(std::uint8_t pin) const { return (bits_ & pin) != 0; }
-  [[nodiscard]] constexpr std::uint8_t bits() const { return bits_; }
-
-  /// Whether the pins in `chosen` have the same levels in both.
-  [[nodiscard]] constexpr bool matches(PinSet other, PinSet chosen) const {
-    return ((bits_ ^ other.bits_) & chosen.bits_) == 0;
-  }
-
-  /// The levels on the probe's side of the translators, and nRESET's as the ADC sees it: it
-  /// follows the line within a few milliseconds.
-  [[nodiscard]] static PinSet read(const board::TargetSupply& supply) {
-    unsigned bits = 0;
-    bits |= board::kSwdClock.is_high() ? kClock : 0U;
-    bits |= board::kSwdDataIn.is_high() ? kData : 0U;
-    bits |= board::kJtagDataOut.is_high() ? kJtagDataOut : 0U;
-    bits |= board::kJtagDataIn.is_high() ? kJtagDataIn : 0U;
-    bits |= board::kJtagReset.is_high() ? kJtagReset : 0U;
-    bits |= supply.reset_is_high() ? kReset : 0U;
-    return PinSet{static_cast<std::uint8_t>(bits)};
-  }
-
- private:
-  std::uint8_t bits_;
-};
-
 }  // namespace
 
 Dap::Reply Dap::handle(std::span<const std::uint8_t> request, std::span<std::uint8_t> response) {
@@ -133,8 +96,9 @@ bool Dap::dispatch(Command command, ByteReader& request, ByteWriter& response) {
       transfer_block(request, response);
       return true;
     case Command::TransferAbort:
-      // Transfers are over before the next packet is read, so there is never one to abort. The
-      // command has no answer.
+      // The next packet is only read when the transfers in this one are over, so there is never
+      // one to abort. They don't take long, either: the first that a target leaves unanswered for
+      // `Session::kLongestRetry` is the last. The command has no answer.
       response.rewind(response.size() - 1);
       return true;
     case Command::WriteAbort:
@@ -425,46 +389,38 @@ void Dap::pins(ByteReader& request, ByteWriter& response) {
   if (!request.ok()) {
     return;
   }
-  if (chosen.has(PinSet::kReset)) {
-    session_.set_reset(!levels.has(PinSet::kReset));
-  }
-  std::uint8_t set = PinSet::kReset;
-  if (const Wire wire = session_.wire(); wire != Wire::None) {
-    const bool jtag = wire == Wire::Jtag;
-    set |= PinSet::kClock | PinSet::kData | PinSet::kJtagReset;
-    if (chosen.has(PinSet::kClock)) {
-      (jtag ? board::kJtagClock : board::kSwdClock).set(levels.has(PinSet::kClock));
-    }
-    if (chosen.has(PinSet::kData)) {
-      board::kSwdDataOut.set(levels.has(PinSet::kData));
-    }
-    if (jtag) {
-      set |= PinSet::kJtagDataOut;
-      if (chosen.has(PinSet::kJtagDataOut)) {
-        board::kJtagDataOut.set(levels.has(PinSet::kJtagDataOut));
-      }
-    }
-    if (chosen.has(PinSet::kJtagReset)) {
-      board::kJtagReset.set(levels.has(PinSet::kJtagReset));
-    }
-  }
+  const PinSet awaited = session_.set_pins(levels, chosen);
 
   // The host gives the pins some time to get where it has set them, and no more than they need. The
   // slowest is nRESET, behind its filter.
   constexpr milliseconds kStep{1};
-  const PinSet awaited{static_cast<std::uint8_t>(chosen.bits() & set)};
   const chip::Deadline patience{std::min(wait, kLongestWait)};
-  PinSet now = PinSet::read(supply_);
+  PinSet now = read_pins();
   while (!now.matches(levels, awaited) && !patience.expired()) {
     Watchdog::wait(kStep);
-    now = PinSet::read(supply_);
+    now = read_pins();
   }
   response.u8(now.bits());
+}
+
+PinSet Dap::read_pins() const {
+  unsigned bits = 0;
+  bits |= board::kSwdClock.is_high() ? PinSet::kClock : 0;
+  bits |= board::kSwdDataIn.is_high() ? PinSet::kData : 0;
+  bits |= board::kJtagDataOut.is_high() ? PinSet::kJtagDataOut : 0;
+  bits |= board::kJtagDataIn.is_high() ? PinSet::kJtagDataIn : 0;
+  bits |= board::kJtagReset.is_high() ? PinSet::kJtagReset : 0;
+  bits |= supply_.reset_is_high() ? PinSet::kReset : 0;
+  return PinSet{bits};
 }
 
 void Dap::set_clock(ByteReader& request, ByteWriter& response) {
   const std::uint32_t hz = request.u32();
   if (!request.ok()) {
+    return;
+  }
+  if (hz == 0) {
+    put(response, Status::Error);
     return;
   }
   session_.set_clock(hz);
@@ -517,9 +473,16 @@ void Dap::swd_sequence(ByteReader& request, ByteWriter& response) {
   put(response, Status::Ok);
   for (unsigned index = 0; index < count; ++index) {
     const SequenceEntry entry{request.u8()};
-    const bool done = entry.captures()
-                          ? session_.receive(response.reserve(entry.bytes()), entry.bits())
-                          : session_.send(request.bytes(entry.bytes()), entry.bits());
+    bool done = false;
+    if (entry.captures()) {
+      // The target keeps the line while what comes next is from there, too.
+      ByteReader next{request};
+      const bool more = index + 1 < count && SequenceEntry{next.u8()}.captures();
+      done = session_.receive(response.reserve(entry.bytes()), entry.bits(),
+                              more ? Swd::NextDriver::Target : Swd::NextDriver::Probe);
+    } else {
+      done = session_.send(request.bytes(entry.bytes()), entry.bits());
+    }
     if (!done) {
       return;
     }

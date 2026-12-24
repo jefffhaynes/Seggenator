@@ -162,6 +162,7 @@ std::uint32_t ProbeModel::read(std::uint32_t address) {
     return offset == kInput ? input_levels(port) : ports_.at(port).read(offset);
   }
   if (address >= kUniqueId && address < kUniqueId + 12) {
+    require_flash_speed();
     return 0x0123'4567 + (0x1111'1111 * ((address - kUniqueId) / 4));
   }
   if (RegisterBlock* const peripheral = find_peripheral(block)) {
@@ -212,6 +213,7 @@ void ProbeModel::write(std::uint32_t address, std::uint32_t value) {
       button_pulled_since_ = now_;
     }
     check_nets();
+    check_data_direction();
     if (!outputs(A, 7) || (outputs(B, 11) && ports_[B].latch(11))) {
       fighting_since_.reset();
     } else if (!fighting_since_) {
@@ -326,10 +328,15 @@ void ProbeModel::check_flash_conditions() const {
   if (!clocks_.internal_oscillator_on()) {
     throw Failure{"flash was changed with the internal oscillator off"};
   }
-  // Flash runs at half of the core's clock, and stands 60 MHz.
+  require_flash_speed();
+}
+
+void ProbeModel::require_flash_speed() const {
+  // Flash runs at half of the core's clock, and stands 60 MHz. The application's code is not read
+  // from there: the chip has copied it to memory that keeps up.
   constexpr std::uint32_t kHighestHz = 120'000'000;
   if (clocks_.core_hz() > kHighestHz) {
-    throw Failure{"flash was changed with the core at more than 120 MHz"};
+    throw Failure{"flash was used with the core at more than 120 MHz"};
   }
 }
 
@@ -489,6 +496,12 @@ void ProbeModel::check_nets() const {
   forbid(true, C, 11, "U8 drives it");
   forbid(true, C, 2, "it senses the target's reset");
   forbid(true, C, 3, "the BOOT button grounds it");
+}
+
+void ProbeModel::check_data_direction() const {
+  if (swd_ != nullptr && data_towards_target() && swd_->driving()) {
+    throw Failure{"U5 drives SWDIO towards the target while the target drives it"};
+  }
 }
 
 bool ProbeModel::output_level(Port port, unsigned pin, bool spi_level) const {

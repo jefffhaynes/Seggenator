@@ -21,7 +21,7 @@ namespace dseg::app {
 /// longer feed the watchdog themselves.
 class Application {
  public:
-  explicit Application(const chip::StartReport& start_report);
+  Application(const chip::UniqueId& unique_id, const chip::StartReport& start_report);
 
   /// Starts, then steps for good.
   [[noreturn]] void run();

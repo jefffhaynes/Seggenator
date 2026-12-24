@@ -136,7 +136,7 @@ struct SimulatedProbe {
   std::variant<CallbackTarget, CallbackChain> target;
   simulator::RunningProbe probe;
   simulator::UsbHost host{probe.model};
-  app::Application application{{}};
+  app::Application application{probe.unique_id(), {}};
   std::string error;
 };
 

@@ -70,6 +70,7 @@ class Port {
       : low_{base},
         high_{base + 0x04},
         input_{base + 0x08},
+        latches_{base + 0x0C},
         set_{base + 0x10},
         clear_{base + 0x14} {}
 
@@ -83,11 +84,14 @@ class Port {
   [[gnu::always_inline]] void set(std::uint32_t pins) const { set_.write(pins); }
   [[gnu::always_inline]] void clear(std::uint32_t pins) const { clear_.write(pins); }
   [[nodiscard, gnu::always_inline]] std::uint32_t levels() const { return input_.read(); }
+  /// What `set` and `clear` have left, whatever the pins' modes.
+  [[nodiscard, gnu::always_inline]] std::uint32_t latches() const { return latches_.read(); }
 
  private:
   RawRegister low_;
   RawRegister high_;
   RawRegister input_;
+  RawRegister latches_;
   RawRegister set_;
   RawRegister clear_;
 };
@@ -115,6 +119,10 @@ class Pin {
     }
   }
   [[nodiscard, gnu::always_inline]] bool is_high() const { return (port_.levels() & mask_) != 0; }
+  /// Whether the pin was last set high, also while a peripheral has it.
+  [[nodiscard, gnu::always_inline]] bool set_to_high() const {
+    return (port_.latches() & mask_) != 0;
+  }
 
  private:
   Port port_;

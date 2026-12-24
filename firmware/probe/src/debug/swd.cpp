@@ -76,6 +76,8 @@ void Swd::start_spi() const {
   }
 }
 
+bool Swd::spi_ready() const { return clock_.divider() && kSwdClock.set_to_high(); }
+
 void Swd::recover() const {
   kSpi1Bus.stop();
   start_spi();
@@ -179,7 +181,7 @@ void Swd::turn_to_probe(bool level) {
 }
 
 auto Swd::send_bytes(std::uint32_t word, unsigned count) const -> SpiResult<void> {
-  if (!clock_.divider()) {
+  if (!spi_ready()) {
     send_bits(word, 8 * count);
     return {};
   }
@@ -193,7 +195,7 @@ auto Swd::send_bytes(std::uint32_t word, unsigned count) const -> SpiResult<void
 }
 
 auto Swd::receive_word() const -> SpiResult<std::uint32_t> {
-  if (!clock_.divider()) {
+  if (!spi_ready()) {
     return receive_bits(kDataBits);
   }
   board::kGpioA.configure_low(kSpiIn);
@@ -212,7 +214,7 @@ void Swd::send_bit(bool bit) const {
 
 bool Swd::receive_bit() const {
   kSwdClock.set_low();
-  platform::Cpu::spin(clock_.half_period());
+  platform::Cpu::spin(clock_.answer_time());
   const bool bit = kSwdDataIn.is_high();
   kSwdClock.set_high();
   platform::Cpu::spin(clock_.half_period());
@@ -228,12 +230,30 @@ void Swd::send_bits(std::uint32_t value, unsigned count) const {
 std::uint32_t Swd::receive_bits(unsigned count) const {
   std::uint32_t value = 0;
   for (unsigned bit = 0; bit < count; ++bit) {
-    const std::uint32_t level = receive_bit() ? 1 : 0;
-    if (bit < kDataBits) {
-      value |= level << bit;
-    }
+    value |= (receive_bit() ? 1U : 0U) << bit;
   }
   return value;
+}
+
+void Swd::skip_bits(unsigned count) const {
+  for (; count > 0; --count) {
+    kSwdClock.set_low();
+    platform::Cpu::spin(clock_.half_period());
+    kSwdClock.set_high();
+    platform::Cpu::spin(clock_.half_period());
+  }
+}
+
+void Swd::set_pins(PinSet levels, PinSet chosen) {
+  if (chosen.has(PinSet::kClock)) {
+    kSwdClock.set(levels.has(PinSet::kClock));
+  }
+  if (chosen.has(PinSet::kData)) {
+    kSwdDataOut.set(levels.has(PinSet::kData));
+  }
+  if (chosen.has(PinSet::kJtagReset)) {
+    board::kJtagReset.set(levels.has(PinSet::kJtagReset));
+  }
 }
 
 void Swd::send(std::span<const std::uint8_t> bits, std::size_t count) const {
@@ -250,14 +270,16 @@ void Swd::send(std::span<const std::uint8_t> bits, std::size_t count) const {
   }
 }
 
-void Swd::receive(std::span<std::uint8_t> bits, std::size_t count) const {
+void Swd::receive(std::span<std::uint8_t> bits, std::size_t count, NextDriver next) const {
   turn_to_target();
   for (std::uint8_t& byte : bits.first(bytes_for(count))) {
     const auto wanted = static_cast<unsigned>(std::min<std::size_t>(count, 8));
     byte = static_cast<std::uint8_t>(receive_bits(wanted));
     count -= wanted;
   }
-  turn_to_probe(true);
+  if (next == NextDriver::Probe) {
+    turn_to_probe(true);
+  }
 }
 
 }  // namespace dseg::debug

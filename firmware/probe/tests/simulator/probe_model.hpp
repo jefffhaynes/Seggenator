@@ -183,6 +183,8 @@ class ProbeModel final : public platform::Machine {
 
   /// Throws if two outputs are on one net, or a sense pin is driven.
   void check_nets() const;
+  /// Throws if the probe and the target both drive SWDIO.
+  void check_data_direction() const;
   /// Passes an edge of the probe's SWCLK or TCK on to the target.
   void update_clock();
   /// Passes a change of the target's nRESET on to it.
@@ -216,6 +218,8 @@ class ProbeModel final : public platform::Machine {
   void write_checksum_unit(std::uint32_t offset, std::uint32_t value);
   /// Throws unless an erasure or a programming of flash could start now.
   void check_flash_conditions() const;
+  /// Throws if the core is too fast for what is read or written at flash's own speed.
+  void require_flash_speed() const;
 
   static constexpr std::uint32_t kAccessCycles = 4;
   static constexpr std::uint32_t kSpinCycles = 3;

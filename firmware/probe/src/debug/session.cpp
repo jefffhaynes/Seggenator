@@ -1,5 +1,7 @@
 #include "debug/session.hpp"
 
+#include <algorithm>
+
 #include "chip/time.hpp"
 #include "chip/watchdog.hpp"
 
@@ -82,26 +84,51 @@ bool Session::select(std::size_t device) {
   return jtag == nullptr || jtag->select(device);
 }
 
-bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
-  Watchdog::feed();
-  if (const auto* const swd = std::get_if<Swd>(&wire_)) {
-    swd->send(bits, count);
-    return true;
+PinSet Session::set_pins(PinSet levels, PinSet chosen) {
+  constexpr PinSet kReset{PinSet::kReset};
+  if (chosen.has(PinSet::kReset)) {
+    set_reset(!levels.has(PinSet::kReset));
   }
-  if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
-    jtag->send(bits, count);
-    return true;
+  switch (wire()) {
+    case Wire::Swd:
+      Swd::set_pins(levels, chosen);
+      return chosen.both(kReset.either(Swd::kPins));
+    case Wire::Jtag:
+      Jtag::set_pins(levels, chosen);
+      return chosen.both(kReset.either(Jtag::kPins));
+    case Wire::None:
+      break;
   }
-  return false;
+  return chosen.both(kReset);
 }
 
-bool Session::receive(std::span<std::uint8_t> bits, std::size_t count) {
+bool Session::send(std::span<const std::uint8_t> bits, std::size_t count) {
+  // At the slowest clock a long sequence takes longer than the watchdog waits, so it goes out in
+  // pieces of a quarter of a second at most.
+  constexpr std::size_t kPiece = 256;
+  while (count > 0) {
+    const std::size_t piece = std::min(count, kPiece);
+    Watchdog::feed();
+    if (const auto* const swd = std::get_if<Swd>(&wire_)) {
+      swd->send(bits, piece);
+    } else if (auto* const jtag = std::get_if<Jtag>(&wire_)) {
+      jtag->send(bits, piece);
+    } else {
+      return false;
+    }
+    bits = bits.subspan(Swd::bytes_for(piece));
+    count -= piece;
+  }
+  return true;
+}
+
+bool Session::receive(std::span<std::uint8_t> bits, std::size_t count, Swd::NextDriver next) {
   const auto* const swd = std::get_if<Swd>(&wire_);
   if (swd == nullptr) {
     return false;
   }
   Watchdog::feed();
-  swd->receive(bits, count);
+  swd->receive(bits, count, next);
   return true;
 }
 

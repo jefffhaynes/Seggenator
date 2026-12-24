@@ -9,6 +9,7 @@
 
 #include "chip/fault_log.hpp"
 #include "core/byte_io.hpp"
+#include "debug/pin_set.hpp"
 #include "debug/session.hpp"
 #include "debug/supply_commands.hpp"
 #include "debug/trace_commands.hpp"
@@ -103,6 +104,10 @@ class Dap {
   void execute_commands(core::ByteReader& request, core::ByteWriter& response);
   void set_sampling(core::ByteReader& request, core::ByteWriter& response);
   void start_report(core::ByteWriter& response) const;
+
+  /// The levels on the probe's side of the translators, and nRESET's as the ADC sees it: it
+  /// follows the line within a few milliseconds.
+  [[nodiscard]] PinSet read_pins() const;
 
   static void put(core::ByteWriter& response, Status status);
 

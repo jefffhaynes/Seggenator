@@ -16,6 +16,7 @@
 #include "core/byte_io.hpp"
 #include "debug/jtag.hpp"
 #include "debug/jtag_chain.hpp"
+#include "debug/pin_set.hpp"
 #include "debug/swd.hpp"
 #include "debug/transfer.hpp"
 
@@ -72,10 +73,13 @@ class Session {
   /// there is only one, any will do. False if the chain has no such device. See `Jtag::select`.
   [[nodiscard]] bool select(std::size_t device);
 
+  /// Puts the lines in `chosen` at the levels in `levels`, and returns those that are the probe's
+  /// to set: without a session, only nRESET.
+  PinSet set_pins(PinSet levels, PinSet chosen);
   /// Sends raw bits on SWDIO or TMS, lowest first. False if there is no session.
   [[nodiscard]] bool send(std::span<const std::uint8_t> bits, std::size_t count);
-  /// Receives raw bits on SWDIO, lowest first. False if there is no SWD session.
-  [[nodiscard]] bool receive(std::span<std::uint8_t> bits, std::size_t count);
+  /// See `Swd::receive`. False if there is no SWD session.
+  [[nodiscard]] bool receive(std::span<std::uint8_t> bits, std::size_t count, Swd::NextDriver next);
   /// See `Jtag::exchange`. False if there is no JTAG session, too.
   [[nodiscard]] bool exchange(bool tms, std::span<const std::uint8_t> tdi,
                               std::span<std::uint8_t> tdo, std::size_t count);
