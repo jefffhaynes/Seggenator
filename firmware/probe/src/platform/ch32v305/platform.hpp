@@ -84,6 +84,10 @@ class Cpu {
   /// written, and the program read again what it may have kept in registers.
   [[gnu::always_inline]] static void synchronize_memory() { asm volatile("fence" : : : "memory"); }
 
+  /// A C library's way to stop where one of its own checks has failed, for somebody who has a
+  /// debugger on the program. Here it does nothing, and the library goes on to return an error.
+  static void library_check_failed() {}
+
   /// Leaves this program for the one that starts at `address`. The barrier drops instructions
   /// that the core has fetched ahead.
   [[noreturn]] static void jump(std::uint32_t address) {

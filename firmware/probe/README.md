@@ -58,7 +58,7 @@ Each directory may use the ones above it in this table, and none below.
 | `src/` | What is in it |
 |---|---|
 | `platform/` | `Bus` and `Cpu`: register accesses and special instructions. One version for the chip, one for the simulator |
-| `core/` | Small tools that know nothing of the hardware: packet readers and writers |
+| `core/` | Small tools that know nothing of the hardware: packet readers and writers, and callbacks |
 | `chip/` | Drivers for the CH32V305, its start-up code and linker scripts |
 | `board/` | The pin map, what the probe drives when, and its USB identity |
 | `debug/` | SWD, JTAG, the debug session, trace capture, and the commands of CMSIS-DAP and of dseg's own protocol |
@@ -68,10 +68,11 @@ Each directory may use the ones above it in this table, and none below.
 
 ## How it stays up
 
-- **One loop, no threads.** `Application::run` does one thing after another, so nothing needs a lock. Only two kinds of
-  interrupt run in between: the USB controller's, which queues events for the loop, and those of the DMA channels that
-  receive trace and serial data, which count how often they have filled their ring. That count is how a lost byte is
-  noticed.
+- **One loop, no threads.** `Application::run` does one thing after another. Only three kinds of interrupt run in
+  between, and none of them interrupts another: the USB controller's, which queues events for the loop; those of the DMA
+  channels that receive trace and serial data, which count how often they have filled their ring, so that a lost byte is
+  noticed; and a timer's, which checks the target's power. The few things that they share with the loop are changed
+  under an `InterruptLock`.
 - **Nothing waits for the host or the target.** Trace and serial data that nobody reads is dropped, and the trace
   status says so. Data to the target leaves by DMA.
 - **A watchdog** that nothing can turn off resets a stuck probe after about two seconds. Code that may take longer than
@@ -80,10 +81,12 @@ Each directory may use the ones above it in this table, and none below.
 - **Every wait ends**: for the crystal, for SPI, for a target that keeps answering WAIT.
 - **A fault is remembered.** An exception, a failed bounds check or an unexpected interrupt is written to the backup
   registers, and the probe restarts. The host reads what happened with the vendor command `0x84`.
-- **The target is let go** when a session ends, however it ends, and when USB is unplugged.
+- **The target is let go**, its debug lines and nRESET, when a session ends, however it ends, and when nobody can use it
+  any more: USB is unplugged or reset, or the computer goes to sleep. The blue LED goes out and a trace capture ends,
+  too.
 - **The target's power is watched.** The probe's 3.3 V only goes on while the target's supply pin is dead, and goes off
-  within about 10 ms if the voltage leaves its range. It stays on when USB is reset, so that a target doesn't restart
-  with the host.
+  within about 10 ms if the voltage leaves its range, whatever command the loop is busy with. It stays on when USB is
+  reset or the computer sleeps, so that a target doesn't restart with the host.
 
 ## The bootloader
 
@@ -118,13 +121,16 @@ Two things to know when you write flash through the test pads:
 
 The tests don't replace the drivers with fakes. They run the real ones on `ProbeModel` (`tests/simulator`), a model
 of the chip's registers and the board's nets, down to the levels on the debug cable, each bit on the serial lines and
-the voltages at the ADC. On the other side, `UsbHost` stands in for TinyUSB and the computer, packet by packet. The
-model fails a test when the firmware does something the hardware would not forgive:
+the voltages at the ADC. The application's tests run the real TinyUSB, too, on a model of the USB controller, with
+`UsbHost` as the computer at the other end of the cable. It enumerates the probe, resets the bus, sleeps, and unplugs
+it. In the bootloader's tests, a simulated computer calls the bootloader in TinyUSB's place. The model fails a test when
+the firmware does something the hardware would not forgive:
 
 - uses a peripheral whose clock is off, or a register the model doesn't know
 - drives a net that a translator or another pin is driving
 - runs an SPI with interrupts on or faster than its pins allow, or lets its receive buffer overrun
-- changes a DMA channel while it runs, gives a USB endpoint two transfers at once, or reads the ADC before it is ready
+- changes a DMA channel while it runs, or reads the ADC before it is ready
+- gives a USB endpoint two transfers at once, or one while it is closed, or fails one of TinyUSB's own checks
 - leaves the watchdog hungry
 - changes flash out of order, without erasing it first, at too high a clock, or while reading from it
 
@@ -157,7 +163,14 @@ On purpose, and nearly all in how it copes with trouble:
   four too, but takes one at a time, so a host that sends more first stalls. `dseg-core` is such a host.
 - On a full-speed port, such as one behind an old hub, packets are 64 bytes and `DAP_Info` says so. The Rust version
   still promises 512 there, and takes a request over 64 bytes for several.
-- nRESET is let go when USB is unplugged or reset, not only the debug lines.
+- nRESET is let go when a session ends and when USB is unplugged or reset, not only the debug lines. The Rust version
+  keeps holding it.
+- The target is let go when the computer sleeps, too.
+- The target's power is checked during a long command, not only between two of them, and it only counts as on once the
+  voltage has settled.
+- The vendor command `0x80` takes 0 and 1 and answers anything else with an error. The Rust version switches the power
+  on for any number but 0.
+- `DAP_SWJ_Pins` answers as soon as the pins that it waits for have the levels asked for.
 - An SPI that stops answering costs one access instead of hanging the probe.
 - `DAP_WriteABORT` over JTAG uses the debug port's ABORT instruction. The Rust version writes to address 0 of DPACC,
   where a JTAG debug port has nothing, so the abort never arrives.

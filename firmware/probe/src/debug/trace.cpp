@@ -33,6 +33,12 @@ void Trace::stop() {
   }
 }
 
+void Trace::reset() {
+  stop();
+  ring_.clear();
+  transport_ = Transport::None;
+}
+
 bool Trace::take_overrun() {
   const bool ring_overrun = ring_.take_overrun();
   return (running_ && kUsart1Port.overrun()) || ring_overrun;

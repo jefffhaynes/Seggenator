@@ -40,18 +40,17 @@ void Application::step() {
     chip::FailedStarts::clear();
   }
   usb_.poll();
-  if (!usb_.configured()) {
+  if (!usb_.in_use()) {
     // Nobody is left to end the session, so let go of the target. Its power stays as it is: a
     // target that runs from the probe should not restart because the host did.
     session_.disconnect();
-    board::TargetReset::set_asserted(false);
-    trace_.stop();
+    trace_.reset();
+    board::StatusLed::turn_off();
   }
   serve_dap();
   serve_native();
   forward_trace();
   bridge_serial_port();
-  target_supply_.watch();
   if (bootloader_requested_ || usb_.detach_requested()) {
     enter_bootloader();
   }

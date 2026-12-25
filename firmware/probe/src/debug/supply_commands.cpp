@@ -21,15 +21,16 @@ bool SupplyCommands::run(std::uint8_t id, ByteReader& request, ByteWriter& respo
 void SupplyCommands::switch_supply(ByteReader& request, ByteWriter& response) {
   constexpr std::uint8_t kOk = 0x00;
   constexpr std::uint8_t kError = 0xFF;
-  const bool on = request.u8() != 0;
+  const std::uint8_t on = request.u8();
   if (!request.ok()) {
     return;
   }
-  bool done = true;
-  if (on) {
+  // A host that sends anything else means something the probe does not know, so nothing changes.
+  bool done = on <= 1;
+  if (on == 1) {
     done = supply_.switch_on();
-  } else {
-    board::TargetSupply::switch_off();
+  } else if (on == 0) {
+    supply_.switch_off();
   }
   response.u8(done ? kOk : kError);
   response.u16(supply_.millivolts().value_or(0));

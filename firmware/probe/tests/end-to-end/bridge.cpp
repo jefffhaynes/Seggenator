@@ -106,16 +106,18 @@ struct SimulatedProbe {
   /// answer's length: 0 if there is none, or -1 if the firmware mistreated the hardware.
   std::ptrdiff_t exchange(usb::Endpoint to, std::span<const std::uint8_t> request,
                           usb::Endpoint from, std::span<std::uint8_t> response) {
-    // An answer takes one pass of the main loop to make and one to send.
-    constexpr int kPasses = 3;
+    // The firmware works on a request in the pass of its main loop that finds it, so nothing comes
+    // any more once nothing has moved on the bus for a few passes.
+    constexpr int kQuietPasses = 3;
     try {
       host.send(to, request);
-      for (int pass = 0; pass < kPasses; ++pass) {
+      for (int quiet = 0; quiet < kQuietPasses;) {
         application.step();
         if (const auto answer = host.receive(from, response.size())) {
           std::ranges::copy(*answer, response.begin());
           return static_cast<std::ptrdiff_t>(answer->size());
         }
+        quiet = host.idle() ? quiet + 1 : 0;
       }
       return 0;
     } catch (const std::exception& failure) {
@@ -126,12 +128,14 @@ struct SimulatedProbe {
 
   void plug_in() {
     application.start();
-    application.step();
+    while (!host.configured()) {
+      application.step();
+    }
   }
 
   std::variant<CallbackTarget, CallbackChain> target;
   simulator::RunningProbe probe;
-  simulator::UsbHost host;
+  simulator::UsbHost host{probe.model};
   app::Application application{{}};
   std::string error;
 };

@@ -32,6 +32,7 @@ inline constexpr Peripheral kDma1{Peripheral::Bus::Ahb, 0};
 inline constexpr Peripheral kDma2{Peripheral::Bus::Ahb, 1};
 inline constexpr Peripheral kChecksumUnit{Peripheral::Bus::Ahb, 6};
 inline constexpr Peripheral kUsbHighSpeed{Peripheral::Bus::Ahb, 11};
+inline constexpr Peripheral kTimer6{Peripheral::Bus::Apb1, 4};
 inline constexpr Peripheral kSpi2{Peripheral::Bus::Apb1, 14};
 inline constexpr Peripheral kUart4{Peripheral::Bus::Apb1, 19};
 inline constexpr Peripheral kBackupInterface{Peripheral::Bus::Apb1, 27};

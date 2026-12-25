@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-#include "board/board.hpp"
 #include "board/identity.hpp"
 
 namespace dseg::debug {
@@ -177,7 +176,7 @@ auto NativeProtocol::set_reset(ByteReader& request) -> Status {
   if (!complete(request) || asserted > 1) {
     return Status::Malformed;
   }
-  board::TargetReset::set_asserted(asserted == 1);
+  session_.set_reset(asserted == 1);
   return Status::Ok;
 }
 

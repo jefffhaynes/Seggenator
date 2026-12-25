@@ -29,7 +29,9 @@ class AnalogModel final : public RegisterBlock {
 
   // What is on the cable.
 
-  /// The target has a supply of its own, with this voltage. None if 0.
+  /// The target has had this supply for longer than the filters take.
+  void start_with_target_supply(double millivolts);
+  /// The target has a supply of its own from now on, with this voltage. None if 0.
   void set_target_supply(double millivolts, std::uint64_t now);
   /// The target's supply line is shorted to ground, or no longer is.
   void set_shorted(bool shorted, std::uint64_t now);
@@ -42,6 +44,7 @@ class AnalogModel final : public RegisterBlock {
  private:
   /// Brings the voltages from `settled_at_` to `now`, with nothing changing in between.
   void settle(std::uint64_t now);
+  void settle_step(std::uint64_t now);
   /// What the converter makes of a channel, its own error included.
   [[nodiscard]] std::uint32_t convert(std::uint32_t channel) const;
   void start(std::uint64_t now);
@@ -70,7 +73,8 @@ class AnalogModel final : public RegisterBlock {
   bool shorted_ = false;
   double target_supply_ = 0;
   double supply_ = 0;
-  /// The reset line behind its filter.
+  // The two lines behind their filters.
+  double filtered_supply_ = 0;
   double filtered_reset_ = 0;
   std::uint64_t settled_at_ = 0;
 };

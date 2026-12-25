@@ -18,15 +18,7 @@ target_include_directories(firmware PUBLIC src/platform/ch32v305)
 # The stack is 4 KiB, so no function may take a large part of it.
 target_compile_options(firmware PRIVATE -Wframe-larger-than=512)
 
-FetchContent_MakeAvailable(tinyusb)
-add_library(tinyusb STATIC
-  ${tinyusb_SOURCE_DIR}/src/tusb.c
-  ${tinyusb_SOURCE_DIR}/src/common/tusb_fifo.c
-  ${tinyusb_SOURCE_DIR}/src/device/usbd.c
-  ${tinyusb_SOURCE_DIR}/src/class/dfu/dfu_rt_device.c
-  ${tinyusb_SOURCE_DIR}/src/portable/wch/usbhs_v1/dcd_wch_usbhs_v1.c
-)
-target_include_directories(tinyusb SYSTEM PUBLIC ${tinyusb_SOURCE_DIR}/src src/usb/tinyusb)
+include(cmake/tinyusb.cmake)
 
 # add_image(<target> <linker script>): makes the target an image for the chip's flash, as
 # <target>.elf and <target>.bin.

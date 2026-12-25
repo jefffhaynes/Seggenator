@@ -17,17 +17,29 @@ add_library(simulator STATIC
   tests/simulator/dma_model.cpp
   tests/simulator/flash_model.cpp
   tests/simulator/gpio_model.cpp
+  tests/simulator/interrupt_controller.cpp
   tests/simulator/memory_map.cpp
   tests/simulator/probe_model.cpp
   tests/simulator/serial_model.cpp
   tests/simulator/spi_model.cpp
   tests/simulator/tap_chain.cpp
+  tests/simulator/timer_model.cpp
   tests/simulator/uart_model.cpp
-  tests/simulator/usb_host.cpp
 )
 target_include_directories(simulator PUBLIC tests)
 target_link_libraries(simulator PUBLIC firmware PRIVATE strict_warnings)
 lint(simulator)
+
+# The application's USB side, with the real USB stack and a computer on the other end. Apart from the
+# simulator because the bootloader has a USB side of its own, and a program can hold only one.
+include(cmake/tinyusb.cmake)
+add_library(usb-host STATIC
+  src/usb/tinyusb.cpp
+  tests/simulator/usb_controller.cpp
+  tests/simulator/usb_host.cpp
+)
+target_link_libraries(usb-host PUBLIC simulator tinyusb PRIVATE strict_warnings)
+lint(usb-host)
 
 FetchContent_MakeAvailable(doctest)
 
@@ -48,7 +60,7 @@ add_executable(unit-tests
   tests/unit/trace_test.cpp
 )
 target_include_directories(unit-tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
-target_link_libraries(unit-tests PRIVATE simulator strict_warnings)
+target_link_libraries(unit-tests PRIVATE usb-host strict_warnings)
 lint(unit-tests)
 
 enable_testing()
@@ -64,5 +76,5 @@ endforeach()
 # What the end-to-end tests link: the firmware's debug side and the simulated probe behind a C
 # interface. See tests/end-to-end.
 add_library(probe-bridge STATIC tests/end-to-end/bridge.cpp)
-target_link_libraries(probe-bridge PRIVATE simulator strict_warnings)
+target_link_libraries(probe-bridge PRIVATE usb-host strict_warnings)
 lint(probe-bridge)

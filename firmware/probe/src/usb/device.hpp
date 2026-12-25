@@ -14,8 +14,7 @@ namespace dseg::usb {
 
 /// The probe as a USB device: its interfaces, and what the USB stack reports about them.
 ///
-/// `start`, `poll` and `configured` are the stack's side, so they are where it is: in
-/// `tinyusb.cpp` for the chip. The tests have a stand-in with a host in it.
+/// `start` and `poll` are the stack's side, so they are where it is: in `tinyusb.cpp`.
 class Device {
  public:
   /// `serial_number` has to outlive the device.
@@ -32,8 +31,11 @@ class Device {
   /// the host's control requests go unanswered.
   void poll();
 
-  /// Whether a host has the device configured.
-  [[nodiscard]] bool configured() const;
+  /// Whether a computer has the device configured and is awake.
+  ///
+  /// The probe can't tell whether its cable has been pulled if something else keeps it powered.
+  /// All it notices is that the bus has gone quiet, as it does when the computer sleeps.
+  [[nodiscard]] bool in_use() const { return configured_ && !suspended_; }
 
   [[nodiscard]] DapInterface& dap() { return dap_; }
   [[nodiscard]] StreamSender& trace() { return trace_; }
@@ -51,8 +53,12 @@ class Device {
   [[nodiscard]] bool opened(Interface first, Speed speed);
   /// A transfer has ended, after `length` bytes.
   void transfer_done(Endpoint endpoint, std::size_t length);
-  /// The bus was reset. Whatever was under way is gone.
+  /// The bus was reset, or the host has turned the configuration off. Whatever was under way is
+  /// gone.
   void reset();
+  /// Nothing has moved on the bus for 3 ms, not even the host's clock.
+  void suspend() { suspended_ = true; }
+  void resume() { suspended_ = false; }
   void request_detach() { detach_requested_ = true; }
 
  private:
@@ -62,6 +68,8 @@ class Device {
   NativeInterface native_;
   SerialInterface serial_;
   bool detach_requested_ = false;
+  bool configured_ = false;
+  bool suspended_ = false;
 };
 
 }  // namespace dseg::usb

@@ -12,6 +12,7 @@
 #include <span>
 #include <variant>
 
+#include "board/board.hpp"
 #include "core/byte_io.hpp"
 #include "debug/jtag.hpp"
 #include "debug/jtag_chain.hpp"
@@ -42,9 +43,13 @@ class Session {
 
   /// Starts a session on `wire`, ending any other first.
   void connect(Wire wire);
-  /// Ends the session and lets go of the target.
-  void disconnect() { connect(Wire::None); }
+  /// Ends the session and lets go of the target, its reset included.
+  void disconnect();
   [[nodiscard]] Wire wire() const;
+
+  /// Pulls the target's nRESET low, or lets go of it. That works before a session, too, and
+  /// `connect` leaves the line as it is: a host may want to connect to a target in reset.
+  void set_reset(bool asserted) { reset_.set_asserted(asserted); }
 
   /// Sets the clock of this session and the ones after it. Returns what it comes to, which without
   /// a session is what it would be in SWD.
@@ -93,6 +98,7 @@ class Session {
   RetryOptions retries_;
   JtagChain chain_;
   std::variant<std::monostate, Swd, Jtag> wire_;
+  board::TargetReset reset_;
 };
 
 /// Runs operations in order, and hides from the host that reads are posted: every read returns

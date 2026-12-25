@@ -18,13 +18,8 @@ namespace {
 /// A probe with nothing but voltages on its cable.
 class Bench {
  public:
-  /// Lets `time` pass in the main loop.
-  void run(std::chrono::milliseconds time) {
-    for (; time > 0ms; time -= 1ms) {
-      chip::Watchdog::wait(1ms);
-      supply.watch();
-    }
-  }
+  /// Lets `time` pass in a firmware that never gets round to looking at the supply.
+  static void run(std::chrono::milliseconds time) { chip::Watchdog::wait(time); }
 
   RunningProbe probe;
   TargetSupply supply;
@@ -43,39 +38,73 @@ class Near {
 TEST_CASE("the target's voltages are measured whatever the probe's own supply is") {
   Bench bench;
   CHECK(Near::check(bench.supply.millivolts(), 0));
+  CHECK_FALSE(bench.supply.reset_is_high());
   for (const double millivolts : {1'200.0, 1'800.0, 3'300.0, 5'000.0}) {
     bench.probe.model.set_target_supply(millivolts);
-    bench.run(50ms);
+    Bench::run(50ms);
     CHECK(Near::check(bench.supply.millivolts(), millivolts));
     CHECK(Near::check(bench.supply.reset_millivolts(), millivolts));
     CHECK(bench.supply.reset_is_high());
   }
-  board::TargetReset::set_asserted(true);
-  bench.run(50ms);
+  board::TargetReset reset;
+  reset.set_asserted(true);
+  Bench::run(50ms);
   CHECK(Near::check(bench.supply.reset_millivolts(), 0));
   CHECK_FALSE(bench.supply.reset_is_high());
 }
 
 TEST_CASE("the probe powers a target that has no supply") {
   Bench bench;
-  CHECK_FALSE(TargetSupply::is_on());
+  CHECK_FALSE(bench.supply.is_on());
   CHECK(bench.supply.switch_on());
-  CHECK(TargetSupply::is_on());
+  CHECK(bench.supply.is_on());
   CHECK(bench.supply.switch_on());
-  bench.run(1s);
-  CHECK(TargetSupply::is_on());
+  Bench::run(1s);
+  CHECK(bench.supply.is_on());
   CHECK(Near::check(bench.supply.millivolts(), 3'300));
 
-  TargetSupply::switch_off();
-  bench.run(50ms);
+  bench.supply.switch_off();
+  Bench::run(100ms);
   CHECK(Near::check(bench.supply.millivolts(), 0));
 }
 
 TEST_CASE("the probe leaves a target alone that has a supply") {
   Bench bench;
   bench.probe.model.set_target_supply(1'800);
+  Bench::run(50ms);
   CHECK_FALSE(bench.supply.switch_on());
   CHECK_FALSE(bench.probe.model.drives_target());
+}
+
+TEST_CASE("the power goes off at once when it meets a supply that has just come up") {
+  Bench bench;
+  // The filter in front of the converter still hides it.
+  bench.probe.model.set_target_supply(5'000);
+  const auto start = bench.probe.model.now();
+  CHECK_FALSE(bench.supply.switch_on());
+  CHECK_FALSE(bench.probe.model.drives_target());
+  CHECK(bench.probe.model.now() - start < chip::ClockTree::kHclkHz / 1'000 * 10);
+}
+
+TEST_CASE("the power goes off within 11 ms, and stays off") {
+  for (const double millivolts : {0.0, 5'000.0}) {
+    CAPTURE(millivolts);
+    Bench bench;
+    REQUIRE(bench.supply.switch_on());
+    // Any moment of the timer's period will do.
+    Bench::run(3ms);
+    bench.probe.model.set_shorted(millivolts == 0);
+    bench.probe.model.set_target_supply(millivolts);
+    Bench::run(11ms);
+    CHECK_FALSE(bench.supply.is_on());
+    bench.probe.model.set_shorted(false);
+    bench.probe.model.set_target_supply(0);
+    Bench::run(200ms);
+    CHECK_FALSE(bench.supply.is_on());
+    CHECK(bench.supply.switch_on());
+    Bench::run(200ms);
+    CHECK(bench.supply.is_on());
+  }
 }
 
 TEST_CASE("the power does not stay on into a short circuit") {
@@ -83,20 +112,6 @@ TEST_CASE("the power does not stay on into a short circuit") {
   bench.probe.model.set_shorted(true);
   CHECK_FALSE(bench.supply.switch_on());
   CHECK_FALSE(bench.probe.model.drives_target());
-
-  bench.probe.model.set_shorted(false);
-  REQUIRE(bench.supply.switch_on());
-  bench.probe.model.set_shorted(true);
-  bench.run(11ms);
-  CHECK_FALSE(TargetSupply::is_on());
-}
-
-TEST_CASE("the power goes off when the target turns out to have a higher supply") {
-  Bench bench;
-  REQUIRE(bench.supply.switch_on());
-  bench.probe.model.set_target_supply(5'000);
-  bench.run(11ms);
-  CHECK_FALSE(TargetSupply::is_on());
 }
 
 TEST_CASE("without a converter there are no voltages and no power") {
@@ -112,8 +127,8 @@ TEST_CASE("without a converter there are no voltages and no power") {
     Bench bench;
     REQUIRE(bench.supply.switch_on());
     bench.probe.model.break_adc();
-    bench.run(11ms);
-    CHECK_FALSE(TargetSupply::is_on());
+    Bench::run(11ms);
+    CHECK_FALSE(bench.supply.is_on());
   }
 }
 

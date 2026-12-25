@@ -87,7 +87,7 @@ std::optional<Adc> Adc::start() {
       .triggered = 1,
       .start_injected = 0,
       .start = 0,
-      .internal_channels = 1,
+      .internal_channels = 0,
       .reserved_24 = 0,
   });
   CycleClock::wait(kPowerUp);
@@ -100,6 +100,10 @@ std::optional<Adc> Adc::start() {
     }
     sum += *correction;
   }
+
+  // Only now, because this turns the input buffer on, and the calibration needs it off.
+  kControl2.modify([](Control2& control) { control.internal_channels = 1; });
+  CycleClock::wait(kPowerUp);
   return Adc{sum / kCalibrations};
 }
 

@@ -15,6 +15,7 @@
 #include "chip/flash.hpp"
 #include "chip/peripheral.hpp"
 #include "chip/time.hpp"
+#include "platform.hpp"
 
 #include <tusb.h>
 
@@ -167,6 +168,8 @@ void tud_dfu_download_cb(std::uint8_t /*setting*/, std::uint16_t block, const st
 void tud_dfu_manifest_cb(std::uint8_t /*setting*/) {
   tud_dfu_finish_flashing(DfuStatus::of(Device::active().updater().finish()));
 }
+
+void tusb_check_failed_cb() { dseg::platform::Cpu::library_check_failed(); }
 
 void tusb_time_delay_ms_api(std::uint32_t ms) {
   dseg::chip::UpdateClock::wait(std::chrono::milliseconds{ms});
