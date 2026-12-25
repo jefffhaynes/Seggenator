@@ -165,6 +165,10 @@ void SpiModel::receive_byte() {
 void SpiModel::finish_byte() {
   shifting_ = false;
   idle_at_ = next_at_ + clocks_->bus_cycles(bus_);
+  if (bytes_until_broken_ > 0) {
+    --bytes_until_broken_;
+    broken_ = bytes_until_broken_ == 0;
+  }
   if (waiting_) {
     const std::uint8_t byte = *waiting_;
     waiting_.reset();

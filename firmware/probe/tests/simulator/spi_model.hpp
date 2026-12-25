@@ -36,9 +36,11 @@ class SpiModel {
   /// How a peripheral that stopped answering gets well again.
   enum class Cure : std::uint8_t { None, Reset };
 
-  /// Makes the peripheral stop answering, as a fault in the hardware would.
-  void break_down(Cure cure) {
-    broken_ = true;
+  /// Makes the peripheral stop answering, as a fault in the hardware would, once it has sent
+  /// `bytes` more.
+  void break_down(Cure cure, unsigned bytes) {
+    broken_ = bytes == 0;
+    bytes_until_broken_ = bytes;
     cure_ = cure;
   }
 
@@ -73,6 +75,7 @@ class SpiModel {
   Event next_ = Event::ClockFell;
   std::uint64_t next_at_ = 0;
   bool broken_ = false;
+  unsigned bytes_until_broken_ = 0;
   Cure cure_ = Cure::None;
 };
 

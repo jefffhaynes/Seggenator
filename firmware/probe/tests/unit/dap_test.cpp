@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <random>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -376,6 +377,38 @@ TEST_CASE("a clock of 0 Hz is refused and changes nothing") {
   const auto before = run();
   CHECK(bench.send({0x11, 0, 0, 0, 0}) == Bytes{0x11, 0xFF});
   CHECK(run() == before);
+}
+
+TEST_CASE("a write that fails after it was taken fails the transfer") {
+  // The target takes a write to an access port before it carries it out. Only the next access
+  // says how that went, so a transfer that ends with one makes another access.
+  const std::string taken =
+      "........"
+      "."
+      "100"
+      "." +
+      std::string(33, '.');
+  const std::string fault =
+      "........"
+      "."
+      "001"
+      ".";
+  const std::string fine =
+      "........"
+      "."
+      "100" +
+      std::string(33, '0') + ".";
+  const Bytes write{0x05, 0x00, 0x01, 0x05, 0x78, 0x56, 0x34, 0x12};
+  constexpr std::uint8_t kOk = 1;
+  constexpr std::uint8_t kFault = 4;
+  for (const auto& [next, result] : {std::pair{fine, kOk}, std::pair{fault, kFault}}) {
+    simulator::ScriptedTarget target{taken + next};
+    Bench bench{&target};
+    bench.send(kConnectSwd);
+    CHECK(bench.send(write) == Bytes{0x05, 0x01, result});
+    // Nothing more, and nothing less.
+    CHECK(target.seen().size() == taken.size() + next.size());
+  }
 }
 
 TEST_CASE("the target keeps SWDIO between two sequences that come from it") {
