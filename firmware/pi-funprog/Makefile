@@ -2,7 +2,7 @@
 #
 #   make            pi-funprog, minichlink and LICENSE-ch32fun (fetches ch32fun the first time)
 #   make test       end-to-end test against a simulated target, no hardware needed
-#   make images     probe-hs-boot.bin and probe-hs.bin from the firmware crates (needs Rust)
+#   make images     probe-hs-boot.bin and probe-hs.bin from ../probe (needs CMake and Ninja)
 
 CH32FUN_URL ?= https://github.com/cnlohr/ch32fun.git
 # The ch32fun commit pi-funprog was written and tested against. Its funprog core is compiled into
@@ -53,15 +53,10 @@ LICENSE-ch32fun: $(READY)
 test: pi-funprog-sim minichlink
 	./test/run.sh
 
-# Raw binary images for minichlink -w, made with the llvm-objcopy that the crates'
-# rust-toolchain.toml installs (llvm-tools component).
+# Raw binary images for minichlink -w. The first time, this downloads the RISC-V compiler.
 images:
-	cd ../probe-hs-boot && cargo build --release
-	cd ../probe-hs && cargo build --release
-	cd ../probe-hs && \
-		objcopy="$$(rustc --print sysroot)/lib/rustlib/$$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy" && \
-		"$$objcopy" -O binary ../probe-hs-boot/target/riscv32imafc-unknown-none-elf/release/probe-hs-boot "$(CURDIR)/probe-hs-boot.bin" && \
-		"$$objcopy" -O binary target/riscv32imafc-unknown-none-elf/release/probe-hs "$(CURDIR)/probe-hs.bin"
+	cd ../probe && cmake -P cmake/get-compiler.cmake && cmake --preset chip && cmake --build --preset chip
+	cp ../probe/build/chip/probe-hs-boot.bin ../probe/build/chip/probe-hs.bin .
 	ls -l probe-hs-boot.bin probe-hs.bin
 
 clean:

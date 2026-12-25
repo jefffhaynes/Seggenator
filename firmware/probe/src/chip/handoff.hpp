@@ -6,8 +6,7 @@
 ///
 /// The package ties BOOT0 low, so WCH's own ROM bootloader is out of reach. To update the
 /// probe, the application leaves a request in the backup memory and resets the chip; the
-/// bootloader finds the request, clears it, and waits for an update. The Rust firmware in
-/// `firmware/probe-hs` and `firmware/probe-hs-boot` makes and understands the same request.
+/// bootloader finds the request, clears it, and waits for an update.
 
 #pragma once
 

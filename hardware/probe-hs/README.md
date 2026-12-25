@@ -21,8 +21,8 @@ changes nothing else. Its schematic passes Waffle's ERC, and the routed board pa
 against JLCPCB's 2-layer rules with 0 errors (see [Checks](#checks)). Waffle's JLCPCB job makes the gerbers,
 drill, BOM and placement files (see [Ordering](#ordering)). An earlier pre-order review found and fixed a crystal
 footprint that put the crystal on the wrong pads, and the placement file's rotations, which differ from
-JLCPCB's footprints for 12 parts. The firmware is in [`firmware/probe-hs`](../../firmware/probe-hs/): it builds,
-but no board has run it yet. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the checklist
+JLCPCB's footprints for 12 parts. The firmware is in [`firmware/probe`](../../firmware/probe/): it runs on a
+simulated board, but no real one has run it yet. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the checklist
 for the first boards.
 
 ## The target: J-Link BASE and PLUS
@@ -200,7 +200,8 @@ promotional part (the kinds without a loading fee) for any of the seven extended
 cheapest assembly order leaves the 20-pin header off JLCPCB's BOM and has it soldered by hand, which saves about
 $9 an order: its loading fee, the hand-soldering charge and the part. Two cheaper makes fit the same footprints and
 are worth it in volume, once their datasheets are checked: UMW's USBLC6-2SC6 (C2687116, $0.05 against ST's
-$0.16) and lingxingic's SN74LVC1T45DC (C22469932, $0.10 against Nexperia's $0.17, six a board).
+$0.16) and lingxingic's SN74LVC1T45DC (C22469932, $0.10 against Nexperia's $0.17, six a board). Check the second one's
+supply range: TI's part of that name starts at 1.65 V, which would rule out 1.2 V targets.
 
 ## A J-Link Pro-class version (estimate only, not designed)
 
@@ -285,6 +286,9 @@ target side only listens, target power is off, and reset is released. Rules for 
 6. **Target power.** Read VTREF before turning TPWR_EN on, and drop TPWR_EN if VTREF goes above 3.5 V or below
    3.0 V. On Rev B a higher target supply can't reach the MCU's rail, but it holds TPWR_IN up through U11 until
    TPWR_EN drops; on Rev A this check is the only protection the MCU has (see [Target power](#target-power)).
+7. **Peripherals want pins that have another use here.** SPI2's NSS pin is PB12, TPWR_EN, so SPI2 runs with NSS in
+   software. TIM1's break input is on the same pin and TIM8's is PA6, so neither may use its break function. USART1's
+   remap 2 also puts its transmitter on PB15 (TDI) and its CTS on PA5 (SWCLK): both stay off.
 
 ### VCOM
 
@@ -436,7 +440,7 @@ switch's loading fee (about $3) and its part, and drops Rev A's switch parts.
   placement check when ordering. Before ordering Rev B, check pin 1 of U10 and U11 in the preview the same way.
 - Bring up the Rev A boards with [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md), without testing
   the interlock; the firmware, written to the [Firmware notes](#firmware-notes), is in
-  [`firmware/probe-hs`](../../firmware/probe-hs/).
+  [`firmware/probe`](../../firmware/probe/).
 
 ## Known limits
 
@@ -450,6 +454,12 @@ switch's loading fee (about $3) and its part, and drops Rev A's switch parts.
 - Target power is 3.3 V only, about 300 mA, with no current limit beyond U10's, about 1 A, and the USB port's
   (see [Target power](#target-power)).
 - The green LED shows that firmware asked for target power, not that the target has it.
+- A target that is off reads 0 V on VTREF, whatever voltage it runs at, so the probe can't tell a 1.8 V target from
+  none. That is why 3.3 V only ever goes on when the host asks for it.
+- TDI and nTRST share a direction pin with SWCLK, and no GPIO is free to give them their own. So the probe drives them
+  in every SWD session (see **The translators**), and the serial port can't send without driving SWCLK and nTRST, too.
+- UART-encoded SWO goes up to 4.5 Mbit/s: PA8 reaches only USART1, whose bus clock has to stay at 72 MHz for the ADC.
+- The nRESET sense filter, about 5 ms, shows whether reset is held but hides short pulses.
 - Left for a later revision: a current limit on target power (a resettable fuse would cost 0.1 to 0.3 V), 5 V on
   pin 19 of the 20-pin through a load switch, a TVS array on the target lines, RTCK, and real current sensing.
   Current sensing was left out because every MCU pin is in use and it needs a shunt, an amplifier and an

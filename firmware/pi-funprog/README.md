@@ -39,6 +39,7 @@ has the order to bring up a new board in, starting with this.
 
 ```sh
 sudo apt install build-essential git libusb-1.0-0-dev libudev-dev
+sudo apt install cmake ninja-build    # only to build the firmware images here, too
 cd firmware/pi-funprog
 make
 ```
@@ -54,10 +55,9 @@ The GPIO devices are open to the `gpio` group, which the default Raspberry Pi OS
 
 ## Firmware images
 
-`minichlink` writes raw binaries. `make images` builds both firmware crates and writes `probe-hs-boot.bin` and
-`probe-hs.bin` here. It needs [rustup](https://rustup.rs); the crates' `rust-toolchain.toml` installs the compiler
-target and `llvm-objcopy`. It works on the Pi, or on any Linux or macOS machine, after which you copy the two files
-over.
+`minichlink` writes raw binaries. `make images` builds the [firmware](../probe/) and puts `probe-hs-boot.bin` and
+`probe-hs.bin` here. It needs CMake 3.25 and Ninja, and downloads the RISC-V compiler the first time. It works on any
+Linux or macOS machine, after which you copy the two files over, or on the Pi itself with the 64-bit Raspberry Pi OS.
 
 ## Program the probe
 
@@ -67,9 +67,13 @@ over.
 
 `flash.sh` starts `pi-funprog`, runs `minichlink -C funprog -c s:<its pseudo-terminal>` with your arguments, and
 stops `pi-funprog` afterwards. This writes the bootloader at the start of flash and the application at 32 KiB
-(`APP_ORIGIN` in `probe-hs/src/handoff.rs`), then lets the chip run: the bootloader finds the application and starts
+(`kApplicationStart` in `probe/src/chip/handoff.hpp`), then lets the chip run: the bootloader finds the application and starts
 it, and the probe should enumerate as `1209:0001` "probe-hs CMSIS-DAP" (`lsusb`). From then on the application can be
 updated over USB with `dfu-util`, without the Pi.
+
+**This is for a new board.** After the first update over USB, the same command no longer works: the bootloader has
+write-protected itself, and it takes an application that didn't come over USB for a damaged one. The
+[firmware README](../probe/README.md#the-bootloader) says what to do then.
 
 To check what's in flash afterwards:
 
@@ -79,7 +83,7 @@ To check what's in flash afterwards:
 ```
 
 Speed isn't measured yet. Each GPIO operation is a system call of a microsecond or two, which puts the debug clock
-somewhere around 100 kHz; both images together (about 81 KiB) should take well under a minute.
+somewhere around 100 kHz; both images together (about 63 KiB) should take well under a minute.
 
 ### If it doesn't connect
 
@@ -88,7 +92,8 @@ somewhere around 100 kHz; both images together (about 81 KiB) should take well u
   `PI_FUNPROG_ARGS="--half-period-ns 5000"`.
 - `cannot open /dev/gpiochip0: Permission denied`: add your user to the `gpio` group and log in again.
 - `cannot claim GPIO line`: something else holds that pin; pick others with `--swdio`/`--swclk`.
-- Read protection enabled (`-i` reports it): `./flash.sh -p` removes it, which erases the flash.
+- Read protection enabled (`-i` reports it): `./flash.sh -p` removes it, which erases the flash, bootloader included.
+  Write both images again afterwards.
 - `pi-funprog` on its own (`./pi-funprog --help`) prints its pseudo-terminal and stays up for repeated `minichlink`
   runs.
 

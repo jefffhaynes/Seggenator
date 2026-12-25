@@ -1,20 +1,19 @@
-# probe-hs firmware in C++
+# probe-hs firmware
 
-This will take the place of the Rust firmware in [`probe-hs`](../probe-hs/) and
-[`probe-hs-boot`](../probe-hs-boot/), which stay until it can do everything they do. **It has not run on hardware:** the
-first boards haven't arrived. [STYLE.md](STYLE.md) is how the code is written.
+The firmware of [probe-hs](../../hardware/probe-hs/): the application, which is the debug probe, and a bootloader that
+updates it over USB. Both are in C++, and [STYLE.md](STYLE.md) is how the code is written. **Neither has run on
+hardware:** the first boards haven't arrived. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-bring-up.md) is the
+checklist for them.
 
-| Part | State |
+| What it does | |
 |---|---|
-| Start-up, clocks, watchdog, fault log | done |
-| SWD up to 36 MHz and JTAG up to 18 MHz, down to 1 kHz | done |
-| CMSIS-DAP v2 over high-speed USB | done |
-| Restart into the bootloader through DFU | done |
-| Trace (SWO) up to 4.5 Mbit/s, through commands and on an endpoint of its own | done; UART encoding only, as in Rust |
-| Serial port to the target, 550 bit/s to 2.25 Mbit/s: 8 data bits, odd, even or no parity, one or two stop bits | done |
-| dseg's own protocol | done |
-| Target power and voltage readings | done |
-| Bootloader: updates over USB, image check, a way out when the application keeps failing | done |
+| SWD and JTAG | SWD up to 36 MHz and JTAG up to 18 MHz, down to 1 kHz |
+| CMSIS-DAP v2 | every command but Manchester trace, over high-speed USB |
+| dseg's own protocol | everything that [`dseg-proto`](../../crates/dseg-proto) defines |
+| Trace (SWO) | up to 4.5 Mbit/s with UART encoding, through commands or on an endpoint of its own |
+| Serial port to the target | 550 bit/s to 2.25 Mbit/s; 8 data bits, odd, even or no parity, one or two stop bits |
+| Target power | 3.3 V on request, and voltage readings |
+| Updates | over USB, with standard DFU |
 
 ## Build and test
 
@@ -49,8 +48,7 @@ through the bootloader:
 dfu-util -d 1209:0001,1209:0002 -D build/chip/probe-hs.bin
 ```
 
-The Rust bootloader starts this application too, but this bootloader refuses the Rust application, which doesn't say
-how long it is.
+[`pi-funprog`](../pi-funprog/) programs a new board from a Raspberry Pi, and `wlink` does with a WCH-LinkE.
 
 ## Layout
 
@@ -163,23 +161,6 @@ mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-brin
 | `tests/boot` | The bootloader through resets, updates from a simulated USB host, and a power cut at every flash operation of an update |
 | `tests/end-to-end` | [`dseg-core`](../../crates/dseg-core) attaches to simulated chips through this firmware, reads and writes their memory at every clock, and programs flash, with CMSIS-DAP and with dseg's own protocol. Over JTAG it scans chains and debugs a RISC-V chip |
 
-## What a host should know
-
-- **Two programs** may use the probe at once, one through CMSIS-DAP and one through dseg's own protocol, but only the
-  one that connected last has a session. The other's next access fails, and nothing that it does disturbs the new
-  session. Each has its own clock and settings.
-- **What a program leaves behind** stays: an answer that it hasn't read, half a frame, the last trace data. The next
-  program gets it first, because nothing tells the probe that somebody else is there now. A program that wants a clean
-  start clears the halt of its endpoints or selects setting 0 of its interface, and the probe drops all that. The
-  exceptions are text on its way to the target, and trace that is captured afterwards because the last program's capture
-  still runs.
-- **Trace and serial data wait while the probe works on a request**, in buffers of 8 and 4 KiB. While a debugger sends
-  one longest request after another at the default clock, trace at 2.7 Mbit/s and text at 1.8 Mbit/s come through
-  whole. A slower clock or a target that keeps the probe waiting can cost some. The trace status then says so. For the
-  serial port nothing does: its USB class could tell, but terminals don't show it.
-- **The serial port refuses** a rate or a format that it can't make: 5, 6 or 7 data bits, one and a half stop bits, or a
-  parity bit that never changes. It goes on with the last one. Linux doesn't tell the program that asked.
-
 ## Adding a part
 
 1. Add the registers it uses to the simulator first, as strict as the datasheet.
@@ -188,67 +169,57 @@ mistakes in that reading. [`docs/probe-hs-bring-up.md`](../../docs/probe-hs-brin
 4. If it has a USB interface, add it to `descriptors.cpp`; the build fails if the lengths don't add up.
 5. List the source files in `CMakeLists.txt`. Test each class, then the whole path end to end.
 
-## Different from the Rust firmware
+## What a host should know
 
-On purpose, and nearly all in how it copes with trouble:
+The application is one USB device with four functions: CMSIS-DAP v2, dseg's own protocol, a serial port and DFU.
+No system needs a driver for them. On Linux, dseg's [udev rules](../../packaging/linux/60-dseg.rules) let people use the
+probe without root.
 
-- A `DAP_ExecuteCommands` inside another is refused. The Rust version follows them, about 240 deep in one packet,
-  which could overflow its stack.
-- Repeating an access that is answered WAIT, or a read that waits for a value, stops after half a second, however many
-  tries the host allows.
-- A host may really send the four requests that `DAP_Info` promises before it reads an answer. The Rust version promises
-  four too, but takes one at a time, so a host that sends more first stalls. `dseg-core` is such a host.
-- On a full-speed port, such as one behind an old hub, packets are 64 bytes and `DAP_Info` says so. The Rust version
-  still promises 512 there, and takes a request over 64 bytes for several.
-- nRESET is let go when a session ends and when USB is unplugged or reset, not only the debug lines. The Rust version
-  keeps holding it.
-- The target is let go when the computer sleeps, too.
-- The target's power is checked during a long command, not only between two of them, and it only counts as on once the
-  voltage has settled.
-- The vendor command `0x80` takes 0 and 1 and answers anything else with an error. The Rust version switches the power
-  on for any number but 0.
-- `DAP_SWJ_Pins` answers as soon as the pins that it waits for have the levels asked for.
-- An SPI that stops answering costs one access instead of hanging the probe.
-- `DAP_WriteABORT` over JTAG uses the debug port's ABORT instruction. The Rust version writes to address 0 of DPACC,
-  where a JTAG debug port has nothing, so the abort never arrives.
-- `DAP_JTAG_IDCODE` finds a device behind others that have an IDCODE. The Rust version takes each of them for one bit
-  instead of 32.
-- Single bits, in SWD and JTAG, wait at least 62 ns for the target's answer at any clock. Whole bytes come through the
-  SPI, which can't wait, so a cable or a target that is slower than that still needs a slower clock.
-- A JTAG debug port with an instruction register of 8 bits works, as newer ones have it. The Rust version sends it zeros
-  where the ones have to be.
-- A read that waits for a value and never sees it answers `0x11`, as the standard has it: the access was OK and the
-  value was wrong. The Rust version answers `0x10`.
-- A clock of 0 Hz is refused in `DAP_SWJ_Clock`.
-- An instruction register over 64 bits long is refused in `DAP_JTAG_Configure`.
-- `DAP_SWO_ExtendedStatus` answers with the parts that the host asks for, as Arm's firmware does. The Rust version
-  always sends 14 bytes.
-- `DAP_SWO_Mode` stops a running capture unless it asks for the encoding in use.
-- Trace that has been captured when the host stops the capture still goes out on the endpoint. The Rust version keeps
-  it back.
-- A trace rate below 1,099 bit/s and a serial port rate below 550 bit/s are refused: the dividers have 16 bits. The Rust
-  version accepts lower ones and runs at some other rate.
-- The serial port sends by DMA, and it notices when more has arrived than its buffer holds. It then drops what is there,
-  and what follows is whole. In the Rust version old and new bytes mix.
-- The serial port's rate changes only after the last byte that the host sent before has left. In the Rust version, a
-  packet that was still waiting goes out at the new rate.
-- The serial port can add a parity bit and a second stop bit, and refuses what it can't do. The Rust version takes any
-  format and rate, reports it back, and runs without parity at some rate that it can make.
-- JTAG ends at 18 MHz. The Rust version goes up to 36 MHz, where it takes a fast target and a short cable to read the
-  answers right.
-- The vendor command `0x83`, which has SWD read its answers later, says so when it can't: without an SWD session, and
-  at any clock but 36 MHz. The Rust version always answers OK.
-- The serial port ends at 2.25 Mbit/s, where the Rust version goes up to 9 Mbit/s. It shares its bus clock with JTAG,
-  which needs a slow one to read late answers safely on every lot of the chip.
-- CMSIS-DAP and dseg's own protocol have a session each, and the last one to connect gets the cable. In the Rust version
-  they share one, so two programs change each other's clock and wire without noticing.
-- An endpoint that the host starts over forgets what was waiting in it, and works again after a halt.
-- The probe asks its USB port for 500 mA, because a target that it powers may take 300 mA. The Rust version asks for
-  100 mA.
-- A frame of dseg's own protocol that is too long or ends early is answered with an error. The Rust version drops the
-  one and waits for the rest of the other.
-- Voltage readings are corrected by the ADC's calibration, which the chip measures but doesn't apply.
-- The bootloader checks the whole application before each start, not only its first words, and gives up on one that
-  keeps failing.
-- The bootloader restarts the probe after an update. The Rust one waits to be replugged.
-- The application may be 256 bytes shorter, 98,048 in all, because the last page of flash is the bootloader's.
+Beside the standard's commands, CMSIS-DAP has five of the probe's own. Their numbers are in the range that the standard
+leaves to vendors:
+
+| Command | What it does | Described in |
+|---|---|---|
+| `0x80` | switches the target's 3.3 V on or off | `debug/supply_commands.hpp` |
+| `0x81` | reads the voltages of the target's supply and nRESET | `debug/supply_commands.hpp` |
+| `0x82` | restarts into the bootloader | `debug/dap.hpp` |
+| `0x83` | picks SWD's sampling point at 36 MHz | `debug/swd.hpp` |
+| `0x84` | says why the probe last restarted | `chip/fault_log.hpp` |
+
+- **The blue LED** is on while the host says that it is connected (`DAP_HostStatus`). A probe without a debugger shows
+  no light. The green one is on while the target's 3.3 V is switched on.
+- **Two programs** may use the probe at once, one through CMSIS-DAP and one through dseg's own protocol, but only the
+  one that connected last has a session. The other's next access fails, and nothing that it does disturbs the new
+  session. Each has its own clock and settings.
+- **What a program leaves behind** stays: an answer that it hasn't read, half a frame, the last trace data. The next
+  program gets it first, because nothing tells the probe that somebody else is there now. A program that wants a clean
+  start clears the halt of its endpoints or selects setting 0 of its interface, and the probe drops all that. The
+  exceptions are text on its way to the target, and trace that is captured afterwards because the last program's capture
+  still runs.
+- **When the computer sleeps or USB is unplugged**, the probe lets go of the target, nRESET included, and the blue LED
+  goes out. A debugger has to connect again afterwards. The target's power stays as it is.
+- **Four requests may be on their way** before the host reads the first answer. On a full-speed port, such as one behind
+  an old hub, packets are 64 bytes instead of 512, and `DAP_Info` says so.
+- **Retries have a time limit, too.** Repeating an access that is answered WAIT, or a read that waits for a value, stops
+  after half a second, however many tries the host allows.
+- **An SPI that stops answering** costs one access. The next one starts it again.
+- **`DAP_ExecuteCommands` inside another** is refused, as following them could overflow the stack.
+- **`DAP_JTAG_Configure`** takes up to 8 devices, with instruction registers of up to 64 bits.
+- **The sampling point** that `0x83` picks lasts until the next clock is set or the next session begins. Without an SWD
+  session, or at any clock but 36 MHz, the late one is refused.
+- **`0x80` takes 0 or 1** and refuses anything else. It also refuses to switch the power on while the target has power
+  of its own.
+- **`DAP_SWO_Mode`** stops a running capture unless it asks for the encoding in use. What has been captured when a capture
+  stops still goes out.
+- **Trace and serial data wait while the probe works on a request**, in buffers of 8 and 4 KiB. While a debugger sends
+  one longest request after another at the default clock, trace at 2.7 Mbit/s and text at 1.8 Mbit/s come through
+  whole. A slower clock or a target that keeps the probe waiting can cost some. The trace status then says so. For the
+  serial port nothing does: its USB class could tell, but terminals don't show it.
+- **The serial port sends on the target's TDI.** It can do that only during an SWD session; it receives at any time. What
+  the host sends at other times is dropped, and so is what the target sent if nobody reads it before the buffer is full.
+  A text goes out at the rate that was set when the host sent it.
+- **The serial port refuses** a rate or a format that it can't make: 5, 6 or 7 data bits, one and a half stop bits, or a
+  parity bit that never changes. It goes on with the last one. Linux doesn't tell the program that asked.
+- **The serial port ends at 2.25 Mbit/s.** It shares its bus clock with JTAG, which needs a slow one to read late answers
+  safely on every lot of the chip.
+- **A frame of dseg's own protocol** that is too long or ends early is answered with an error.

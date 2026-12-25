@@ -122,7 +122,7 @@ TEST_CASE("an application that keeps failing is not started for ever") {
   probe.flash().load(Image::kStart, SampleImage::make(5000));
   CHECK_FALSE(probe.reset_and_start(ResetKind::PowerOn).has_value());
 
-  // An application that clears the flags, as the C++ one does, or does not, as the Rust one.
+  // The application may clear the reset flags when it starts, as ours does, or leave them.
   for (const bool clears_flags : {true, false}) {
     CAPTURE(clears_flags);
     for (const ResetKind kind : {ResetKind::Software, ResetKind::Watchdog}) {

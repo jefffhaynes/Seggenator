@@ -1,2 +1,2 @@
-# Build output of the firmware crates, each its own workspace
+# What Cargo builds for the probe firmware's end-to-end tests, a workspace of their own
 target/

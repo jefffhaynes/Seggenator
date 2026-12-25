@@ -13,8 +13,8 @@ namespace dseg::chip {
 /// another chance.
 class FailedStarts {
  public:
-  /// An application that has run for this long calls `clear`. One that never does, such as the
-  /// Rust firmware, is judged by all of its failures since the probe was plugged in.
+  /// An application that has run for this long calls `clear`. One that never does is judged by all
+  /// of its failures since the probe was plugged in.
   static constexpr std::chrono::seconds kProbation{10};
 
   /// Counts one more, and returns how many that makes.

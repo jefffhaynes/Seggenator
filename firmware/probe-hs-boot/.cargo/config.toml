@@ -1,8 +1,0 @@
-[build]
-target = "riscv32imafc-unknown-none-elf"
-
-[target.riscv32imafc-unknown-none-elf]
-# First programming goes through the board's test pads with a WCH-LinkE; `wlink` is the
-# open-source command-line tool for it.
-runner = "wlink flash"
-rustflags = ["-C", "link-arg=-Tlink.x"]

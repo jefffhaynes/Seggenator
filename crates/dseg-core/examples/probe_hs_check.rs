@@ -6,7 +6,7 @@
 //! above it (no debug server, no chip support), so a failure here points at the probe,
 //! its firmware or the wiring rather than at the layers above. probe-hs's vendor commands
 //! (`0x80` target power, `0x81` voltages, `0x82` bootloader, `0x83` SWD sampling point)
-//! are described in `firmware/probe-hs/src/dap.rs`.
+//! are described in `firmware/probe/README.md`.
 //!
 //! ```text
 //! cargo run -p dseg-core --example probe-hs-check                  identity and voltages
