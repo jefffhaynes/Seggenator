@@ -89,10 +89,10 @@ class ProbeModel final : public platform::Machine {
   /// backup registers, the reset flags and the watchdog.
   [[nodiscard]] bool as_after_reset() const;
 
-  /// Both SPIs stop answering.
-  void break_spi(SpiModel::Cure cure) {
-    spi1_.break_down(cure);
-    spi2_.break_down(cure);
+  /// Both SPIs stop answering, once each has sent `bytes` more.
+  void break_spi(SpiModel::Cure cure, unsigned bytes = 0) {
+    spi1_.break_down(cure, bytes);
+    spi2_.break_down(cure, bytes);
   }
 
   /// Whether an SPI is on.

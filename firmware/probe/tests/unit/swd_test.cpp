@@ -385,6 +385,36 @@ TEST_CASE("an SPI that a reset puts right works in the next access") {
   CHECK(swd.access(kReadIdcode, 0).value == 0x0BB1'1477);
 }
 
+TEST_CASE(
+    "an SPI that stops within a data word fails the access, and nobody fights over the line") {
+  // The header goes out, and all bytes of the word but the last few.
+  for (const unsigned bytes : {1U, 2U, 3U, 4U}) {
+    CAPTURE(bytes);
+    const std::string answer =
+        "........"
+        "."
+        "100";
+    const SwdOptions options;
+    {
+      ScriptedTarget target{answer + Script::word(0) + "."};
+      RunningProbe probe{&target};
+      Swd swd{options, 4'000'000};
+      probe.model.break_spi(simulator::SpiModel::Cure::Reset, bytes);
+      CHECK(swd.access(kReadIdcode, 0).ack == Ack::NoResponse);
+      CHECK_FALSE(target.driving().has_value());
+    }
+    {
+      ScriptedTarget target{answer + "."};
+      RunningProbe probe{&target};
+      Swd swd{options, 4'000'000};
+      probe.model.break_spi(simulator::SpiModel::Cure::Reset, bytes);
+      CHECK(swd.access(kWriteSelect, 0xDEAD'BEEF).ack == Ack::NoResponse);
+      // A parity bit after half a word would only confuse the target more.
+      CHECK(target.seen().size() == answer.size() + 1 + (std::size_t{8} * (bytes - 1)));
+    }
+  }
+}
+
 TEST_CASE("interrupts are never masked for long") {
   constexpr std::uint64_t kMillisecond = chip::ClockTree::kHclkHz / 1'000;
   for (const std::uint32_t hz : kClocks) {

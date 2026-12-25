@@ -66,8 +66,7 @@ Answer Swd::transact(Request request, std::uint32_t data) {
   constexpr std::uint32_t kAckWait = 0b010;
   constexpr std::uint32_t kAckFault = 0b100;
 
-  // If the SPI fails, nobody knows where the target is in the transaction, so no more clocks go
-  // out.
+  // If the SPI fails, nobody knows where the target is in the transaction, so nothing more is sent.
   send_bytes(header(request), 1);
   if (spi_.failed()) {
     return {.ack = Ack::NoResponse};
@@ -95,6 +94,9 @@ Answer Swd::transact(Request request, std::uint32_t data) {
 Answer Swd::read_data() {
   const std::uint32_t value = receive_word();
   if (spi_.failed()) {
+    // However far the SPI got: the target has to be done sending before the probe drives the line
+    // again.
+    skip_bits(kDataAndParityBits + options_.turnaround);
     return {.ack = Ack::NoResponse};
   }
   const bool parity_bit = receive_bit();
