@@ -5,7 +5,6 @@
 #include <format>
 #include <utility>
 
-#include "chip/clock_tree.hpp"
 #include "simulator/failure.hpp"
 
 namespace dseg::simulator {
@@ -14,11 +13,18 @@ namespace {
 constexpr std::uint32_t kStatus = 0x00;
 constexpr std::uint32_t kRate = 0x08;
 constexpr std::uint32_t kControl = 0x0C;
+constexpr std::uint32_t kControl2 = 0x10;
 constexpr std::uint32_t kControl3 = 0x14;
 
 constexpr std::uint32_t kReceive = 1U << 2;
 constexpr std::uint32_t kSend = 1U << 3;
+constexpr std::uint32_t kOddParity = 1U << 9;
+constexpr std::uint32_t kParity = 1U << 10;
+constexpr std::uint32_t kNineBits = 1U << 12;
 constexpr std::uint32_t kEnable = 1U << 13;
+
+constexpr std::uint32_t kStopBits = 3U << 12;
+constexpr std::uint32_t kTwoStopBits = 2U << 12;
 
 constexpr std::uint32_t kReceiveByDma = 1U << 6;
 constexpr std::uint32_t kSendByDma = 1U << 7;
@@ -63,8 +69,11 @@ void UartModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t n
       divider_ = value;
       break;
     case kControl:
-      if ((value & ~(kReceive | kSend | kEnable)) != 0) {
+      if ((value & ~(kReceive | kSend | kOddParity | kParity | kNineBits | kEnable)) != 0) {
         throw Failure{std::format("a UART was set up with control bits {:#x}", value)};
+      }
+      if (((value & kParity) != 0) != ((value & kNineBits) != 0)) {
+        throw Failure{"a UART was set to other than 8 data bits"};
       }
       if ((value & kSend) != 0 && !wiring_.send_channel) {
         throw Failure{"a UART was set to send on a pin that has another use"};
@@ -73,6 +82,12 @@ void UartModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t n
         throw Failure{"a UART was turned on without a rate"};
       }
       control_ = value;
+      break;
+    case kControl2:
+      if (value != 0 && value != kTwoStopBits) {
+        throw Failure{std::format("a UART was set up with control bits {:#x}", value)};
+      }
+      control2_ = value;
       break;
     case kControl3:
       if ((value & ~(kReceiveByDma | kSendByDma)) != 0) {
@@ -89,6 +104,7 @@ void UartModel::write(std::uint32_t offset, std::uint32_t value, std::uint64_t n
 void UartModel::reset() {
   divider_ = 0;
   control_ = 0;
+  control2_ = 0;
   control3_ = 0;
   received_.reset();
   overrun_ = false;
@@ -121,33 +137,43 @@ void UartModel::advance(std::uint64_t now, const Pins& pins) {
   send_next(now);
 }
 
-void UartModel::target_sends(std::span<const std::uint8_t> bytes, std::uint32_t hz,
+void UartModel::target_sends(std::span<const std::uint8_t> bytes, const Format& format,
                              std::uint64_t now) {
   const std::uint64_t start = arriving_.empty() ? now : arriving_.back().ends_at;
   std::uint64_t bits = 0;
   for (const std::uint8_t byte : bytes) {
-    bits += kBitsPerByte;
+    bits += bits_per_byte(format);
     arriving_.push_back({
         .byte = byte,
-        .hz = static_cast<double>(hz),
-        .ends_at = start + (bits * chip::ClockTree::kHclkHz / hz),
+        .hz = static_cast<double>(format.hz),
+        .format = format,
+        .ends_at = start + (bits * clocks_.core_hz() / format.hz),
     });
   }
 }
 
-std::vector<std::uint8_t> UartModel::take_sent(std::uint32_t hz) {
+std::vector<std::uint8_t> UartModel::take_sent(const Format& format) {
   std::vector<std::uint8_t> bytes;
   for (const Frame& frame : std::exchange(at_target_, {})) {
-    bytes.push_back(received_at(frame, hz));
+    if (frame.format.stop_bits < format.stop_bits) {
+      throw Failure{"the target wants more time between two bytes than the probe leaves it"};
+    }
+    bytes.push_back(received_at(frame, format.hz, format.parity));
   }
   return bytes;
 }
 
-std::uint8_t UartModel::received_at(const Frame& frame, double hz) {
+unsigned UartModel::bits_per_byte(const Format& format) {
+  return 9 + (format.parity == Format::Parity::None ? 0U : 1U) + format.stop_bits;
+}
+
+std::uint8_t UartModel::received_at(const Frame& frame, double hz, Format::Parity parity) {
   // Over ten bits, the two clocks may drift apart by less than half a bit.
   constexpr double kTolerance = 0.04;
   const bool close = std::abs((frame.hz / hz) - 1) < kTolerance;
-  return close ? frame.byte : static_cast<std::uint8_t>(~frame.byte);
+  // A real receiver takes a byte with the wrong parity, and only marks it.
+  return close && parity == frame.format.parity ? frame.byte
+                                                : static_cast<std::uint8_t>(~frame.byte);
 }
 
 void UartModel::receive(const Frame& frame) {
@@ -158,7 +184,7 @@ void UartModel::receive(const Frame& frame) {
     overrun_ = true;
     return;
   }
-  received_ = received_at(frame, hz());
+  received_ = received_at(frame, hz(), format().parity);
   hand_over();
 }
 
@@ -188,10 +214,11 @@ void UartModel::send_next(std::uint64_t now) {
   if (leaving_ || !waiting_) {
     return;
   }
-  const double cycles = kBitsPerByte * static_cast<double>(chip::ClockTree::kHclkHz) / hz();
+  const double cycles = clocks_.cycles(bits_per_byte(format()) / hz());
   leaving_ = Frame{
       .byte = *std::exchange(waiting_, std::nullopt),
       .hz = hz(),
+      .format = format(),
       .ends_at = now + static_cast<std::uint64_t>(std::llround(cycles)),
   };
   take_byte();
@@ -202,8 +229,17 @@ bool UartModel::on(std::uint32_t control_bit) const {
 }
 
 double UartModel::hz() const {
-  return static_cast<double>(chip::ClockTree::kHclkHz) /
-         static_cast<double>(wiring_.bus_cycles * divider_);
+  return static_cast<double>(clocks_.core_hz()) /
+         static_cast<double>(clocks_.bus_cycles(wiring_.bus) * divider_);
+}
+
+auto UartModel::format() const -> Format {
+  Format format{.hz = static_cast<std::uint32_t>(std::lround(hz()))};
+  if ((control_ & kParity) != 0) {
+    format.parity = (control_ & kOddParity) != 0 ? Format::Parity::Odd : Format::Parity::Even;
+  }
+  format.stop_bits = (control2_ & kStopBits) == kTwoStopBits ? 2 : 1;
+  return format;
 }
 
 }  // namespace dseg::simulator

@@ -74,24 +74,56 @@ TEST_CASE("an image may be smaller than a page or fill all of its place") {
   }
 }
 
-TEST_CASE("an image that is too long is refused and leaves nothing to start") {
-  StayingProbe probe;
-  const auto image = SampleImage::make(Image::kLargest + 1);
-  CHECK(Host::update(probe.updater, image, 2048).error() == UpdateError::TooLong);
-  CHECK_FALSE(probe.updater.finished());
-  CHECK(probe.updater.finish().error() == UpdateError::NotStarted);
-  CHECK(probe.reset_and_start(ResetKind::PowerOn) == StayReason::Missing);
-}
-
-TEST_CASE("a file that is no application leaves the old one alone") {
+TEST_CASE("a file that is no application or does not fit leaves the old one alone") {
   StayingProbe probe;
   const auto old = SampleImage::make(5000);
   REQUIRE(Host::update(probe.updater, old, 2048).has_value());
 
   const std::vector<std::uint8_t> text(5000, 'A');
   CHECK(Host::update(probe.updater, text, 2048).error() == UpdateError::WrongImage);
+  const auto word = std::span{text}.first(4);
+  CHECK(Host::update(probe.updater, word, 2048).error() == UpdateError::WrongImage);
+  const auto too_long = SampleImage::make(Image::kLargest + 1);
+  CHECK(Host::update(probe.updater, too_long, 2048).error() == UpdateError::TooLong);
+  CHECK_FALSE(probe.updater.finished());
+  CHECK(probe.updater.finish().error() == UpdateError::NotStarted);
+
   CHECK(probe.application(old.size()) == old);
   CHECK_FALSE(probe.reset_and_start(ResetKind::PowerOn).has_value());
+}
+
+TEST_CASE("a file that has lost its end is not taken for an application") {
+  const auto old = SampleImage::make(5000);
+  const auto image = SampleImage::make(10'001, 2);
+  for (const std::size_t size : {16U, 100U, 255U, 256U, 300U, 2048U, 9984U, 10'000U}) {
+    CAPTURE(size);
+    StayingProbe probe;
+    REQUIRE(Host::update(probe.updater, old, 2048).has_value());
+    const auto beginning = std::span{image}.first(size);
+    CHECK(Host::update(probe.updater, beginning, 2048).error() == UpdateError::Incomplete);
+    CHECK_FALSE(probe.updater.finished());
+    if (size < chip::FlashPage::kSize) {
+      CHECK_FALSE(probe.reset_and_start(ResetKind::PowerOn).has_value());
+      CHECK(probe.application(old.size()) == old);
+    } else {
+      CHECK(probe.reset_and_start(ResetKind::PowerOn) == StayReason::Missing);
+    }
+  }
+}
+
+TEST_CASE("a file that goes on after the image's end is not taken for an application") {
+  for (const std::size_t size : {100U, 255U, 256U, 10'001U, 10'240U}) {
+    for (const std::size_t more : {1U, 3000U}) {
+      CAPTURE(size);
+      CAPTURE(more);
+      StayingProbe probe;
+      auto image = SampleImage::make(size);
+      image.resize(size + more, 0xFF);
+      CHECK(Host::update(probe.updater, image, 2048).error() == UpdateError::TooLong);
+      CHECK_FALSE(probe.updater.finished());
+      CHECK(probe.reset_and_start(ResetKind::PowerOn) == StayReason::Missing);
+    }
+  }
 }
 
 TEST_CASE("blocks have to follow each other") {
@@ -110,12 +142,19 @@ TEST_CASE("blocks have to follow each other") {
   CHECK(probe.application(image.size()) == image);
 }
 
-TEST_CASE("an abandoned update can be followed by another") {
+TEST_CASE("an abandoned update can be followed by another, but not completed") {
   StayingProbe probe;
-  REQUIRE(probe.updater.write(0, SampleImage::make(2048)).has_value());
-  REQUIRE(probe.updater.write(1, SampleImage::make(2048)).has_value());
+  const auto abandoned = SampleImage::make(4096);
+  REQUIRE(probe.updater.write(0, std::span{abandoned}.first(2048)).has_value());
+  REQUIRE(probe.updater.write(1, std::span{abandoned}.last(2048)).has_value());
+  probe.updater.abandon();
+  CHECK(probe.updater.write(2, {}).error() == UpdateError::OutOfOrder);
+  CHECK(probe.updater.finish().error() == UpdateError::NotStarted);
+
   const auto image = SampleImage::make(3000, 2);
   REQUIRE(Host::update(probe.updater, image, 2048).has_value());
+  probe.updater.abandon();
+  CHECK(probe.updater.finished());
   CHECK(probe.application(image.size()) == image);
   CHECK_FALSE(probe.reset_and_start(ResetKind::PowerOn).has_value());
 }

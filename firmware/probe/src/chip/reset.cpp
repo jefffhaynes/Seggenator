@@ -17,20 +17,27 @@ struct Flags {
   std::uint32_t software : 1;
   std::uint32_t independent_watchdog : 1;
   std::uint32_t window_watchdog : 1;
-  std::uint32_t low_power : 1;
+  std::uint32_t reserved_31 : 1;
 };
 
 constexpr Register<Flags> kFlags{0x4002'1024};
 
-/// The interrupt controller's configuration register. The upper half has to hold this key for
-/// the reset bit to count.
-constexpr RawRegister kInterruptConfiguration{0xE000'E048};
-constexpr std::uint32_t kKeyAndSystemReset = 0xBEEF'0080;
+/// Of the interrupt controller.
+struct Configuration {
+  std::uint32_t others : 7;
+  std::uint32_t reset_chip : 1;
+  std::uint32_t reserved_8 : 8;
+  std::uint32_t key : 16;
+};
+
+constexpr Register<Configuration> kConfiguration{0xE000'E048};
+/// What `key` has to be for `reset_chip` to count.
+constexpr std::uint32_t kKey = 0xBEEF;
 
 }  // namespace
 
 void Reset::restart_chip() {
-  kInterruptConfiguration.write(kKeyAndSystemReset);
+  kConfiguration.write({.others = 0, .reset_chip = 1, .reserved_8 = 0, .key = kKey});
   platform::Cpu::halt();
 }
 

@@ -6,21 +6,28 @@
 #include <span>
 #include <vector>
 
+#include "simulator/clock_model.hpp"
 #include "simulator/dma_model.hpp"
 #include "simulator/register_block.hpp"
 
 namespace dseg::simulator {
 
-/// A serial port of the chip, byte by byte, with 8 data bits, no parity and one stop bit. DMA has
-/// to move the bytes.
+/// A serial port of the chip, byte by byte, with 8 data bits. DMA has to move the bytes.
 class UartModel final : public RegisterBlock {
  public:
+  /// How one end of a line sends bytes, and expects them.
+  struct Format {
+    std::uint32_t hz;
+    enum class Parity : std::uint8_t { None, Odd, Even } parity = Parity::None;
+    unsigned stop_bits = 1;
+  };
+
   /// What the peripheral is connected to inside the chip.
   struct Wiring {
     /// Where DMA finds the data register.
     std::uint32_t data_address;
-    /// How long a cycle of the clock that feeds the peripheral is, in core clock cycles.
-    std::uint64_t bus_cycles;
+    /// Whose clock feeds the peripheral.
+    ClockModel::Bus bus;
     unsigned receive_channel;
     /// Nothing for a port whose output pin the board uses for something else.
     std::optional<unsigned> send_channel;
@@ -32,14 +39,15 @@ class UartModel final : public RegisterBlock {
     bool sends;
   };
 
-  /// `dma` has to outlive this object.
-  UartModel(DmaModel& dma, const Wiring& wiring) : dma_{dma}, wiring_{wiring} {}
+  /// `clocks` and `dma` have to outlive this object.
+  UartModel(const ClockModel& clocks, DmaModel& dma, const Wiring& wiring)
+      : clocks_{clocks}, dma_{dma}, wiring_{wiring} {}
 
   std::uint32_t read(std::uint32_t offset, std::uint64_t now) override;
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now) override;
   void reset() override;
   [[nodiscard]] bool as_after_reset() const override {
-    return divider_ == 0 && control_ == 0 && control3_ == 0;
+    return divider_ == 0 && control_ == 0 && control2_ == 0 && control3_ == 0;
   }
 
   /// Takes over what is on the target's side of `before`, which a reset of the chip leaves alone.
@@ -56,27 +64,33 @@ class UartModel final : public RegisterBlock {
   /// Does what has happened until `now`.
   void advance(std::uint64_t now, const Pins& pins);
 
-  /// The target starts to send `bytes` at `hz`, after the ones that it is sending.
-  void target_sends(std::span<const std::uint8_t> bytes, std::uint32_t hz, std::uint64_t now);
+  /// The target starts to send `bytes`, after the ones that it is sending.
+  void target_sends(std::span<const std::uint8_t> bytes, const Format& format, std::uint64_t now);
   /// Whether it has not finished.
   [[nodiscard]] bool target_is_sending() const { return !arriving_.empty(); }
+  /// Whether the peripheral has a byte on the line or in line for it.
+  [[nodiscard]] bool probe_is_sending() const { return leaving_ || waiting_ || can_take_byte(); }
 
-  /// What the target has received since the last call, with a receiver set to `hz`.
-  [[nodiscard]] std::vector<std::uint8_t> take_sent(std::uint32_t hz);
+  /// What the target has received since the last call, with a receiver set to `format`.
+  [[nodiscard]] std::vector<std::uint8_t> take_sent(const Format& format);
 
  private:
   /// A byte on the line.
   struct Frame {
     std::uint8_t byte;
+    /// Exactly, where `format` has the nearest whole number.
     double hz;
-    /// When its stop bit is over.
+    Format format;
+    /// When its last stop bit is over.
     std::uint64_t ends_at;
   };
 
-  static constexpr unsigned kBitsPerByte = 10;
+  /// From the start bit to the last stop bit.
+  [[nodiscard]] static unsigned bits_per_byte(const Format& format);
 
-  /// What a receiver set to `hz` makes of a byte.
-  [[nodiscard]] static std::uint8_t received_at(const Frame& frame, double hz);
+  /// What a receiver makes of a byte, if it is set to `hz` and to this parity.
+  [[nodiscard]] static std::uint8_t received_at(const Frame& frame, double hz,
+                                                Format::Parity parity);
 
   void receive(const Frame& frame);
   /// Gives the received byte to DMA, if it takes it.
@@ -88,14 +102,17 @@ class UartModel final : public RegisterBlock {
   void send_next(std::uint64_t now);
 
   [[nodiscard]] bool on(std::uint32_t control_bit) const;
-  /// The rate the peripheral is set to.
+  /// What the peripheral is set to.
   [[nodiscard]] double hz() const;
+  [[nodiscard]] Format format() const;
 
+  const ClockModel& clocks_;
   DmaModel& dma_;
   Wiring wiring_;
 
   std::uint32_t divider_ = 0;
   std::uint32_t control_ = 0;
+  std::uint32_t control2_ = 0;
   std::uint32_t control3_ = 0;
 
   std::deque<Frame> arriving_;

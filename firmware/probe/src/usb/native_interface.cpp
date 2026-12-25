@@ -3,7 +3,8 @@
 #include <algorithm>
 #include <utility>
 
-#include "usb/stack.hpp"
+#include "core/packet.hpp"
+#include "usb/endpoints.hpp"
 
 namespace dseg::usb {
 
@@ -24,14 +25,14 @@ void NativeInterface::answer(std::size_t length) {
     // The host asks for as much as the largest answer, so a shorter one that fills its last packet
     // needs an empty one after it to show where it ends.
     needs_empty_packet_ = length < kMaxFrame && length % max_packet_size_ == 0;
-    answering_ = Stack::transfer(Endpoint::NativeAnswer, std::span{answer_}.first(length));
+    answering_ = Endpoints::transfer(Endpoint::NativeAnswer, std::span{answer_}.first(length));
   }
 }
 
 bool NativeInterface::opened(std::uint16_t max_packet_size) {
-  reset();
   max_packet_size_ = max_packet_size;
-  listen();
+  answers_restarted();
+  requests_restarted();
   return listening_;
 }
 
@@ -51,16 +52,27 @@ void NativeInterface::packet_arrived(std::size_t length) {
 void NativeInterface::answer_sent() {
   answering_ = false;
   if (std::exchange(needs_empty_packet_, false)) {
-    answering_ = Stack::transfer(Endpoint::NativeAnswer, {});
+    answering_ = Endpoints::transfer(Endpoint::NativeAnswer, {});
   }
+}
+
+void NativeInterface::requests_restarted() {
+  arrived_ = 0;
+  request_length_.reset();
+  listening_ = false;
+  listen();
+}
+
+void NativeInterface::answers_restarted() {
+  answering_ = false;
+  needs_empty_packet_ = false;
 }
 
 void NativeInterface::reset() {
   arrived_ = 0;
   request_length_.reset();
   listening_ = false;
-  answering_ = false;
-  needs_empty_packet_ = false;
+  answers_restarted();
 }
 
 void NativeInterface::listen() {
@@ -69,10 +81,11 @@ void NativeInterface::listen() {
   }
   // The end of a frame that is too long lands on top of what came before it. The header stays, so
   // that the refusal can name the request.
-  static_assert(kMaxFrame % 512 == 0, "full packets have to fill the buffer without a gap");
+  static_assert(kMaxFrame % core::kLargestPacket == 0,
+                "full packets have to fill the buffer without a gap");
   const std::size_t offset = std::min(arrived_, kMaxFrame - max_packet_size_);
-  listening_ =
-      Stack::transfer(Endpoint::NativeRequest, std::span{frame_}.subspan(offset, max_packet_size_));
+  listening_ = Endpoints::transfer(Endpoint::NativeRequest,
+                                   std::span{frame_}.subspan(offset, max_packet_size_));
 }
 
 }  // namespace dseg::usb

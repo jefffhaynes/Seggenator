@@ -1,5 +1,6 @@
 #include "boot/launcher.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -46,7 +47,7 @@ TEST_CASE("without an application the bootloader stays") {
 TEST_CASE("an application from a programmer has no record and starts") {
   BootingProbe probe;
   probe.flash().load(Image::kStart, SampleImage::make(5000));
-  // `start` checks that the hardware is as after a reset.
+  // `start` checks that the hardware is as after a reset, and that the watchdog runs.
   CHECK_FALSE(probe.reset_and_start(ResetKind::PowerOn).has_value());
   CHECK_FALSE(probe.reset_and_start(ResetKind::Pin).has_value());
 }
@@ -61,6 +62,12 @@ TEST_CASE("something that is not an application for this place in flash does not
 
   image = SampleImage::make(5000);
   image[0] = 0x13;
+  probe.flash().load(Image::kStart, image);
+  CHECK(probe.reset_and_start(ResetKind::PowerOn) == StayReason::Missing);
+
+  // A program that does not state its length.
+  image = SampleImage::make(5000);
+  std::ranges::fill(std::span{image}.subspan(4, 4), std::uint8_t{0});
   probe.flash().load(Image::kStart, image);
   CHECK(probe.reset_and_start(ResetKind::PowerOn) == StayReason::Missing);
 }
@@ -140,7 +147,8 @@ TEST_CASE("failures do not add up once the application has proved itself") {
   for (unsigned failure = 0; failure < 10; ++failure) {
     CHECK_FALSE(probe.reset_and_start(ResetKind::Software).has_value());
     static_cast<void>(chip::FaultLog::take());
-    chip::FailedStarts::clear();
+    chip::BackupMemory memory;
+    chip::FailedStarts::clear(memory);
   }
 }
 

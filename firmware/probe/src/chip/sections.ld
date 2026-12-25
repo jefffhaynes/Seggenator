@@ -10,6 +10,8 @@ SECTIONS
     .vectors :
     {
         KEEP(*(.vectors.entry))
+        /* The bootloader compares this with what it receives, to notice a file that is not whole. */
+        LONG(link_image_length)
         KEEP(*(.vectors.table))
     } >FLASH
 
@@ -44,6 +46,8 @@ SECTIONS
         link_data_end = .;
     } >RAM AT>FLASH
     link_data_source = LOADADDR(.data);
+    /* The initial values are the last thing in flash. */
+    link_image_length = LOADADDR(.data) + SIZEOF(.data) - ORIGIN(FLASH);
 
     .bss (NOLOAD) :
     {
@@ -62,6 +66,9 @@ SECTIONS
         link_constructors_end = .;
     } >FLASH
     ASSERT(link_constructors_start == link_constructors_end, "a static object needs a constructor to run: make it constinit")
+
+    /* The C library calls this to get memory for malloc. */
+    ASSERT(!DEFINED(_sbrk), "something uses the heap: there is none")
 
     /DISCARD/ :
     {

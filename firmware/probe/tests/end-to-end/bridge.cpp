@@ -136,7 +136,7 @@ struct SimulatedProbe {
   std::variant<CallbackTarget, CallbackChain> target;
   simulator::RunningProbe probe;
   simulator::UsbHost host{probe.model};
-  app::Application application{{}};
+  app::Application application{probe.unique_id(), {}};
   std::string error;
 };
 
@@ -173,8 +173,8 @@ std::ptrdiff_t probe_exchange_native(SimulatedProbe* probe, const std::uint8_t* 
 
 const char* probe_error(const SimulatedProbe* probe) { return probe->error.c_str(); }
 
-void probe_set_round_trip(SimulatedProbe* probe, std::uint64_t cycles) {
-  probe->probe.model.set_round_trip(cycles);
+void probe_set_round_trip(SimulatedProbe* probe, std::uint32_t nanoseconds) {
+  probe->probe.model.set_round_trip(std::chrono::nanoseconds{nanoseconds});
 }
 
 /// Core clock cycles that have passed for the firmware.

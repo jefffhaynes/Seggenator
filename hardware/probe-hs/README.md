@@ -92,7 +92,7 @@ The series resistors between the translators and the headers are 22 Ω, apart fr
 TDI's (R13) is 220 Ω, because the firmware drives those two pins in every session, SWD included: nTRST's
 translator is enabled with the others, and TDI doubles as VCOM TX. On a target that uses either pin as a GPIO
 (TDI is PA15 on STM32), the larger resistors keep a fight between the two drivers to about 3 mA and 15 mA.
-nTRST is static, and 220 Ω still passes TDI at 36 MHz.
+nTRST is static, and 220 Ω still passes TDI at 36 MHz, twice the fastest JTAG clock.
 
 **The headers.** Both are keyed box headers, so a ribbon only goes in one way round. The 10-pin (Hong Cheng
 HC-JN127-4.9L-2x5PS-02A-Y, LCSC C56143520, $0.15 for one, $0.09 from 340) takes Arm's standard 10-way 1.27 mm
@@ -279,7 +279,8 @@ target side only listens, target power is off, and reset is released. Rules for 
    tied low inside), so the ROM bootloader can't be started from a pin. The plan: the first firmware goes on
    through the test pads with a WCH-LinkE, once, and includes a small protected USB bootloader of our own at the
    start of flash. From then on the host tool updates the probe over USB: it sends a "reboot to update" command,
-   the firmware leaves a flag in RAM and resets, and the bootloader sees the flag and stays in update mode.
+   the firmware leaves a flag in a backup register and resets, and the bootloader sees the flag and stays in update
+   mode.
    Holding BOOT while plugging in is only for recovery, if the main firmware is broken.
 6. **Target power.** Read VTREF before turning TPWR_EN on, and drop TPWR_EN if VTREF goes above 3.5 V or below
    3.0 V. On Rev B a higher target supply can't reach the MCU's rail, but it holds TPWR_IN up through U11 until

@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "board/board.hpp"
 #include "board/serial_port.hpp"
 #include "board/target_supply.hpp"
 #include "chip/fault_log.hpp"
@@ -21,7 +22,7 @@ namespace dseg::app {
 /// longer feed the watchdog themselves.
 class Application {
  public:
-  explicit Application(const chip::StartReport& start_report);
+  Application(const chip::UniqueId& unique_id, const chip::StartReport& start_report);
 
   /// Starts, then steps for good.
   [[noreturn]] void run();
@@ -32,6 +33,8 @@ class Application {
   void step();
 
  private:
+  /// Ends the debug session, whoever's it is, and lets go of the target.
+  void release_target();
   void serve_dap();
   void serve_native();
   void forward_trace();
@@ -41,7 +44,10 @@ class Application {
   chip::UniqueId unique_id_;
   board::TargetSupply target_supply_;
   board::SerialPort serial_port_;
-  debug::Session session_;
+  board::StatusLed status_led_;
+  debug::Cable cable_;
+  debug::Session dap_session_{cable_};
+  debug::Session native_session_{cable_};
   debug::Trace trace_;
   debug::Dap dap_;
   debug::NativeProtocol native_;

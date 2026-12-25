@@ -14,7 +14,7 @@ enum class Ack : std::uint8_t {
   Fault = 4,        ///< The target reported an error.
   NoResponse = 7,   ///< No valid acknowledge: no target, the wrong wire, or no session.
   ParityError = 8,  ///< The data read failed its parity check.
-  Mismatch = 16,    ///< A read that waits for a value never saw it.
+  Mismatch = 17,    ///< A read that waits for a value never saw it. The read itself was OK.
 };
 
 /// Which register to access, and how.
@@ -35,12 +35,13 @@ class Request {
   [[nodiscard]] constexpr bool waits_for_value() const {
     return read() && (bits_ & kMatchValue) != 0;
   }
-  /// Not an access at all: the operation's data becomes the mask for `waits_for_value`.
-  [[nodiscard]] constexpr bool sets_match_mask() const { return (bits_ & kMatchMask) != 0; }
-  /// Whether the operation comes with a word of data in the host's packet.
-  [[nodiscard]] constexpr bool has_data() const {
-    return !read() || (bits_ & (kMatchValue | kMatchMask)) != 0;
+  /// Not an access at all: the operation's data becomes the mask for `waits_for_value`. Means
+  /// nothing in a read.
+  [[nodiscard]] constexpr bool sets_match_mask() const {
+    return !read() && (bits_ & kMatchMask) != 0;
   }
+  /// Whether the operation comes with a word of data in the host's packet.
+  [[nodiscard]] constexpr bool has_data() const { return !read() || waits_for_value(); }
   /// The four bits that go out on the wire: APnDP, RnW, A2, A3, lowest first.
   [[nodiscard]] constexpr std::uint8_t wire_bits() const { return bits_ & 0x0F; }
 

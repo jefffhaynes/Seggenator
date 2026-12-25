@@ -1,95 +1,27 @@
-#include "app/application.hpp"
-
 #include <algorithm>
+#include <array>
 #include <chrono>
-#include <concepts>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 
+#include "board/serial_port.hpp"
 #include "chip/backup_memory.hpp"
 #include "chip/failed_starts.hpp"
 #include "chip/watchdog.hpp"
 #include "simulator/failure.hpp"
-#include "simulator/running_probe.hpp"
-#include "simulator/usb_host.hpp"
+#include "unit/application_bench.hpp"
 
 #include <doctest/doctest.h>
 
 using namespace dseg;
 using namespace std::chrono_literals;
-using simulator::UsbHost;
 using usb::Endpoint;
 
 namespace {
 
-using Bytes = std::vector<std::uint8_t>;
-
-/// The whole firmware on a simulated probe, plugged into a simulated host.
-class Bench {
- public:
-  explicit Bench(usb::Speed speed = usb::Speed::High) : host{probe.model, speed} {
-    application.start();
-    run_until([&] { return host.configured(); });
-  }
-
-  /// Runs the main loop until `done`, but not for ever.
-  void run_until(std::predicate auto done) {
-    constexpr int kMostPasses = 2'000'000;
-    for (int pass = 0; !done(); ++pass) {
-      REQUIRE(pass < kMostPasses);
-      application.step();
-    }
-  }
-
-  void run(std::chrono::milliseconds time) {
-    const auto end = probe.model.now() +
-                     (static_cast<std::uint64_t>(time.count()) * chip::ClockTree::kHclkHz / 1'000);
-    run_until([&] { return probe.model.now() >= end; });
-  }
-
-  Bytes exchange(Endpoint to, const Bytes& request, Endpoint from) {
-    host.send(to, request);
-    std::optional<Bytes> answer;
-    run_until([&] {
-      answer = host.receive(from);
-      return answer.has_value();
-    });
-    return *answer;
-  }
-
-  Bytes dap(const Bytes& request) {
-    return exchange(Endpoint::DapRequest, request, Endpoint::DapAnswer);
-  }
-  Bytes native(const Bytes& frame) {
-    return exchange(Endpoint::NativeRequest, frame, Endpoint::NativeAnswer);
-  }
-
-  /// Everything that has come from an endpoint for a stream.
-  Bytes take_stream(Endpoint endpoint) {
-    Bytes all;
-    while (const auto transfer = host.receive(endpoint)) {
-      all.insert(all.end(), transfer->begin(), transfer->end());
-    }
-    return all;
-  }
-
-  /// `count` bytes in which a missing or a repeated one shows.
-  static Bytes pattern(std::size_t count) {
-    Bytes bytes(count);
-    std::uint32_t value = 1;
-    for (std::uint8_t& byte : bytes) {
-      value = (value * 1'103'515'245) + 12'345;
-      byte = static_cast<std::uint8_t>(value >> 16);
-    }
-    return bytes;
-  }
-
-  simulator::RunningProbe probe;
-  UsbHost host;
-  app::Application application{{}};
-};
+using Bench = ApplicationBench;
+using Bytes = Bench::Bytes;
 
 const Bytes kConnectSwd{0x02, 0x01};
 const Bytes kConnectJtag{0x02, 0x02};
@@ -101,7 +33,14 @@ constexpr std::uint32_t kTraceHz = 4'500'000;
 /// A request frame of dseg's own protocol.
 class Frame {
  public:
+  static std::uint8_t low(std::size_t value) { return static_cast<std::uint8_t>(value); }
+
   static Bytes info() { return {1, 1, 0, 0, 0x34, 0x12, 0, 0}; }
+  static Bytes connect_swd() { return {1, 3, 0, 0, 0x34, 0x12, 1, 0, 1}; }
+  static Bytes disconnect() { return {1, 4, 0, 0, 0x34, 0x12, 0, 0}; }
+  static Bytes set_clock(std::uint32_t hz) {
+    return {1, 2, 0, 0, 0x34, 0x12, 4, 0, low(hz), low(hz >> 8), low(hz >> 16), low(hz >> 24)};
+  }
 
   /// A sequence of as many bits as make the frame `length` bytes long.
   static Bytes sequence(std::size_t length) {
@@ -113,8 +52,7 @@ class Frame {
   }
 
  private:
-  static std::uint8_t low(std::size_t value) { return static_cast<std::uint8_t>(value); }
-  static std::uint8_t high(std::size_t value) { return static_cast<std::uint8_t>(value >> 8); }
+  static std::uint8_t high(std::size_t value) { return low(value >> 8); }
 };
 
 const Bytes kSequenceDone{1, 5, 0, 0, 0x34, 0x12, 0, 0};
@@ -203,7 +141,7 @@ TEST_CASE("trace that nobody reads holds nothing up, and shows as lost") {
   Bench bench;
   bench.dap(kStreamTrace);
   bench.host.set_reading(Endpoint::DapTrace, false);
-  bench.probe.model.send_trace(Bench::pattern(6'000), kTraceHz);
+  bench.probe.model.send_trace(Bench::pattern(12'000), kTraceHz);
   bench.run_until([&] { return !bench.probe.model.trace_is_arriving(); });
   CHECK(bench.dap({0x1B})[1] == 0x81);
 }
@@ -215,6 +153,51 @@ TEST_CASE("trace for the command transport stays off the endpoint") {
   bench.run(1ms);
   CHECK(bench.take_stream(Endpoint::DapTrace).empty());
   CHECK(bench.dap({0x1C, 0xFF, 0x00}) == Bytes{0x1C, 0x01, 3, 0, 1, 2, 3});
+}
+
+TEST_CASE("trace and serial data get through while a debugger keeps the probe busy") {
+  constexpr std::uint32_t kTraceRate = 72'000'000 / 26;
+  constexpr std::uint32_t kSerialRate = 1'800'000;
+  Bench bench;
+  bench.dap(kStreamTrace);
+  bench.dap({0x19, Frame::low(kTraceRate), Frame::low(kTraceRate >> 8),
+             Frame::low(kTraceRate >> 16), 0x00});
+  bench.host.set_serial_rate(kSerialRate);
+  // At 281.25 kHz, 2,924 clocks take 10.4 ms: as long as the longest transfer, of 508 reads, does
+  // at the default clock. The probe holds several of these requests, so it starts the next one as
+  // soon as it has seen to everything else once.
+  bench.dap(kConnectSwd);
+  bench.dap({0x11, 0xA2, 0x4A, 0x04, 0x00});
+  constexpr int kLongestSequences = 11;
+  constexpr std::uint8_t kRest = 108;
+  Bytes request{0x7F, kLongestSequences + 1};
+  for (int sequence = 0; sequence < kLongestSequences; ++sequence) {
+    request.insert(request.end(), {0x12, 0});
+    request.resize(request.size() + 32, 0xFF);
+  }
+  request.insert(request.end(), {0x12, kRest});
+  request.resize(request.size() + 14, 0xFF);
+  constexpr int kRequests = 16;
+  for (int count = 0; count < kRequests; ++count) {
+    bench.host.send(Endpoint::DapRequest, request);
+  }
+
+  const Bytes trace = Bench::pattern(kTraceRate / 100);
+  const Bytes text = Bench::pattern(kSerialRate / 100);
+  bench.probe.model.send_trace(trace, kTraceRate);
+  bench.probe.model.send_serial(text, kSerialRate);
+  bench.run_until([&] {
+    return !bench.probe.model.trace_is_arriving() && !bench.probe.model.serial_is_arriving();
+  });
+  // It was busy all the time.
+  REQUIRE(bench.host.unsent(Endpoint::DapRequest) > 0);
+  bench.run(80ms);
+  CHECK(bench.take_stream(Endpoint::DapTrace) == trace);
+  CHECK(bench.take_stream(Endpoint::SerialToHost) == text);
+  for (int count = 0; count < kRequests; ++count) {
+    REQUIRE(bench.host.receive(Endpoint::DapAnswer).has_value());
+  }
+  CHECK(bench.dap({0x1B})[1] == 0x01);
 }
 
 TEST_CASE("the serial port carries long texts both ways at the same time") {
@@ -271,12 +254,60 @@ TEST_CASE("the serial port's rate changes only between texts") {
   bench.host.send(Endpoint::SerialFromHost, Bytes{'d'});
   bench.run(3ms);
   CHECK(bench.probe.model.take_serial(9'600) == Bytes{'d'});
+}
 
-  // A rate of 0 means nothing, so it changes nothing.
-  bench.host.set_serial_rate(0);
-  bench.host.send(Endpoint::SerialFromHost, Bytes{'e'});
+TEST_CASE("a text goes out at the rate that was set when the host sent it") {
+  Bench bench;
+  bench.dap(kConnectSwd);
+  // This takes 43 ms to leave, so the probe has all of what follows before it can do any of it.
+  const Bytes first = Bench::pattern(500);
+  bench.host.send(Endpoint::SerialFromHost, first);
+  bench.run(1ms);
+  bench.host.set_serial_rate(9'600);
+  bench.run(1ms);
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'2'});
+  bench.run(1ms);
+  REQUIRE(bench.host.unsent(Endpoint::SerialFromHost) == 0);
+  bench.host.set_serial_rate(1'000'000);
+  bench.run(1ms);
+  // The probe has no room for this one yet.
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'3'});
+  bench.run(1ms);
+  REQUIRE(bench.host.unsent(Endpoint::SerialFromHost) == 1);
+  REQUIRE(bench.probe.model.serial_is_leaving());
+
+  // The main loop waits meanwhile, so that the next text can't follow before this one is checked.
+  const auto finish_sending = [&] {
+    while (bench.probe.model.serial_is_leaving()) {
+      chip::CycleClock::wait(10us);
+    }
+  };
+  finish_sending();
+  CHECK(bench.probe.model.take_serial(115'200) == first);
+  bench.run_until([&] { return bench.probe.model.serial_is_leaving(); });
+  finish_sending();
+  CHECK(bench.probe.model.take_serial(9'600) == Bytes{'2'});
+  bench.run(1ms);
+  CHECK(bench.probe.model.take_serial(1'000'000) == Bytes{'3'});
+}
+
+TEST_CASE("a rate that was set for the next text outlives a reset of the bus") {
+  Bench bench;
+  bench.dap(kConnectSwd);
+  bench.host.send(Endpoint::SerialFromHost, Bench::pattern(100));
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'b'});
+  bench.run_until([&] { return bench.host.unsent(Endpoint::SerialFromHost) == 0; });
+  bench.host.set_serial_rate(9'600);
+  bench.run(1ms);
+  REQUIRE(bench.probe.model.serial_is_leaving());
+  bench.host.reset();
+  bench.run_until([&] { return !bench.host.configured(); });
+  bench.run_until([&] { return bench.host.configured(); });
+  CHECK(bench.probe.model.take_serial(115'200).size() < 101);
+  bench.dap(kConnectSwd);
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'c'});
   bench.run(3ms);
-  CHECK(bench.probe.model.take_serial(9'600) == Bytes{'e'});
+  CHECK(bench.probe.model.take_serial(9'600) == Bytes{'c'});
 }
 
 TEST_CASE("the serial port sends only during an SWD session, and never blocks") {
@@ -298,7 +329,7 @@ TEST_CASE("the serial port sends only during an SWD session, and never blocks") 
 
 TEST_CASE("native frames may be longer than a packet") {
   Bench bench;
-  CHECK(bench.dap(kConnectSwd) == Bytes{0x02, 0x01});
+  bench.native(Frame::connect_swd());
   // Within a packet, exactly one, just over it, and as long as they get.
   for (const std::size_t length : {11U, 512U, 513U, 1'024U, 2'048U}) {
     CAPTURE(length);
@@ -311,7 +342,7 @@ TEST_CASE("native frames may be longer than a packet") {
 
 TEST_CASE("a host may send native requests before it reads the answers") {
   Bench bench;
-  bench.dap(kConnectSwd);
+  bench.native(Frame::connect_swd());
   bench.host.set_reading(Endpoint::NativeAnswer, false);
   bench.host.send(Endpoint::NativeRequest, Frame::info());
   bench.host.send(Endpoint::NativeRequest, Frame::sequence(20));
@@ -326,7 +357,7 @@ TEST_CASE("a host may send native requests before it reads the answers") {
 
 TEST_CASE("a native frame that is too long is refused, and the next one is not") {
   Bench bench;
-  bench.dap(kConnectSwd);
+  bench.native(Frame::connect_swd());
   for (const std::size_t length : {2'049U, 2'560U, 5'000U}) {
     CAPTURE(length);
     CHECK(bench.native(Frame::sequence(length)) == kSequenceMalformed);
@@ -336,7 +367,7 @@ TEST_CASE("a native frame that is too long is refused, and the next one is not")
 
 TEST_CASE("a native frame that ends early is refused, and the next one is not") {
   Bench bench;
-  bench.dap(kConnectSwd);
+  bench.native(Frame::connect_swd());
   Bytes cut = Frame::sequence(1'000);
   cut.resize(700);
   CHECK(bench.native(cut) == kSequenceMalformed);
@@ -439,6 +470,143 @@ TEST_CASE("a target whose computer has gone is let go, but keeps its power") {
   CHECK_FALSE(bench.probe.model.drives_target());
 }
 
+TEST_CASE("a program that connects ends the session of another one") {
+  constexpr std::uint8_t kPins = 0x10;
+  constexpr std::uint8_t kReset = 0x80;
+  const Bytes sequence{0x12, 8, 0xFF};
+  const Bytes sequence_done{0x12, 0x00};
+  const Bytes sequence_failed{0x12, 0xFF};
+  constexpr std::uint8_t kNotConnected = 4;
+  Bench bench;
+  // The clocks that a sequence of 16 bytes takes on the wire, to tell the sessions' clocks apart.
+  const auto sequence_time = [&] {
+    const auto start = bench.probe.model.now();
+    CHECK(bench.native(Frame::sequence(200)) == kSequenceDone);
+    return bench.probe.model.now() - start;
+  };
+
+  bench.dap(kConnectSwd);
+  CHECK(bench.dap(sequence) == sequence_done);
+  CHECK(bench.native(Frame::sequence(20))[2] == kNotConnected);
+
+  bench.native(Frame::set_clock(4'000'000));
+  bench.native(Frame::connect_swd());
+  const auto before = sequence_time();
+  CHECK(bench.dap(sequence) == sequence_failed);
+  // What the first one still does is lost on the second: its clock, nRESET, and that it goes.
+  bench.dap({0x11, 0x10, 0x27, 0x00, 0x00});
+  bench.dap({kPins, 0x00, kReset, 0, 0, 0, 0});
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
+  CHECK(bench.dap({0x0A})[1] == 0xFF);
+  CHECK(bench.probe.model.last_target_reset() == 0);
+  bench.dap({0x03});
+  CHECK(sequence_time() < before + (before / 10));
+
+  // The serial port goes with whoever has the cable.
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'a'});
+  bench.run(1ms);
+  CHECK(bench.probe.model.take_serial(115'200) == Bytes{'a'});
+
+  // And back.
+  bench.dap(kConnectSwd);
+  CHECK(bench.dap(sequence) == sequence_done);
+  CHECK(bench.native(Frame::sequence(20))[2] == kNotConnected);
+  CHECK(bench.native({1, 7, 0, 0, 0x34, 0x12, 1, 0, 1})[2] == kNotConnected);
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
+  bench.native(Frame::disconnect());
+  CHECK(bench.dap(sequence) == sequence_done);
+
+  // Once nobody has the cable, anybody may reset the target.
+  bench.dap({0x03});
+  CHECK_FALSE(bench.probe.model.drives_target());
+  bench.native({1, 7, 0, 0, 0x34, 0x12, 1, 0, 1});
+  CHECK(bench.probe.model.holds_target_reset());
+  bench.dap({0x03});
+  CHECK_FALSE(bench.probe.model.holds_target_reset());
+}
+
+TEST_CASE("a session through dseg's own protocol ends with USB, too") {
+  Bench bench;
+  bench.native(Frame::connect_swd());
+  bench.native({1, 7, 0, 0, 0x34, 0x12, 1, 0, 1});
+  REQUIRE(bench.probe.model.drives_target());
+  bench.host.unplug();
+  bench.run(1ms);
+  CHECK_FALSE(bench.probe.model.drives_target());
+}
+
+TEST_CASE("a program that starts endpoints over gets nothing that was meant for the last one") {
+  Bench bench;
+  // The last one has asked for an identification and a voltage, and for trace, and has read none of
+  // it. It has also sent half a frame, and the serial port has carried one packet each way.
+  bench.dap(kStreamTrace);
+  bench.host.set_reading(Endpoint::DapAnswer, false);
+  bench.host.set_reading(Endpoint::DapTrace, false);
+  bench.host.set_reading(Endpoint::NativeAnswer, false);
+  bench.host.send(Endpoint::DapRequest, Bytes{0x00, 0x04});
+  bench.host.send(Endpoint::DapRequest, Bytes{0x81});
+  bench.probe.model.send_trace(Bytes{9}, kTraceHz);
+  bench.host.send(Endpoint::NativeRequest, Frame::info());
+  Bytes half = Frame::sequence(1'000);
+  half.resize(512);
+  bench.host.send(Endpoint::NativeRequest, half);
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'a'});
+  bench.probe.model.send_serial(Bytes{'b'}, 115'200);
+  bench.run(3ms);
+  CHECK(bench.take_stream(Endpoint::SerialToHost) == Bytes{'b'});
+
+  constexpr std::array kEndpoints{
+      Endpoint::DapRequest,    Endpoint::DapAnswer,    Endpoint::DapTrace,
+      Endpoint::NativeRequest, Endpoint::NativeAnswer, Endpoint::SerialFromHost,
+      Endpoint::SerialToHost,
+  };
+  SUBCASE("by choosing the interfaces' setting") {
+    using usb::Interface;
+    for (const Interface interface : {Interface::CmsisDap, Interface::Native,
+                                      Interface::SerialControl, Interface::SerialData}) {
+      bench.host.select(interface);
+    }
+  }
+  SUBCASE("by clearing halts that there are not") {
+    std::ranges::for_each(kEndpoints, [&](Endpoint endpoint) { bench.host.clear_halt(endpoint); });
+  }
+  SUBCASE("by clearing halts") {
+    std::ranges::for_each(kEndpoints, [&](Endpoint endpoint) { bench.host.halt(endpoint); });
+    // Data for the host does not end the halt.
+    bench.probe.model.send_serial(Bytes{'x'}, 115'200);
+    bench.run(1ms);
+    std::ranges::for_each(kEndpoints, [&](Endpoint endpoint) { bench.host.clear_halt(endpoint); });
+  }
+
+  bench.host.set_reading(Endpoint::DapAnswer, true);
+  bench.host.set_reading(Endpoint::DapTrace, true);
+  bench.host.set_reading(Endpoint::NativeAnswer, true);
+  CHECK(bench.dap(kConnectSwd) == kConnectSwd);
+  CHECK(bench.native(Frame::connect_swd())[1] == 3);
+  CHECK(bench.native(Frame::sequence(20)) == kSequenceDone);
+  CHECK(bench.take_stream(Endpoint::DapTrace).empty());
+  bench.probe.model.send_trace(Bytes{1, 2, 3}, kTraceHz);
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'c'});
+  bench.probe.model.send_serial(Bytes{'d'}, 115'200);
+  bench.run(3ms);
+  CHECK(bench.take_stream(Endpoint::DapTrace) == Bytes{1, 2, 3});
+  CHECK(bench.probe.model.take_serial(115'200) == Bytes{'c'});
+  CHECK(bench.take_stream(Endpoint::SerialToHost) == Bytes{'d'});
+}
+
+TEST_CASE("text for the target survives its endpoint's fresh start") {
+  Bench bench;
+  bench.dap(kConnectSwd);
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'1', '2', '3', '4'});
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'5'});
+  bench.run_until([&] { return bench.host.unsent(Endpoint::SerialFromHost) == 0; });
+  REQUIRE(bench.probe.model.serial_is_leaving());
+  bench.host.clear_halt(Endpoint::SerialFromHost);
+  bench.host.send(Endpoint::SerialFromHost, Bytes{'6'});
+  bench.run(3ms);
+  CHECK(bench.probe.model.take_serial(115'200) == Bytes{'1', '2', '3', '4', '5', '6'});
+}
+
 TEST_CASE("the main loop notices a short circuit on the target's supply") {
   Bench bench;
   REQUIRE(bench.dap({0x80, 0x01})[1] == 0x00);
@@ -464,22 +632,24 @@ TEST_CASE("the host learns the target's voltages") {
 
 TEST_CASE("an application that stays up for ten seconds has not failed to start") {
   Bench bench;
-  chip::BackupMemory::open();
-  chip::FailedStarts::clear();
-  REQUIRE(chip::FailedStarts::add() == 1);
+  const auto fail = [] {
+    chip::BackupMemory memory;
+    return chip::FailedStarts::add(memory);
+  };
+  REQUIRE(fail() == 1);
   // Long waits, because passes of the loop take the simulator much longer.
   for (int second = 1; second < 10; ++second) {
-    chip::Watchdog::wait(1s);
+    chip::CycleClock::wait(1s);
     bench.application.step();
   }
-  CHECK(chip::FailedStarts::add() == 2);
-  chip::Watchdog::wait(1s);
+  CHECK(fail() == 2);
+  chip::CycleClock::wait(1s);
   bench.application.step();
-  CHECK(chip::FailedStarts::add() == 1);
+  CHECK(fail() == 1);
   // It counts from the start only, so a failure after that stays counted.
-  chip::Watchdog::wait(11s);
+  chip::CycleClock::wait(11s);
   bench.application.step();
-  CHECK(chip::FailedStarts::add() == 2);
+  CHECK(fail() == 2);
 }
 
 TEST_CASE("the bootloader starts after the answer to the request for it") {

@@ -16,8 +16,8 @@ namespace dseg::debug {
 /// the same tag. The main difference from CMSIS-DAP is that a request may be longer than a USB
 /// packet, so that more register transfers go into one round trip.
 ///
-/// The protocol does not know scan chains. In JTAG, transfers go to the first device of the chain
-/// that was last described through CMSIS-DAP, or else to the only one.
+/// The protocol does not know scan chains. In JTAG, the target has to be the only device on its
+/// chain.
 class NativeProtocol {
  public:
   /// The largest request and answer, header included.
@@ -54,7 +54,8 @@ class NativeProtocol {
     Ok = 0,
     UnknownCommand = 1,
     Malformed = 2,
-    NotConnected = 4,
+    NotConnected = 4,  ///< Also after CMSIS-DAP has taken the cable.
+    Internal = 5,
   };
 
   /// Runs a command. A payload with a byte too few or too many has no effect and is `Malformed`.
@@ -66,6 +67,7 @@ class NativeProtocol {
   [[nodiscard]] Status connect(core::ByteReader& request);
   [[nodiscard]] Status sequence(core::ByteReader& request);
   [[nodiscard]] Status transfer(core::ByteReader& request, core::ByteWriter& response);
+  [[nodiscard]] Status read_voltage(core::ByteWriter& response) const;
   [[nodiscard]] Status set_reset(core::ByteReader& request);
 
   /// Whether the request had all of its fields and nothing after them.

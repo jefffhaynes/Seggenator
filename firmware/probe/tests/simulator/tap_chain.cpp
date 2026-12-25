@@ -17,38 +17,37 @@ Tap::Contents DebugPortTap::capture(std::uint64_t instruction) {
   constexpr std::uint64_t kDone = 0b010;
   constexpr std::uint64_t kWait = 0b001;
   constexpr unsigned kAccessLength = 35;
-  switch (instruction) {
-    case kIdcode:
-      return {.bits = kIdcodeValue, .length = 32};
-    case kAbort:
-      return {.bits = 0, .length = kAccessLength};
-    case kDebugPort:
-    case kAccessPort:
-      waiting_ = waits_ > 0;
-      if (waiting_) {
-        --waits_;
-        return {.bits = kWait, .length = kAccessLength};
-      }
-      return {.bits = (std::uint64_t{result_} << 3) | kDone, .length = kAccessLength};
-    default:
-      return {.bits = 0, .length = 1};
+  if (instruction == named(kIdcode)) {
+    return {.bits = kIdcodeValue, .length = 32};
   }
+  if (instruction == named(kAbort)) {
+    return {.bits = 0, .length = kAccessLength};
+  }
+  if (instruction != named(kDebugPort) && instruction != named(kAccessPort)) {
+    return {.bits = 0, .length = 1};
+  }
+  waiting_ = waits_ > 0;
+  if (waiting_) {
+    --waits_;
+    return {.bits = kWait, .length = kAccessLength};
+  }
+  return {.bits = (std::uint64_t{result_} << 3) | kDone, .length = kAccessLength};
 }
 
 void DebugPortTap::update(std::uint64_t instruction, std::uint64_t bits) {
   const auto value = static_cast<std::uint32_t>(bits >> 3);
   const auto address = static_cast<unsigned>(bits & 0b110) << 1;
   const bool is_read = (bits & 1) != 0;
-  if (instruction == kAbort) {
+  if (instruction == named(kAbort)) {
     if (!is_read && address == 0) {
       aborts.push_back(value);
     }
     return;
   }
-  if ((instruction != kDebugPort && instruction != kAccessPort) || waiting_) {
+  const bool access_port = instruction == named(kAccessPort);
+  if ((!access_port && instruction != named(kDebugPort)) || waiting_) {
     return;
   }
-  const bool access_port = instruction == kAccessPort;
   if (is_read) {
     result_ = read(access_port, address);
   } else {

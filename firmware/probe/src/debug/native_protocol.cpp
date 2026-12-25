@@ -75,11 +75,7 @@ auto NativeProtocol::run(Command command, ByteReader& request, ByteWriter& respo
     case Command::SetReset:
       return set_reset(request);
     case Command::ReadVoltage:
-      if (!complete(request)) {
-        return Status::Malformed;
-      }
-      response.u16(supply_.millivolts().value_or(0));
-      return Status::Ok;
+      return complete(request) ? read_voltage(response) : Status::Malformed;
   }
   return Status::UnknownCommand;
 }
@@ -171,13 +167,21 @@ auto NativeProtocol::transfer(ByteReader& request, ByteWriter& response) -> Stat
   return Status::Ok;
 }
 
+auto NativeProtocol::read_voltage(ByteWriter& response) const -> Status {
+  const auto millivolts = supply_.millivolts();
+  if (!millivolts) {
+    return Status::Internal;
+  }
+  response.u16(*millivolts);
+  return Status::Ok;
+}
+
 auto NativeProtocol::set_reset(ByteReader& request) -> Status {
   const std::uint8_t asserted = request.u8();
   if (!complete(request) || asserted > 1) {
     return Status::Malformed;
   }
-  session_.set_reset(asserted == 1);
-  return Status::Ok;
+  return session_.set_reset(asserted == 1) ? Status::Ok : Status::NotConnected;
 }
 
 }  // namespace dseg::debug

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "simulator/clock_model.hpp"
 #include "simulator/register_block.hpp"
 
 namespace dseg::simulator {
@@ -11,15 +12,15 @@ namespace dseg::simulator {
 /// each time.
 class TimerModel final : public RegisterBlock {
  public:
+  /// `bus` is the one that the timer is on. `clocks` has to outlive this object.
+  TimerModel(const ClockModel& clocks, ClockModel::Bus bus) : clocks_{clocks}, bus_{bus} {}
+
   std::uint32_t read(std::uint32_t offset, std::uint64_t now) override;
   void write(std::uint32_t offset, std::uint32_t value, std::uint64_t now) override;
   void reset() override;
   [[nodiscard]] bool as_after_reset() const override {
     return !running() && !interrupt_enabled_ && !updated_ && prescaler_ == 0 && limit_ == kNoLimit;
   }
-
-  /// The clock controller's configuration register, which has the divider of the timer's bus.
-  void set_clock_configuration(std::uint32_t value) { clock_configuration_ = value; }
 
   /// Whether `advance` would do anything. Quick, because it is asked all the time.
   [[nodiscard]] bool due(std::uint64_t now) const { return next_update_ && *next_update_ <= now; }
@@ -36,7 +37,8 @@ class TimerModel final : public RegisterBlock {
   /// From one update to the next, in core clock cycles.
   [[nodiscard]] std::uint64_t period() const;
 
-  std::uint32_t clock_configuration_ = 0;
+  const ClockModel& clocks_;
+  ClockModel::Bus bus_;
   std::uint32_t prescaler_ = 0;
   /// What the counter runs with: a new prescaler counts only from the next update on.
   std::uint32_t active_prescaler_ = 0;

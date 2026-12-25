@@ -76,3 +76,21 @@ CustomChecks:
       - BindName: function
         Message: "a function outside a class; give it to the type it works on (see STYLE.md)"
         Level: Warning
+  - Name: result-may-be-ignored
+    Query: |
+      match cxxMethodDecl(
+        isExpansionInFileMatching("/firmware/probe/src/"),
+        anyOf(
+          returns(booleanType()),
+          returns(hasDeclaration(namedDecl(hasAnyName("::std::optional", "::std::expected"))))
+        ),
+        unless(hasAttr("attr::WarnUnusedResult")),
+        unless(isImplicit()),
+        unless(isDefaulted()),
+        unless(matchesName("::operator")),
+        unless(isInstantiated())
+      ).bind("function")
+    Diagnostic:
+      - BindName: function
+        Message: "a result that a caller can overlook; mark the function [[nodiscard]] (see STYLE.md)"
+        Level: Warning

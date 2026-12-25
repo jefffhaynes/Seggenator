@@ -1,6 +1,6 @@
 #include "chip/watchdog.hpp"
 
-#include <algorithm>
+#include <cstdint>
 
 #include "chip/register.hpp"
 
@@ -30,17 +30,5 @@ void Watchdog::start() {
 }
 
 void Watchdog::feed() { kKey.write(kKeyFeed); }
-
-void Watchdog::wait(std::chrono::microseconds time) {
-  using std::chrono::microseconds;
-  constexpr microseconds kSlice = kLongestSilence / 10;
-  while (time > microseconds::zero()) {
-    const microseconds slice = std::min(time, kSlice);
-    feed();
-    CycleClock::wait(slice);
-    time -= slice;
-  }
-  feed();
-}
 
 }  // namespace dseg::chip

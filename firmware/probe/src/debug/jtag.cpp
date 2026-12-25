@@ -13,26 +13,20 @@ using board::Board;
 using board::kJtagClock;
 using board::kJtagDataIn;
 using board::kJtagDataOut;
-using chip::kSpi2Bus;
 using chip::PinBank;
 using chip::PinMode;
 
 /// TMS goes out on the pin that sends SWD's data.
 constexpr chip::Pin kModeSelect = board::kSwdDataOut;
 
-// Port A's lower half: TMS is an output. SPI1's clock pin stays an input, as PB13 drives its net.
-constexpr PinBank kPortALow = Board::kPortALowIdle.with(7, PinMode::Output);
+// Port A's lower half: TMS is an output. SPI1's clock pin stays an input, as SPI2 drives its net.
+constexpr PinBank kPortALow = Board::kPortALowIdle.with(kModeSelect, PinMode::Output);
 
 // Port B's upper half, while bits are bit-banged and while SPI2 has the pins.
 constexpr PinBank kBits =
-    Board::kPortBHighIdle.with(13 - 8, PinMode::Output).with(15 - 8, PinMode::Output);
-constexpr PinBank kSpi =
-    Board::kPortBHighIdle.with(13 - 8, PinMode::Alternate).with(15 - 8, PinMode::Alternate);
-
-/// The longest that TDO takes from TCK's falling edge to the probe's input, in core clock
-/// cycles: 62 ns, through two translators, the cable and a slow target. Single bits wait that
-/// long at any clock.
-constexpr std::uint32_t kLongestAnswer = 9;
+    Board::kPortBHighIdle.with(kJtagClock, PinMode::Output).with(kJtagDataOut, PinMode::Output);
+constexpr PinBank kSpi = Board::kPortBHighIdle.with(kJtagClock, PinMode::Alternate)
+                             .with(kJtagDataOut, PinMode::Alternate);
 
 constexpr unsigned kWordBits = 32;
 constexpr std::uint32_t kAllOnes = ~0U;
@@ -51,31 +45,27 @@ constexpr Path kExitToIdle{.levels = 0b01, .count = 2};
 /// From anywhere, through Test-Logic-Reset.
 constexpr Path kResetToIdle{.levels = 0b01'1111, .count = 6};
 
-// Instructions of an Arm JTAG-DP. Longer instruction registers have zeros above these.
-constexpr std::uint8_t kAbort = 0b1000;
-constexpr std::uint8_t kDebugPortAccess = 0b1010;
-constexpr std::uint8_t kAccessPortAccess = 0b1011;
+// Instructions of an Arm JTAG-DP whose instruction register has 8 bits. One with 4 bits takes the
+// lower halves.
+constexpr std::uint8_t kAbort = 0b1111'1000;
+constexpr std::uint8_t kDebugPortAccess = 0b1111'1010;
+constexpr std::uint8_t kAccessPortAccess = 0b1111'1011;
 
 }  // namespace
 
 Jtag::Jtag(const JtagChain& chain, std::uint8_t idle_cycles, std::uint32_t hz)
-    : chain_{chain}, idle_cycles_{idle_cycles}, clock_{kSource, hz} {
+    : chain_{chain}, idle_cycles_{idle_cycles}, spi_{chip::kSpi2Bus, kSource, hz} {
   kModeSelect.set_high();
   kJtagClock.set_high();
   kJtagDataOut.set_high();
-  board::kGpioB.configure_high(kBits);
-  board::kGpioA.configure_low(kPortALow);
+  kBits.apply();
+  kPortALow.apply();
   board::kDataOut.set_high();
-  set_clock(hz);
 }
 
-Jtag::~Jtag() { kSpi2Bus.stop(); }
-
 std::uint32_t Jtag::set_clock(std::uint32_t hz) {
-  clock_ = WireClock{kSource, hz};
-  low_time_ = std::max(clock_.half_period(), WireClock::spins(kLongestAnswer));
-  start_spi();
-  return clock_.hz();
+  spi_.set_clock(hz);
+  return spi_.clock().hz();
 }
 
 void Jtag::set_chain(const JtagChain& chain) {
@@ -111,7 +101,7 @@ Answer Jtag::access(Request request, std::uint32_t data) {
     static_cast<void>(clock_bit(false, true));
   }
 
-  if (recover()) {
+  if (spi_.recover()) {
     return {.ack = Ack::NoResponse};
   }
   if (instruction == kAbort) {
@@ -142,10 +132,25 @@ std::optional<std::uint32_t> Jtag::read_idcode() {
   }
   const auto idcode = static_cast<std::uint32_t>(shift(0, kWordBits, true));
   move(kExitToIdle.levels, kExitToIdle.count);
-  if (recover()) {
+  if (spi_.recover()) {
     return std::nullopt;
   }
   return idcode;
+}
+
+void Jtag::set_pins(PinSet levels, PinSet chosen) {
+  if (chosen.has(PinSet::kClock)) {
+    kJtagClock.set(levels.has(PinSet::kClock));
+  }
+  if (chosen.has(PinSet::kData)) {
+    kModeSelect.set(levels.has(PinSet::kData));
+  }
+  if (chosen.has(PinSet::kJtagDataOut)) {
+    kJtagDataOut.set(levels.has(PinSet::kJtagDataOut));
+  }
+  if (chosen.has(PinSet::kJtagReset)) {
+    board::kJtagReset.set(levels.has(PinSet::kJtagReset));
+  }
 }
 
 void Jtag::send(std::span<const std::uint8_t> levels, std::size_t count) {
@@ -178,13 +183,13 @@ bool Jtag::exchange(bool tms, std::span<const std::uint8_t> tdi, std::span<std::
     tdo = tdo.subspan(std::min(tdo.size(), kWordBytes));
     count -= wanted;
   }
-  return !recover();
+  return !spi_.recover();
 }
 
 std::uint32_t Jtag::clock_word(bool tms, std::uint32_t tdi, unsigned count) {
   std::uint32_t tdo = 0;
   unsigned done = 0;
-  if (const unsigned bytes = count / 8; bytes > 0 && clock_.divider()) {
+  if (const unsigned bytes = count / 8; bytes > 0 && spi_ready()) {
     kModeSelect.set(tms);
     tdo = clock_bytes(tdi, bytes);
     done = 8 * bytes;
@@ -195,29 +200,27 @@ std::uint32_t Jtag::clock_word(bool tms, std::uint32_t tdi, unsigned count) {
   return tdo;
 }
 
-std::uint32_t Jtag::clock_bytes(std::uint32_t tdi, unsigned bytes) {
-  if (spi_failed_) {
-    return kAllOnes;
-  }
-  board::kGpioB.configure_high(kSpi);
-  const auto tdo = kSpi2Bus.exchange(tdi, bytes);
-  board::kGpioB.configure_high(kBits);
-  spi_failed_ = !tdo.has_value();
-  return tdo.value_or(kAllOnes);
-}
+bool Jtag::spi_ready() const { return spi_.usable() && kJtagClock.set_to_high(); }
 
-bool Jtag::clock_bit(bool tms, bool tdi) const {
-  kModeSelect.set(tms);
-  kJtagDataOut.set(tdi);
-  kJtagClock.set_low();
-  platform::Cpu::spin(low_time_);
-  const bool tdo = kJtagDataIn.is_high();
-  kJtagClock.set_high();
-  platform::Cpu::spin(clock_.half_period());
+std::uint32_t Jtag::clock_bytes(std::uint32_t tdi, unsigned bytes) {
+  kSpi.apply();
+  const std::uint32_t tdo = spi_.exchange(tdi, bytes);
+  kBits.apply();
   return tdo;
 }
 
-void Jtag::move(std::uint32_t tms, unsigned count) const {
+bool Jtag::clock_bit(bool tms, bool tdi) {
+  kModeSelect.set(tms);
+  kJtagDataOut.set(tdi);
+  kJtagClock.set_low();
+  platform::Cpu::spin(spi_.clock().answer_time());
+  const bool tdo = kJtagDataIn.is_high();
+  kJtagClock.set_high();
+  platform::Cpu::spin(spi_.clock().half_period());
+  return tdo;
+}
+
+void Jtag::move(std::uint32_t tms, unsigned count) {
   for (; count > 0; --count) {
     static_cast<void>(clock_bit((tms & 1) != 0, true));
     tms >>= 1;
@@ -269,27 +272,6 @@ void Jtag::load_instruction(std::uint8_t instruction) {
   shift_ones(after, true);
   move(kExitToIdle.levels, kExitToIdle.count);
   instruction_ = instruction;
-}
-
-void Jtag::start_spi() const {
-  const auto divider = clock_.divider();
-  if (!divider) {
-    kSpi2Bus.stop();
-  } else if (clock_.fastest()) {
-    kSpi2Bus.start_late();
-  } else {
-    kSpi2Bus.start(*divider);
-  }
-}
-
-bool Jtag::recover() {
-  if (!spi_failed_) {
-    return false;
-  }
-  spi_failed_ = false;
-  kSpi2Bus.stop();
-  start_spi();
-  return true;
 }
 
 }  // namespace dseg::debug

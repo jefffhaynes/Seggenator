@@ -4,6 +4,7 @@
 
 #include "board/target_supply.hpp"
 #include "core/byte_io.hpp"
+#include "debug/dap_outcome.hpp"
 
 namespace dseg::debug {
 
@@ -21,13 +22,13 @@ class SupplyCommands {
   explicit SupplyCommands(board::TargetSupply& supply) : supply_{supply} {}
 
   /// Runs the command `id`, whose byte has been taken off `request` and put into `response`.
-  /// False if it is not one of these.
-  [[nodiscard]] bool run(std::uint8_t id, core::ByteReader& request, core::ByteWriter& response);
+  [[nodiscard]] DapOutcome run(std::uint8_t id, core::ByteReader& request,
+                               core::ByteWriter& response);
 
  private:
   enum class Command : std::uint8_t { Switch = 0x80, Voltages = 0x81 };
 
-  void switch_supply(core::ByteReader& request, core::ByteWriter& response);
+  [[nodiscard]] DapOutcome switch_supply(core::ByteReader& request, core::ByteWriter& response);
 
   board::TargetSupply& supply_;
 };

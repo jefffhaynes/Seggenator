@@ -43,7 +43,7 @@ bool TargetSupply::switch_on() {
   kTargetPower.set_high();
   const chip::Deadline patience{kLongestRise};
   for (unsigned steady = 0; steady < kSteadyReadings;) {
-    chip::Watchdog::wait(kRiseStep);
+    chip::CycleClock::wait(kRiseStep);
     const auto voltage = millivolts();
     const bool too_low = voltage && *voltage < kLowestMillivolts;
     if (!voltage || *voltage > kHighestMillivolts || (too_low && patience.expired())) {

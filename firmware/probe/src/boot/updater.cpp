@@ -32,8 +32,14 @@ Updater::Result Updater::finish() {
     return std::unexpected{UpdateError::NotStarted};
   }
   receiving_ = false;
+  std::ranges::fill(std::span{page_}.subspan(filled_), std::uint8_t{0xFF});
+  if (const Result result = check(); !result) {
+    return result;
+  }
+  if (stored_ + filled_ < length_) {
+    return std::unexpected{UpdateError::Incomplete};
+  }
   if (filled_ > 0) {
-    std::ranges::fill(std::span{page_}.subspan(filled_), std::uint8_t{0xFF});
     if (const Result result = store_page(); !result) {
       return result;
     }
@@ -43,7 +49,8 @@ Updater::Result Updater::finish() {
     return std::unexpected{UpdateError::Program};
   }
   // This bootloader has just shown that it can replace the application, so it is safe to make it
-  // permanent. The new application is no worse off if that does not work.
+  // permanent. The new application is no worse off if that does not work, and the next update
+  // tries again.
   if (!chip::WriteProtection::covers_bootloader()) {
     static_cast<void>(chip::WriteProtection::cover_bootloader().has_value());
   }
@@ -59,7 +66,7 @@ Updater::Result Updater::take(std::span<const std::uint8_t> data) {
     filled_ += part.size();
     data = data.subspan(part.size());
     if (filled_ == page_.size()) {
-      if (const Result result = store_page(); !result) {
+      if (const Result result = check().and_then([this] { return store_page(); }); !result) {
         return result;
       }
     }
@@ -67,15 +74,23 @@ Updater::Result Updater::take(std::span<const std::uint8_t> data) {
   return {};
 }
 
-Updater::Result Updater::store_page() {
-  if (stored_ >= Image::kLargest) {
-    return std::unexpected{UpdateError::TooLong};
-  }
-  const std::uint32_t address = Image::kStart + stored_;
+Updater::Result Updater::check() {
   if (stored_ == 0) {
-    if (!Image::belongs_here(page_)) {
+    const auto length = Image::stated_length(page_);
+    if (!length) {
       return std::unexpected{UpdateError::WrongImage};
     }
+    length_ = *length;
+  }
+  if (length_ > Image::kLargest || stored_ + filled_ > length_) {
+    return std::unexpected{UpdateError::TooLong};
+  }
+  return {};
+}
+
+Updater::Result Updater::store_page() {
+  const std::uint32_t address = Image::kStart + stored_;
+  if (stored_ == 0) {
     if (!Image::discard()) {
       return std::unexpected{UpdateError::Erase};
     }

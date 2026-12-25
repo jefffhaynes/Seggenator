@@ -10,7 +10,7 @@
 /// | high-speed USB PHY reference       | 4 MHz     | HSE / 3       |
 ///
 /// The bootloader runs the PLL at HSE x 8 instead, which makes HCLK 96 MHz: flash may only be
-/// erased and programmed below 120 MHz, and high-speed USB takes 48, 96 or 144 MHz.
+/// erased and programmed at 120 MHz or less. High-speed USB runs from a PLL of its own.
 ///
 /// PCLK2 runs at half speed because the ADC's prescaler divides it by at most 8 and the ADC
 /// may not be clocked above 14 MHz. SPI1 still reaches 36 MHz, the fastest SWD clock.

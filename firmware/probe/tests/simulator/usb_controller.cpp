@@ -21,7 +21,7 @@ constinit thread_local bool this_thread_has_one = false;
 
 }  // namespace
 
-UsbController::UsbController() {
+UsbController::UsbController(const ClockModel& clocks) : clocks_{clocks} {
   if (this_thread_has_one) {
     throw Failure{"the test uses two USB controllers, but TinyUSB can only drive one"};
   }
@@ -105,6 +105,11 @@ auto UsbController::take(std::uint8_t address, Bytes& packet, bool second) -> Re
   return Reply::Ack;
 }
 
+void UsbController::connect() {
+  clocks_.require_usb();
+  connected_ = true;
+}
+
 void UsbController::disconnect() {
   connected_ = false;
   close_all();
@@ -128,6 +133,10 @@ void UsbController::start_transfer(std::uint8_t address, std::span<std::uint8_t>
   Endpoint& end = endpoint(address);
   if (end.packet_size == 0) {
     throw Failure{std::format("endpoint {:#04x} was given a transfer while closed", address)};
+  }
+  if (end.stalled) {
+    throw Failure{
+        std::format("endpoint {:#04x} was given a transfer, which ends its halt", address)};
   }
   if (end.transfer) {
     throw Failure{std::format("endpoint {:#04x} was given a second transfer", address)};

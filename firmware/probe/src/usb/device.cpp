@@ -1,5 +1,7 @@
 #include "usb/device.hpp"
 
+#include "usb/endpoints.hpp"
+
 namespace dseg::usb {
 
 bool Device::opened(Interface first, Speed speed) {
@@ -45,6 +47,59 @@ void Device::transfer_done(Endpoint endpoint, std::size_t length) {
       serial_.sender().sent();
       break;
     case Endpoint::SerialNotification:
+      break;
+  }
+}
+
+void Device::restart(Endpoint endpoint) {
+  Endpoints::restart(endpoint);
+  switch (endpoint) {
+    case Endpoint::DapRequest:
+      dap_.requests_restarted();
+      break;
+    case Endpoint::DapAnswer:
+      dap_.answers_restarted();
+      break;
+    case Endpoint::DapTrace:
+      trace_.restarted();
+      break;
+    case Endpoint::NativeRequest:
+      native_.requests_restarted();
+      break;
+    case Endpoint::NativeAnswer:
+      native_.answers_restarted();
+      break;
+    case Endpoint::SerialFromHost:
+      serial_.receiver_restarted();
+      break;
+    case Endpoint::SerialToHost:
+      serial_.sender().restarted();
+      break;
+    case Endpoint::SerialNotification:
+      break;
+  }
+}
+
+void Device::restart(Interface interface) {
+  switch (interface) {
+    case Interface::CmsisDap:
+      restart(Endpoint::DapRequest);
+      restart(Endpoint::DapAnswer);
+      restart(Endpoint::DapTrace);
+      break;
+    case Interface::Native:
+      restart(Endpoint::NativeRequest);
+      restart(Endpoint::NativeAnswer);
+      break;
+    case Interface::SerialControl:
+      restart(Endpoint::SerialNotification);
+      break;
+    case Interface::SerialData:
+      restart(Endpoint::SerialFromHost);
+      restart(Endpoint::SerialToHost);
+      break;
+    case Interface::DfuRuntime:
+    case Interface::Count:
       break;
   }
 }
